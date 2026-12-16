@@ -23,7 +23,6 @@ from ..models import (
     Organization,
     Post,
 )
-from ..models.entities import new_id
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -230,7 +229,10 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "pinned_post_ids_json": "TEXT NOT NULL DEFAULT '[]'",
         "bio_urls_json": "TEXT NOT NULL DEFAULT '[]'",
     },
+    "findings": {"verified_at": "TEXT"},
     "posts": {
+        "published_at": "TEXT GENERATED ALWAYS AS (created_at) VIRTUAL",
+        "retrieved_at": "TEXT GENERATED ALWAYS AS (collected_at) VIRTUAL",
         "possibly_sensitive": "INTEGER",
         "is_quote": "INTEGER",
         "is_retweet": "INTEGER",
@@ -240,6 +242,9 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "source_published_at": "TEXT",
         "retrieved_at": "TEXT",
         "analyst_verified_at": "TEXT",
+        "observed_at": "TEXT",
+        "published_at": "TEXT GENERATED ALWAYS AS (source_published_at) VIRTUAL",
+        "verified_at": "TEXT GENERATED ALWAYS AS (analyst_verified_at) VIRTUAL",
     },
 }
 
@@ -270,6 +275,7 @@ class Repository:
         conn = self._open()
         try:
             conn.executescript(SCHEMA_SQL)
+            conn.execute("BEGIN IMMEDIATE")
             self._apply_migrations(conn)
             conn.commit()
         finally:
@@ -277,9 +283,17 @@ class Repository:
 
     @staticmethod
     def _apply_migrations(conn: sqlite3.Connection) -> None:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 3:
+            # Earlier releases mixed collection and event time. Preserve the
+            # original column for audit without presenting it as an event.
+            names = {row[1] for row in conn.execute("PRAGMA table_info(interactions)")}
+            if "observed_at" in names and "legacy_observed_at" not in names:
+                conn.execute("ALTER TABLE interactions RENAME COLUMN observed_at TO legacy_observed_at")
+            conn.execute("PRAGMA user_version = 3")
         for table, columns in _COLUMN_MIGRATIONS.items():
             existing = {
-                row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                row[1] for row in conn.execute(f"PRAGMA table_xinfo({table})").fetchall()
             }
             for column, definition in columns.items():
                 if column not in existing:
@@ -645,6 +659,8 @@ class Repository:
                     post.source_url, post.evidence_id, _json(post.missing_fields),
                 ),
             )
+            c.execute("DELETE FROM media WHERE investigation_id=? AND post_id=?",
+                      (investigation_id, post.post_id))
             for media in post.media:
                 self.save_media(investigation_id, post.post_id, media, conn=c)
 
@@ -798,12 +814,20 @@ class Repository:
         self, investigation_id: str, interaction: Interaction, *, conn: Optional[sqlite3.Connection] = None
     ) -> None:
         def _do(c: sqlite3.Connection) -> None:
+            if not interaction.source_urls or not interaction.evidence_ids:
+                raise ValueError("Interaction requires evidence and a source URL")
+            for ref in interaction.evidence_ids:
+                if not c.execute(
+                    "SELECT 1 FROM evidence WHERE investigation_id=? AND evidence_id=?",
+                    (investigation_id, ref),
+                ).fetchone():
+                    raise ValueError("Interaction evidence outside investigation")
             c.execute(
                 """INSERT INTO interactions
                    (investigation_id, interaction_id, source_entity, target_entity, relationship_type,
                     source_post_id, target_post_id, evidence_ids_json, source_urls_json,
-                    verification_status, source_published_at, retrieved_at, analyst_verified_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    verification_status, source_published_at, retrieved_at, analyst_verified_at, observed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(investigation_id, interaction_id) DO UPDATE SET
                     source_entity=excluded.source_entity, target_entity=excluded.target_entity,
                     relationship_type=excluded.relationship_type, source_post_id=excluded.source_post_id,
@@ -812,7 +836,7 @@ class Repository:
                     verification_status=excluded.verification_status,
                     source_published_at=excluded.source_published_at,
                     retrieved_at=excluded.retrieved_at,
-                    analyst_verified_at=excluded.analyst_verified_at""",
+                    analyst_verified_at=excluded.analyst_verified_at, observed_at=excluded.observed_at""",
                 (
                     investigation_id, interaction.interaction_id, interaction.source_entity,
                     interaction.target_entity, interaction.relationship_type.value,
@@ -821,7 +845,7 @@ class Repository:
                     interaction.verification_status.value,
                     _iso(interaction.source_published_at),
                     _iso(interaction.retrieved_at),
-                    _iso(interaction.analyst_verified_at),
+                    _iso(interaction.analyst_verified_at), _iso(interaction.observed_at),
                 ),
             )
 
@@ -852,7 +876,7 @@ class Repository:
                 verification_status=VerificationStatus(row["verification_status"]),
                 source_published_at=_dt(row["source_published_at"]),
                 retrieved_at=_dt(row["retrieved_at"]),
-                analyst_verified_at=_dt(row["analyst_verified_at"]),
+                analyst_verified_at=_dt(row["analyst_verified_at"]), observed_at=_dt(row["observed_at"]),
             )
             for row in rows
         ]
@@ -867,13 +891,13 @@ class Repository:
                     """INSERT INTO findings
                        (investigation_id, finding_id, classification, title, description,
                         evidence_ids_json, source_urls_json, analyst_review_required,
-                        recommendation, limitations_json, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        recommendation, limitations_json, created_at, verified_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         investigation_id, finding.finding_id, finding.classification.value,
                         finding.title, finding.description, _json(finding.evidence_ids),
                         _json(finding.source_urls), int(finding.analyst_review_required),
-                        finding.recommendation, _json(finding.limitations), _iso(finding.created_at),
+                        finding.recommendation, _json(finding.limitations), _iso(finding.created_at), _iso(finding.verified_at),
                     ),
                 )
 
@@ -903,7 +927,7 @@ class Repository:
                 analyst_review_required=bool(row["analyst_review_required"]),
                 recommendation=row["recommendation"],
                 limitations=_loads(row["limitations_json"], []),
-                created_at=_dt(row["created_at"]),
+                created_at=_dt(row["created_at"]), verified_at=_dt(row["verified_at"]),
             )
             for row in rows
         ]

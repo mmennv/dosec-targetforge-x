@@ -10,13 +10,12 @@ See THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any, Optional, TypeVar
+from typing import Optional, TypeVar
 
 from ..models import CapabilityName, ProviderCapabilityReport, ProviderHealth, ProviderStatus
 from .base import (
     AllProvidersFailed,
     ProviderNotSupported,
-    ProviderRateLimited,
     ProviderUnavailable,
     ProviderUpstreamDown,
     XProvider,
@@ -25,7 +24,7 @@ from .base import (
 T = TypeVar("T")
 
 # Transient/unavailable errors that allow trying the next permitted provider.
-_FALLTHROUGH = (ProviderNotSupported, ProviderUnavailable, ProviderRateLimited, ProviderUpstreamDown)
+_FALLTHROUGH = (ProviderNotSupported, ProviderUnavailable, ProviderUpstreamDown)
 
 
 class ProviderRouter:
@@ -57,29 +56,30 @@ class ProviderRouter:
     def health_matrix(self) -> list[ProviderHealth]:
         return [provider.health() for provider in self._providers.values()]
 
-    def _has_capability(self, provider: XProvider, capability_name: CapabilityName) -> bool:
-        report = provider.capabilities()
-        return any(
-            cap.name == capability_name and cap.supported and cap.permitted
-            for cap in report.capabilities
-        )
-
     def available_permitted(
         self,
         *,
         capability_name: Optional[CapabilityName] = None,
         provider_id: Optional[str] = None,
+        required: Iterable[CapabilityName] = (),
     ) -> list[XProvider]:
         candidates = [self.get(provider_id)] if provider_id else list(self._providers.values())
         selected: list[XProvider] = []
+        needed = set(required)
+        if capability_name:
+            needed.add(capability_name)
         for provider in candidates:
             health = provider.health()
             if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
                 continue
-            if capability_name is not None and not self._has_capability(provider, capability_name):
-                continue
             report = provider.capabilities()
-            if any(cap.supported and cap.permitted for cap in report.capabilities):
+            if report.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
+                continue
+            allowed = {
+                cap.name for cap in report.capabilities
+                if cap.supported and cap.permitted and cap.documented and cap.zero_cost
+            }
+            if allowed and needed <= allowed:
                 selected.append(provider)
         return selected
 

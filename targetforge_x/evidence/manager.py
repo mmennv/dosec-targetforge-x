@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
+import re
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Optional
 
-from pydantic import Field
 
 from ..models import EvidenceRecord, VerificationStatus, utc_now
 from ..models.entities import TFModel
@@ -57,11 +57,17 @@ class EvidenceManager:
         return f"{investigation_id}/{evidence_id}{extension}"
 
     def resolve_path(self, record: EvidenceRecord) -> Path:
-        candidate = (self.evidence_dir / record.stored_path).resolve()
-        root = self.evidence_dir.resolve()
-        if root not in candidate.parents and candidate != root:
-            raise EvidenceIntegrityError("Evidence path escapes the evidence directory")
-        return candidate
+        return self._checked_path(record.investigation_id, record.evidence_id, record.stored_path)
+
+    def _checked_path(self, investigation_id: str, evidence_id: str, relative: str) -> Path:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", investigation_id):
+            raise EvidenceIntegrityError("Invalid investigation directory")
+        root = self.evidence_dir / investigation_id
+        path = self.evidence_dir / relative
+        if (path.parent != root or path.stem != evidence_id or Path(relative).is_absolute()
+                or root.is_symlink() or path.is_symlink() or path.resolve().parent != root):
+            raise EvidenceIntegrityError("Invalid evidence path")
+        return path
 
     def record_response(
         self,
@@ -74,6 +80,7 @@ class EvidenceManager:
         verification_status: VerificationStatus = VerificationStatus.OBSERVED,
         notes: Optional[list[str]] = None,
         endpoint: Optional[str] = None,
+        persist: bool = True,
     ) -> EvidenceRecord:
         if not isinstance(raw.body, (bytes, bytearray)):
             raise TypeError("RawResponse.body must be bytes")
@@ -82,11 +89,13 @@ class EvidenceManager:
         evidence_id = evidence_id_for(investigation_id, raw.source_url, content_sha)
         existing = self.repo.get_evidence(investigation_id, evidence_id)
         if existing is not None:
+            if not self.verify(existing).valid:
+                raise EvidenceIntegrityError("Retained evidence failed verification")
             return existing
 
         extension = _extension_for(raw.content_type)
         rel_path = self._safe_relative_path(investigation_id, evidence_id, extension)
-        target = self.evidence_dir / rel_path
+        target = self._checked_path(investigation_id, evidence_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
 
         if target.exists():
@@ -95,9 +104,9 @@ class EvidenceManager:
                     f"Existing evidence file {rel_path} does not match the new payload hash"
                 )
         else:
-            tmp = target.with_suffix(target.suffix + f".tmp-{os.getpid()}")
-            tmp.write_bytes(body)
-            tmp.replace(target)
+            with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                tmp.write(body)
+            Path(tmp.name).replace(target)
 
         record = EvidenceRecord(
             evidence_id=evidence_id,
@@ -114,18 +123,28 @@ class EvidenceManager:
             entity_refs=entity_refs or list(raw.entity_refs),
             missing_fields=missing_fields or [],
             verification_status=verification_status,
-            request_metadata=dict(raw.request_metadata),
+            request_metadata={
+                key: value for key, value in raw.request_metadata.items()
+                if key in {"parser", "limit", "kind", "page", "fixture", "test_only"}
+            },
             notes=notes or [],
         )
-        self.repo.save_evidence(record)
+        if persist:
+            self.repo.save_evidence(record)
         return record
 
     def read_bytes(self, record: EvidenceRecord) -> bytes:
-        return self.resolve_path(record).read_bytes()
+        data = self.resolve_path(record).read_bytes()
+        if len(data) != record.byte_size or sha256_bytes(data) != record.content_sha256:
+            raise EvidenceIntegrityError("Evidence integrity check failed")
+        return data
 
     def verify(self, record: EvidenceRecord) -> EvidenceVerification:
-        path = self.resolve_path(record)
-        if not path.exists():
+        try:
+            path = self.resolve_path(record)
+            actual_size = path.stat().st_size
+            actual_sha = sha256_file(path)
+        except (OSError, RuntimeError, ValueError):
             return EvidenceVerification(
                 evidence_id=record.evidence_id,
                 stored_path=record.stored_path,
@@ -134,10 +153,8 @@ class EvidenceManager:
                 expected_size=record.byte_size,
                 actual_size=None,
                 valid=False,
-                reason="Stored evidence file is missing",
+                reason="Stored evidence file is missing, unreadable or outside its permitted path",
             )
-        actual_sha = sha256_file(path)
-        actual_size = path.stat().st_size
         if actual_sha != record.content_sha256:
             return EvidenceVerification(
                 evidence_id=record.evidence_id,

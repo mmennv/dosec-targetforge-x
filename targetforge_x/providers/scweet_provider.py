@@ -30,6 +30,7 @@ from .base import (
     ProfileFetch,
     ProviderAccessBlocked,
     ProviderNotSupported,
+    ProviderMalformedResponse,
     Provenance,
     RawResponse,
     XProvider,
@@ -137,16 +138,26 @@ class ScweetCompatibleProvider(XProvider):
         auth = self._authorisation()
         return bool(
             self.transport is not None
-            and auth.permitted
-            and auth.verified
-            and auth.zero_cost
+            and auth.permitted is True
+            and auth.verified is True
+            and auth.zero_cost is True
+            and isinstance(auth.basis, str) and bool(auth.basis.strip())
+            and auth.basis != TransportAuthorisation().basis
         )
 
     def _declared_capabilities(self) -> set[CapabilityName]:
         if not self._active() or self.transport is None:
             return set()
         try:
-            return set(self.transport.capability_names())
+            declared = {CapabilityName(name) for name in self.transport.capability_names()}
+            # Parsing a shape alone cannot serve a live operation.
+            declared -= {CapabilityName.SEARCH, CapabilityName.REPLIES}
+            for name, method in ((CapabilityName.PROFILE, "fetch_profile"),
+                                 (CapabilityName.POSTS, "fetch_posts"),
+                                 (CapabilityName.POST_LOOKUP, "fetch_post")):
+                if not callable(getattr(self.transport, method, None)):
+                    declared.discard(name)
+            return declared
         except Exception:
             return set()
 
@@ -213,8 +224,8 @@ class ScweetCompatibleProvider(XProvider):
         )
 
     def health(self) -> ProviderHealth:
-        if self._active():
-            declared = self._declared_capabilities()
+        declared = self._declared_capabilities()
+        if declared:
             return ProviderHealth(
                 provider_id=self.provider_id,
                 status=(
@@ -247,11 +258,16 @@ class ScweetCompatibleProvider(XProvider):
         record, account = self.adapter.normalize_profile(
             raw, provider=self.provider_id, fallback_username=username
         )
+        if not record.username or record.username.casefold() != username.casefold():
+            raise ProviderMalformedResponse("Missing or mismatched source handle")
+        raw.request_metadata["parser"] = self.adapter.parser_metadata()
         return ProfileFetch(raw=raw, account=account, organizations=[])
 
     def get_posts(self, username: str, limit: int = 10, cursor: Optional[str] = None) -> PostsFetch:
         self._require_capability(CapabilityName.POSTS, "get_posts")
         assert self.transport is not None
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
         result = self.transport.fetch_posts(username, limit=limit, cursor=cursor)
         if isinstance(result, tuple) and len(result) == 2:
             raw, next_cursor = result
@@ -265,7 +281,15 @@ class ScweetCompatibleProvider(XProvider):
             )
             for record in records
         ]
-        return PostsFetch(raw=raw, posts=posts, next_cursor=next_cursor or page.cursor)
+        continuation = next_cursor or page.cursor
+        if continuation and not isinstance(continuation, str):
+            raise ProviderMalformedResponse("Invalid continuation cursor")
+        stalled = bool(cursor and cursor == continuation)
+        raw.request_metadata["parser"] = self.adapter.parser_metadata()
+        return PostsFetch(
+            raw=raw, posts=posts, next_cursor=None if stalled else continuation,
+            partial=stalled or bool(continuation and len(posts) < limit),
+        )
 
     def get_post(self, post_id: str) -> PostFetch:
         self._require_capability(CapabilityName.POST_LOOKUP, "get_post")

@@ -229,7 +229,7 @@ def cmd_verify_evidence(args: argparse.Namespace) -> int:
 def cmd_serve_api(args: argparse.Namespace) -> int:
     try:
         import uvicorn
-    except ImportError as exc:
+    except ImportError:
         print("uvicorn is required for serve-api; install requirements.txt", file=sys.stderr)
         return 2
     from .api.app import create_app

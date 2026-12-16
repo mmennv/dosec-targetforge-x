@@ -28,6 +28,10 @@ from .base import (
     NormalizedBundle,
     ProviderCollection,
     ProviderMalformedResponse,
+    ProviderAccessBlocked,
+    ProviderRateLimited,
+    ProviderUpstreamDown,
+    ProviderNotFound,
     Provenance,
     RawResponse,
 )
@@ -46,7 +50,7 @@ from .scweet_compat import (
 )
 
 PARSER_NAME = "scweet_compat"
-PARSER_VERSION = "5.9.0-adapted.1"
+PARSER_VERSION = parser_metadata()["version"]
 
 _TIMELINE_KINDS = {
     "profile_timeline",
@@ -63,6 +67,16 @@ def decode_json_object(raw: RawResponse) -> dict[str, Any]:
 
     if not isinstance(raw, RawResponse):
         raise ProviderMalformedResponse("Expected a RawResponse container")
+    if raw.http_status == 429:
+        raise ProviderRateLimited("Rate limited by source")
+    if raw.http_status in (401, 403):
+        raise ProviderAccessBlocked("Access denied by source")
+    if raw.http_status == 404:
+        raise ProviderNotFound("Source record unavailable")
+    if raw.http_status >= 500:
+        raise ProviderUpstreamDown("Source unavailable")
+    if not 200 <= raw.http_status < 300:
+        raise ProviderMalformedResponse("Unexpected HTTP status")
     if not isinstance(raw.body, (bytes, bytearray)):
         raise ProviderMalformedResponse("RawResponse.body must be bytes")
     try:
@@ -71,6 +85,8 @@ def decode_json_object(raw: RawResponse) -> dict[str, Any]:
         raise ProviderMalformedResponse(f"Invalid JSON payload: {exc}") from exc
     if not isinstance(payload, dict):
         raise ProviderMalformedResponse("JSON payload must be an object")
+    if payload.get("errors"):
+        raise ProviderMalformedResponse("Source returned errors, payload may be incomplete")
     return payload
 
 
@@ -94,7 +110,10 @@ class ScweetPayloadAdapter:
     def parse_profile_record(self, raw: RawResponse, *, fallback_username: str = "") -> ScweetUserRecord:
         payload = decode_json_object(raw)
         try:
-            return parse_profile_payload(payload, fallback_username=fallback_username)
+            record = parse_profile_payload(payload)
+            if not record.user_id and not record.username:
+                raise ValueError("Profile has no source identity")
+            return record
         except ValueError as exc:
             raise ProviderMalformedResponse(str(exc)) from exc
 
@@ -123,7 +142,12 @@ class ScweetPayloadAdapter:
             # Distinguish a genuinely empty timeline from an unrelated JSON object.
             result = payload.get("data", {}).get("user", {}).get("result", {}) if isinstance(payload.get("data"), dict) and isinstance(payload["data"].get("user"), dict) else {}
             result = result if isinstance(result, dict) else {}
-            if "timeline" not in result and "timeline_v2" not in result:
+            def has_instructions(key: str) -> bool:
+                wrapper = result.get(key)
+                timeline = wrapper.get("timeline") if isinstance(wrapper, dict) else None
+                return isinstance(timeline, dict) and isinstance(timeline.get("instructions"), list)
+
+            if not any(has_instructions(key) for key in ("timeline", "timeline_v2")):
                 raise ProviderMalformedResponse(
                     "Payload does not contain timeline instructions for this post kind"
                 )
@@ -215,8 +239,8 @@ class ScweetPayloadAdapter:
         source_url: Optional[str] = None,
         account: Optional[Account] = None,
     ) -> Post:
-        resolved_username = author_username or record.user.screen_name or None
-        resolved_account_id = author_account_id
+        resolved_username = record.user.screen_name or author_username or None
+        resolved_account_id = record.author_user_id or author_account_id
         if account is not None:
             matches_id = bool(
                 record.author_user_id
@@ -228,7 +252,7 @@ class ScweetPayloadAdapter:
                 and account.username
                 and resolved_username.casefold() == account.username.casefold()
             )
-            if matches_id or matches_name:
+            if matches_id or (matches_name and not record.author_user_id):
                 resolved_account_id = resolved_account_id or account.account_id
                 resolved_username = resolved_username or account.username
 
@@ -293,6 +317,8 @@ class ScweetPayloadAdapter:
             )
             for item in record.media.items
         ]
+        if not record.tweet_id:
+            raise ProviderMalformedResponse("Missing post ID")
         return Post(
             post_id=record.tweet_id,
             canonical_url=canonical,
@@ -311,6 +337,9 @@ class ScweetPayloadAdapter:
             media=media,
             metrics=metrics,
             in_reply_to_post_id=record.in_reply_to_tweet_id,
+            possibly_sensitive=record.possibly_sensitive,
+            is_quote=record.is_quote if quoted_id or "is_quote_status" in ((record.raw or {}).get("legacy") or {}) else None,
+            is_retweet=True if record.is_retweet else None,
             quoted_post_id=quoted_id,
             reposted_post_id=reposted_id,
             source_url=post_source_url,
@@ -348,7 +377,9 @@ class ScweetPayloadAdapter:
         limit: Optional[int] = None,
     ) -> list[Post]:
         page = self.parse_post_page(raw, kind=kind, focal_tweet_id=focal_tweet_id)
-        records = page.records[:limit] if limit is not None else page.records
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
+            raise ValueError("limit must be between 1 and 100")
+        records = page.records[:limit if limit is not None else 100]
         return [
             self.post_from_tweet(
                 record,
@@ -376,7 +407,9 @@ class ScweetPayloadAdapter:
             profile_raw, provider=provider, fallback_username=fallback_username
         )
         page = self.parse_post_page(posts_raw, kind=kind, focal_tweet_id=focal_tweet_id)
-        records = page.records[:limit] if limit is not None else page.records
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
+            raise ValueError("limit must be between 1 and 100")
+        records = page.records[:limit if limit is not None else 100]
         posts = [
             self.post_from_tweet(
                 record,
@@ -401,6 +434,7 @@ class ScweetPayloadAdapter:
             profile_raw=profile_raw,
             posts_raw=posts_raw,
             next_cursor=page.cursor,
+            partial=bool(page.cursor and len(records) < (limit or 100)),
             limitations=_unique([*base_limitations, *limitations]),
         )
 
@@ -414,7 +448,13 @@ class ScweetPayloadAdapter:
                 "no network transport was invoked."
             )
         ]
-        if extract_user_result(payload) is not None:
+        result = extract_user_result(payload)
+        if result and ("timeline" in result or "timeline_v2" in result):
+            return NormalizedBundle(
+                provider=provider, posts=self.normalize_posts(raw, provider=provider),
+                limitations=limitations,
+            )
+        if result is not None:
             record, account = self.normalize_profile(raw, provider=provider)
             return NormalizedBundle(
                 provider=provider,
@@ -429,7 +469,7 @@ class ScweetPayloadAdapter:
                 provider=provider,
                 posts=[
                     self.post_from_tweet(record, provider=provider, collected_at=raw.fetched_at)
-                    for record in records.records
+                    for record in records.records[:100]
                 ],
                 limitations=limitations,
             )
@@ -439,7 +479,7 @@ class ScweetPayloadAdapter:
                 provider=provider,
                 posts=[
                     self.post_from_tweet(record, provider=provider, collected_at=raw.fetched_at)
-                    for record in records.records
+                    for record in records.records[:100]
                 ],
                 limitations=limitations,
             )
@@ -449,7 +489,7 @@ class ScweetPayloadAdapter:
                 provider=provider,
                 posts=[
                     self.post_from_tweet(record, provider=provider, collected_at=raw.fetched_at)
-                    for record in records
+                    for record in records[:100]
                 ],
                 limitations=limitations,
             )
@@ -460,7 +500,7 @@ class ScweetPayloadAdapter:
                     provider=provider,
                     collected_at=raw.fetched_at,
                 )
-                for record in extract_user_batch(payload)
+                for record in extract_user_batch(payload)[:100]
             ]
             return NormalizedBundle(
                 provider=provider, accounts=accounts, limitations=limitations
@@ -474,7 +514,7 @@ class ScweetPayloadAdapter:
                         self.post_from_tweet(
                             record, provider=provider, collected_at=raw.fetched_at
                         )
-                        for record in records.records
+                        for record in records.records[:100]
                     ],
                     limitations=limitations,
                 )

@@ -323,6 +323,6 @@ class FailingProvider(FixtureProvider):
 
     def get_profile(self, username: str) -> ProfileFetch:
         self.calls += 1
-        from targetforge_x.providers.base import ProviderRateLimited
+        from targetforge_x.providers.base import ProviderUpstreamDown
 
-        raise ProviderRateLimited("Simulated rate limit for router test")
+        raise ProviderUpstreamDown("Simulated unavailable source for router test")

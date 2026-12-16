@@ -50,6 +50,12 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   a:hover { text-decoration:underline; }
   pre { white-space:pre-wrap; word-break:break-word; background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:7px; font-size:11px; margin:4px 0; }
   #stats { color:var(--muted); font-size:11.5px; margin-left:auto; }
+  @media (max-width: 850px) {
+    #layout { display:grid; grid-template-columns: 1fr; grid-template-rows: 145px 1fr 145px; }
+    #side, #details { width:100%; min-width:0; }
+    #side { display:flex; gap:14px; }
+    .group { min-width:140px; }
+  }
 </style>
 </head>
 <body>
@@ -96,6 +102,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
 <script>
 (function() {
   const graph = __GRAPH_JSON__;
+  const evidenceIndex = __EVIDENCE_INDEX__;
   const COLORS = {account:"#2563eb", post:"#0ea5e9", organization:"#7c3aed", domain:"#059669", url:"#d97706", media:"#dc2626", unknown:"#64748b"};
   const EDGE_COLORS = {observed_interaction:"#64748b", declared_affiliation:"#b45309", verified_affiliation:"#7c3aed"};
   const CATEGORY_LABELS = {observed_interaction:"Observed interaction", declared_affiliation:"Declared affiliation", verified_affiliation:"Verified affiliation"};
@@ -117,7 +124,13 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   function evidenceList(ids) {
     if (!ids || !ids.length) return '<span class="muted">none</span>';
-    return ids.map(function(id) { return '<span class="evidence">' + esc(id) + '</span>'; }).join("");
+    return ids.map(function(id) {
+      const entry = evidenceIndex[id];
+      if (!entry) return '<span class="evidence">' + esc(id) + '</span>';
+      return '<details><summary class="evidence">' + esc(id) + '</summary>' +
+        linkList([entry.source_url]) + '<br/>' + esc(entry.retrieved_at) +
+        '<pre>SHA-256 ' + esc(entry.content_sha256) + '</pre></details>';
+    }).join("");
   }
   function propertyTable(properties) {
     return '<pre>' + esc(JSON.stringify(properties || {}, null, 2)) + '</pre>';
@@ -154,7 +167,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   const nodesView = new vis.DataSet(nodesAll.map(function(n) {
     const color = COLORS[n.type] || COLORS.unknown;
     return {
-      id: n.id, label: n.label, title: n.type + ": " + n.label,
+      id: n.id, label: n.label, title: esc(n.type + ": " + n.label),
       shape: n.type === "organization" ? "box" : (n.type === "post" ? "box" : (n.type === "account" ? "dot" : "ellipse")),
       color: {background: color, border: color, highlight: {background: color, border: "#f59e0b"}},
       font: {color: "#0f172a", size: 12, face: "Arial"},
@@ -201,7 +214,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     nodesView.clear(); edgesView.clear();
     nodesView.add(visibleNodes.map(function(n) {
       const color = COLORS[n.type] || COLORS.unknown;
-      return {id:n.id, label:n.label, title:n.type + ": " + n.label,
+      return {id:n.id, label:n.label, title:esc(n.type + ": " + n.label),
         shape: n.type === "organization" ? "box" : (n.type === "post" ? "box" : (n.type === "account" ? "dot" : "ellipse")),
         color:{background:color, border:color, highlight:{background:color, border:"#f59e0b"}},
         font:{color:"#0f172a", size:12, face:"Arial"}, borderWidth:n.placeholder ? 2 : 1,
@@ -229,7 +242,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     const matches = new Set();
     nodesAll.forEach(function(n) {
       const haystack = [n.id, n.type, n.label, JSON.stringify(n.properties || {}), (n.evidence_ids || []).join(" "), (n.source_urls || []).join(" ")].join(" ").toLowerCase();
-      if (haystack.indexOf(q) !== -1) matches.add(n.id);
+      if (nodesView.get(n.id) && haystack.indexOf(q) !== -1) matches.add(n.id);
     });
     const visibleMatches = Array.from(matches).filter(function(id) { return nodesView.get(id); });
     counter.textContent = visibleMatches.length + " matching visible node(s)" + (matches.size !== visibleMatches.length ? " (" + (matches.size - visibleMatches.length) + " hidden by filters)" : "");
@@ -271,6 +284,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
       '<div><span class="pill ' + cls + '">' + esc(CATEGORY_LABELS[e.category] || e.category) + '</span>' +
       '<span class="pill">' + esc(e.verification_status) + '</span></div>' +
       '<div class="kv"><b>Source published at</b><div class="v">' + esc(e.source_published_at || "not returned") + '</div></div>' +
+      '<div class="kv"><b>Observed at</b><div class="v">' + esc(e.observed_at || "unknown") + '</div></div>' +
       '<div class="kv"><b>Retrieved at</b><div class="v">' + esc(e.retrieved_at || "not returned") + '</div></div>' +
       '<div class="kv"><b>Analyst verified at</b><div class="v">' + esc(e.analyst_verified_at || "not verified") + '</div></div>' +
       '<div class="kv"><b>Evidence IDs</b><div class="v">' + evidenceList(e.evidence_ids) + '</div></div>' +
@@ -296,17 +310,22 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   });
   document.getElementById("pngBtn").addEventListener("click", function() {
     try {
-      if (typeof network.takeSnapshot === "function") {
-        network.takeSnapshot().then(function(dataUrl) {
-          const a = document.createElement("a"); a.href = dataUrl; a.download = "targetforge_graph.png"; document.body.appendChild(a); a.click(); a.remove();
-        }).catch(function() { alert("PNG snapshot failed; use Export graph JSON or the Report export."); });
-      } else {
-        alert("PNG snapshot is not supported by this vis-network build; use Export graph JSON or the Report export.");
-      }
+      const canvas = container.querySelector("canvas");
+      canvas.toBlob(function(blob) {
+        if (blob) downloadBlob(blob, "targetforge_graph.png", "image/png");
+      }, "image/png");
     } catch (err) { alert("PNG snapshot failed: " + err); }
   });
   network.once("stabilizationIterationsDone", function() { network.fit({animation: false}); });
   applyFilters();
+  if (!nodesAll.length) {
+    document.getElementById("layout").style.display = "none";
+    const status = document.createElement("output");
+    document.body.style.background = "transparent";
+    status.style.color = "#79899c";
+    status.textContent = "Graph renderer ready · 0 nodes · 0 edges";
+    document.body.appendChild(status);
+  }
 })();
 </script>
 </body>
@@ -314,25 +333,30 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
 """
 
 
-def graph_html(graph: dict, height: int = 720) -> str:
+def graph_html(graph: dict, height: int = 720, evidence=()) -> str:
     """Return the standalone HTML document for a graph (used by the dashboard)."""
 
     vis_js = VIS_JS_PATH.read_text(encoding="utf-8") if VIS_JS_PATH.exists() else ""
-    graph_json = json.dumps(graph, ensure_ascii=False).replace("</", "<\\/")
+    index = {entry["evidence_id"]: {key: entry[key] for key in
+             ("source_url", "retrieved_at", "content_sha256")} for entry in evidence}
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c").replace("_", "\\u005f")
     return (
         _HTML_TEMPLATE.replace("__VIS_JS__", vis_js)
-        .replace("__GRAPH_JSON__", graph_json)
         .replace("__HEIGHT__", str(int(height)))
+        .replace("__GRAPH_JSON__", encode(graph))
+        .replace("__EVIDENCE_INDEX__", encode(index))
     )
 
 
-def render_relationship_graph(graph: dict, *, height: int = 720) -> None:
-    """Render the interactive graph, or an honest empty state when no live data exists."""
-
-    if not graph.get("nodes"):
-        st.info(
-            "No relationship graph is available because no live records were collected. "
-            "No placeholder or synthetic graph is shown."
-        )
+def render_relationship_graph(graph: dict, *, height: int = 720, evidence=()) -> None:
+    """Exercise the same local renderer for empty and populated datasets."""
+    if not VIS_JS_PATH.is_file():
+        st.error("The bundled vis-network library is missing.")
         return
-    components.html(graph_html(graph, height=height), height=height, scrolling=False)
+    height = height if graph.get("nodes") else 38
+    html = graph_html(graph, height=height, evidence=evidence)
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=height, alt="Evidence-linked graph")
+    else:
+        components.html(html, height=height, scrolling=False)

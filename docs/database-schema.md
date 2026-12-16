@@ -24,9 +24,17 @@ Notes:
   and are decoded by the repository.
 - Writes are transactional via `Repository.transaction()`.
 - `Repository.initialize()` is idempotent and applies additive column migrations
-  (`ALTER TABLE ... ADD COLUMN`) via `PRAGMA table_info` for databases created
+  (`ALTER TABLE ... ADD COLUMN`) via `PRAGMA table_xinfo` for databases created
   before Phase 2, preserving existing rows; missing new values remain `NULL` or
   empty JSON lists rather than being invented.
-- Evidence files live outside SQLite at `data/evidence/<investigation_id>/<sha256>.raw`
+- Evidence files live outside SQLite at `data/evidence/<investigation_id>/<evidence_id>.<extension>`
   (relative path recorded in `evidence.stored_path`); path traversal is rejected
   when resolving files.
+
+## Phase 3 migration
+
+SQLite user_version 3 keeps ambiguous pre-upgrade observation times in
+legacy_observed_at. Unknown event times stay NULL. The published_at,
+retrieved_at (posts) and verified_at (interactions) aliases are generated
+columns over the original v1 values. Inspect them with PRAGMA table_xinfo.
+SQLite 3.31 or newer is required. Findings have a nullable verified_at.

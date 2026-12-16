@@ -8,9 +8,7 @@ from targetforge_x.application import Application
 from targetforge_x.models import CapabilityName, InvestigationStatus, ProviderStatus
 from targetforge_x.providers.base import (
     ProviderAccessBlocked,
-    ProviderRateLimited,
     ProviderUnavailable,
-    XProvider,
 )
 from targetforge_x.providers.blocked import BlockedXProvider
 from targetforge_x.providers.routing import ProviderRouter

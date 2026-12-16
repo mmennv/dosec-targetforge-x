@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 
 from ..models import (
     Account,
-    Affiliation,
     Interaction,
     InteractionType,
     Organization,
@@ -46,8 +45,13 @@ def normalize_domain(value: str) -> Optional[str]:
         return None
     if "://" not in raw:
         raw = "https://" + raw
-    parsed = urlparse(raw)
-    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme not in {"http", "https"} or parsed.username is not None:
+            return None
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
     if host.startswith("www."):
         host = host[4:]
     if not host or "." not in host:
@@ -257,6 +261,12 @@ def derive_interactions(
             source_urls=clean_urls,
             verification_status=verification_status,
             source_published_at=source_published_at,
+            # A direct action in a published post shares its event time.
+            # Attribution of a domain, media or affiliation has no separate event.
+            observed_at=source_published_at if relationship in {
+                InteractionType.AUTHORED, InteractionType.MENTIONS, InteractionType.REPLIES_TO,
+                InteractionType.REPOSTS, InteractionType.QUOTES,
+            } else None,
             retrieved_at=retrieved_at,
             analyst_verified_at=analyst_verified_at,
         )
@@ -414,7 +424,7 @@ def derive_interactions(
             )
 
     for extra in extra_interactions:
-        if not extra.evidence_ids:
+        if not extra.evidence_ids or not extra.source_urls:
             continue
         interactions[extra.interaction_id] = extra
 

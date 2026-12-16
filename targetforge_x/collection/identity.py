@@ -15,7 +15,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 _HANDLE_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,15}$")
-_USER_ID_PATTERN = re.compile(r"^\d+$")
+_USER_ID_PATTERN = re.compile(r"^[0-9]+$")
 
 _PROFILE_HOSTS = {
     "x.com",
@@ -68,7 +68,14 @@ def parse_profile_url(value: str) -> tuple[Optional[dict[str, str]], Optional[st
         return None, "missing_url"
 
     candidate = raw if "://" in raw else f"https://{raw}"
-    parsed = urlparse(candidate)
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        return None, "invalid_url"
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return None, "invalid_url"
+    if parsed.netloc.lower() != parsed.hostname or parsed.params or "//" in parsed.path:
+        return None, "invalid_url"
     if parsed.scheme.casefold() not in {"http", "https"}:
         return None, "invalid_scheme"
     host = (parsed.hostname or "").lower()
@@ -79,7 +86,7 @@ def parse_profile_url(value: str) -> tuple[Optional[dict[str, str]], Optional[st
     if not path_parts:
         return None, "missing_path"
 
-    if len(path_parts) >= 3 and path_parts[0].lower() == "i" and path_parts[1].lower() == "user":
+    if len(path_parts) == 3 and path_parts[0].lower() == "i" and path_parts[1].lower() == "user":
         user_id = _as_str(path_parts[2])
         if _USER_ID_PATTERN.fullmatch(user_id):
             return {
@@ -92,7 +99,7 @@ def parse_profile_url(value: str) -> tuple[Optional[dict[str, str]], Optional[st
     if len(path_parts) != 1:
         return None, "non_profile_path"
 
-    handle = _as_str(path_parts[0]).lstrip("@")
+    handle = _as_str(path_parts[0]).removeprefix("@")
     if not handle:
         return None, "missing_handle"
     if handle.lower() in _RESERVED_PATHS:
@@ -130,8 +137,8 @@ def normalize_target_username(value: str) -> str:
             )
         return username
 
-    handle = raw.lstrip("@")
-    if not _HANDLE_PATTERN.fullmatch(handle):
+    handle = raw.removeprefix("@")
+    if handle.casefold() in _RESERVED_PATHS or not _HANDLE_PATTERN.fullmatch(handle):
         raise ValueError(
             "Username must be 1-15 letters, digits or underscores (a leading @ is accepted)."
         )
@@ -143,8 +150,7 @@ def normalize_target_url(target_url: Optional[str], username: Optional[str] = No
 
     When both a handle and URL are supplied they must refer to the same public
     profile. User-ID URLs are kept in canonical form but cannot be cross-checked
-    against a handle without extra API data, so they are accepted only when no
-    conflicting handle is present in the URL.
+    against a handle without extra API data, so they are accepted only in isolation.
     """
 
     if target_url is None:
@@ -156,6 +162,8 @@ def normalize_target_url(target_url: Optional[str], username: Optional[str] = No
     if not parsed:
         raise ValueError(f"Invalid profile URL ({reason or 'invalid'}).")
     url_username = parsed.get("username")
+    if username and not url_username:
+        raise ValueError("Cannot cross-check a user ID against a handle.")
     if username and url_username and url_username.casefold() != username.casefold():
         raise ValueError(
             "target_url does not match target_username "

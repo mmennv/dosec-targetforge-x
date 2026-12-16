@@ -58,7 +58,8 @@ def analyze_exposure(
         limitations: list[str],
     ) -> None:
         clean_evidence = _unique(evidence_ids)
-        if not clean_evidence:
+        clean_sources = _unique(source_urls)
+        if not clean_evidence or not clean_sources:
             return
         findings.append(
             Finding(
@@ -68,7 +69,7 @@ def analyze_exposure(
                 title=title,
                 description=description,
                 evidence_ids=clean_evidence,
-                source_urls=_unique(source_urls),
+                source_urls=clean_sources,
                 analyst_review_required=True,
                 recommendation=recommendation,
                 limitations=limitations,
@@ -87,8 +88,8 @@ def analyze_exposure(
                 add(
                     "verified_affiliation",
                     f"{handle}|{affiliation.organization_name}",
-                    FindingClassification.CONFIRMED_FINDING,
-                    f"Verified affiliation is explicitly evidenced: {handle} → {affiliation.organization_name}",
+                    FindingClassification.OBSERVATION,
+                    f"Source marks affiliation as verified: {handle} → {affiliation.organization_name}",
                     (
                         f"The collected source explicitly marks {handle}'s affiliation with "
                         f"{affiliation.organization_name} as VERIFIED. This reflects source-stated "
@@ -161,7 +162,9 @@ def analyze_exposure(
             for domain in post.domains:
                 linked_domains.setdefault(domain.casefold(), []).append(post)
         if linked_domains:
-            external = {d: ps for d, ps in linked_domains.items() if d not in org_domains}
+            external = {d: ps for d, ps in linked_domains.items() if not any(
+                d == base or d.endswith("." + base) for base in org_domains
+            )}
             linked_posts = [post for domain_posts in linked_domains.values() for post in domain_posts]
             linked_evidence = [post.evidence_id for post in linked_posts]
             linked_sources = [post.source_url or post.canonical_url for post in linked_posts]

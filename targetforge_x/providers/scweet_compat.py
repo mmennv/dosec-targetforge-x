@@ -34,7 +34,6 @@ See THIRD_PARTY_NOTICES.md.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Iterable, Optional
@@ -196,7 +195,10 @@ def _opt_int(value: Any) -> Optional[int]:
 def _opt_bool(*values: Any) -> Optional[bool]:
     for value in values:
         if value is not None:
-            return bool(value)
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str) and value.lower() in {"true", "false"}:
+                return value.lower() == "true"
     return None
 
 
@@ -211,7 +213,10 @@ def parse_x_timestamp(value: Any) -> Optional[datetime]:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        seconds = float(value)
+        try:
+            seconds = float(value)
+        except OverflowError:
+            return None
         if seconds > 10_000_000_000:  # milliseconds
             seconds /= 1000.0
         try:
@@ -221,7 +226,7 @@ def parse_x_timestamp(value: Any) -> Optional[datetime]:
     text = str(value).strip()
     if not text:
         return None
-    if text.isdigit():
+    if text.isascii() and text.isdigit() and len(text) <= 16:
         return parse_x_timestamp(int(text))
     try:
         parsed = parsedate_to_datetime(text)
@@ -387,6 +392,7 @@ def parse_user_result(user_result: Any, *, fallback_username: str = "") -> Scwee
         "media_count",
         "listed_count",
         "verified",
+        "blue_verified", "protected", "identity_verified", "verification_type", "profile_banner_url",
         "profile_image_url",
         "url",
     ):
@@ -479,7 +485,7 @@ def _tweet_result_to_record(
     )
 
     tweet_id = _first_non_empty_str(
-        legacy.get("id_str"), tweet_result.get("rest_id"), entry_id.replace("tweet-", "") if entry_id else None
+        legacy.get("id_str"), tweet_result.get("rest_id"), entry_id[6:] if entry_id.startswith("tweet-") and entry_id[6:].isdigit() else None
     ) or ""
 
     note_text = _first_non_empty_str(
@@ -559,7 +565,7 @@ def _tweet_result_to_record(
         else None
     )
     possibly_sensitive = (
-        bool(legacy.get("possibly_sensitive"))
+        _opt_bool(legacy.get("possibly_sensitive"))
         if "possibly_sensitive" in legacy and legacy.get("possibly_sensitive") is not None
         else None
     )
@@ -592,7 +598,7 @@ def _tweet_result_to_record(
             legacy.get("in_reply_to_status_id_str"), legacy.get("in_reply_to_tweet_id")
         ),
         in_reply_to_user=_first_non_empty_str(legacy.get("in_reply_to_screen_name")),
-        is_quote=bool(legacy.get("is_quote_status", False)) or quoted_node is not None,
+        is_quote=bool(_opt_bool(legacy.get("is_quote_status")) or quoted_tweet_id or quoted_node),
         is_retweet=retweeted_node is not None or bool(legacy.get("retweeted_status_id_str")),
         quoted_tweet_id=quoted_tweet_id,
         retweeted_tweet_id=retweeted_tweet_id,
@@ -648,6 +654,8 @@ def _cursor_from_entry(entry: dict[str, Any]) -> tuple[Optional[str], Optional[s
     bottom = bool(
         entry_id.startswith("cursor-bottom-") or cursor_type in {"bottom", "showmorethreads"}
     )
+    if cursor_type == "top" or entry_id.startswith("cursor-top-"):
+        return None, None
     generic = entry_id.startswith("cursor-") or bool(cursor_type)
     return (value if bottom else None, value if generic else None)
 
@@ -877,6 +885,7 @@ def parser_metadata() -> dict[str, str]:
 
     return {
         "name": "scweet_compat",
+        "version": "5.9.0-adapted.2",
         "adapted_from": "Scweet v5.9.0 (MIT, Copyright (c) 2020 Altimis Teams)",
         "scope": "pure response-shape parsing only; no network, cookies, auth or GraphQL transport",
         "source_modules": "Scweet/models.py; Scweet/api_engine.py (pure parsing helpers)",

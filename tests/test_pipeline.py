@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from targetforge_x.application import Application
 from targetforge_x.graph import edge_has_required_metadata
@@ -137,7 +136,7 @@ def test_full_pipeline_persists_normalizes_graph_and_findings(tmp_path):
     }
     assert content["media_summary"]["attachments"] == 2
     classes = report["analysis"]["exposure"]["classifications"]
-    assert classes == {"OBSERVATION": 3, "POTENTIAL_EXPOSURE": 1, "CONFIRMED_FINDING": 1}
+    assert classes == {"OBSERVATION": 4, "POTENTIAL_EXPOSURE": 1, "CONFIRMED_FINDING": 0}
     findings = report["findings"]
     assert len(findings) == 5
     assert all(finding["analyst_review_required"] is True for finding in findings)

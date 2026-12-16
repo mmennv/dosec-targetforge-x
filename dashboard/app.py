@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,8 +13,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from targetforge_x.reporting import export_formats
 from targetforge_x.application import Application
-from targetforge_x.config import APP_NAME, APP_VERSION, SCHEMA_VERSION, get_settings
+from targetforge_x.config import APP_VERSION, SCHEMA_VERSION, get_settings
 from components.graph_view import render_relationship_graph
 
 st.set_page_config(
@@ -66,11 +66,10 @@ def _status_banner(report: dict[str, Any] | None, outcome: Any | None = None) ->
         message = ""
         counts = {}
     if status == "BLOCKED":
-        st.error(
-            "LIVE COLLECTION STATUS: BLOCKED — no permitted zero-cost X source is configured. "
-            f"No records, evidence IDs, graph nodes or findings were created. {message}",
-            icon="⛔",
-        )
+        st.warning("BLOCKED · No permitted zero-cost X provider is configured. This run collected no records.")
+        if message:
+            with st.expander("Collection limitations"):
+                st.text(message)
     elif status in {"FULL_LIVE_SUCCESS"}:
         st.success(f"Report status: {status} — live profile and posts collected, evidence verified.", icon="✅")
     elif status in {"PARTIAL_LIVE_SUCCESS"}:
@@ -107,21 +106,19 @@ def _dataframe(rows: list[dict[str, Any]], columns: list[str] | None = None) -> 
 # ---------------------------------------------------------------------------
 def page_new_investigation(app: Application) -> None:
     st.header("New Investigation")
-    st.write(
-        "Create an evidence-based X investigation. The module only uses a genuinely live, permitted provider. "
-        "If no permitted zero-cost source exists, the run is recorded as **BLOCKED** and no data is fabricated."
-    )
+    st.caption("Enter a public X account within the scope of an authorized review.")
+    if not app.router.available_permitted():
+        st.warning("Live collection blocked. Running this form records the request and its status only.")
     with st.form("new_investigation"):
         col1, col2 = st.columns([2, 1])
-        username = col1.text_input("Public X username", placeholder="e.g. WHO", help="Leading @ is accepted.")
+        username = col1.text_input("Public X username or profile URL", placeholder="@WHO or https://x.com/WHO")
         limit = col2.slider("Maximum posts", min_value=1, max_value=50, value=10)
-        target_url = st.text_input("Profile URL (optional)", placeholder="https://x.com/WHO")
         scope = st.text_area("Scope notes (optional)", placeholder="Purpose and analyst context (defensive / academic).", height=70)
         submitted = st.form_submit_button("Run investigation", type="primary")
     if submitted:
         try:
             outcome = app.investigate(
-                username, limit=limit, target_url=target_url or None, scope=scope or None
+                username, limit=limit, scope=scope or None
             )
         except ValueError as exc:
             st.error(f"Invalid input: {exc}")
@@ -237,7 +234,8 @@ def page_posts(report: dict[str, Any] | None) -> None:
         [
             {
                 "post_id": post["post_id"],
-                "created_at": post["created_at"],
+                "published_at": post["published_at"],
+                "retrieved_at": post["retrieved_at"],
                 "author": post.get("author_username"),
                 "text": post.get("text"),
                 "hashtags": ", ".join(post.get("hashtags", [])),
@@ -302,6 +300,10 @@ def page_content(report: dict[str, Any] | None) -> None:
         _dataframe(content["domain_counts"])
         st.subheader("Frequent terms")
         _dataframe(content["topic_terms"])
+    if content.get("document_references"):
+        st.subheader("Document links")
+        st.caption("Based on URL suffixes. No linked files were opened.")
+        _dataframe(content["document_references"])
     st.subheader("Media summary")
     st.json(content["media_summary"])
     st.subheader("Available public metric summary")
@@ -328,7 +330,8 @@ def page_graph(report: dict[str, Any] | None) -> None:
         "Every edge carries evidence IDs, source URLs, verification status and a category separating observed interactions from affiliations."
     )
     if not graph["nodes"]:
-        _empty_state("No graph exists because no live records were collected. No synthetic nodes or edges are displayed.")
+        _empty_state("No verified records are available for a graph.")
+        render_relationship_graph(graph, height=120)
         return
     metadata = graph["metadata"]
     cols = st.columns(4)
@@ -336,7 +339,7 @@ def page_graph(report: dict[str, Any] | None) -> None:
     cols[1].metric("Edges", metadata["edge_count"])
     cols[2].metric("Observed interactions", metadata["edge_category_counts"].get("observed_interaction", 0))
     cols[3].metric("Affiliation edges", metadata["edge_category_counts"].get("declared_affiliation", 0) + metadata["edge_category_counts"].get("verified_affiliation", 0))
-    render_relationship_graph(graph, height=720)
+    render_relationship_graph(graph, height=720, evidence=report["evidence"])
     st.caption(f"Every edge has evidence: {metadata['every_edge_has_evidence']} · Graph export is available in the toolbar and via Reports & Export.")
     with st.expander("Graph tables (nodes and edges with evidence metadata)"):
         st.write("Nodes")
@@ -351,7 +354,8 @@ def page_graph(report: dict[str, Any] | None) -> None:
                     "type": edge["type"],
                     "category": edge["category"],
                     "verification_status": edge["verification_status"],
-                    "source_published_at": edge.get("source_published_at"),
+                    "published_at": edge.get("published_at"),
+                    "observed_at": edge.get("observed_at"),
                     "retrieved_at": edge.get("retrieved_at"),
                     "analyst_verified_at": edge.get("analyst_verified_at"),
                     "evidence_ids": ", ".join(edge["evidence_ids"]),
@@ -393,6 +397,7 @@ def page_exposure(report: dict[str, Any] | None) -> None:
             st.write("**Evidence IDs:** " + ", ".join(f"`{eid}`" for eid in finding["evidence_ids"]))
             st.write("**Source URLs:** " + (", ".join(finding["source_urls"]) or "—"))
             st.write(f"**Analyst review required:** {finding['analyst_review_required']}")
+            st.caption(f"Analyst verification time · {finding.get('verified_at') or 'Unverified'}")
             st.write(f"**Recommendation:** {finding.get('recommendation') or '—'}")
             if finding.get("limitations"):
                 st.caption("Limitations: " + " | ".join(finding["limitations"]))
@@ -406,7 +411,7 @@ def page_evidence(report: dict[str, Any] | None, app: Application, investigation
     _status_banner(report)
     integrity = report["evidence_integrity"]
     cols = st.columns(3)
-    cols[0].metric("Evidence integrity", integrity["status"])
+    cols[0].metric("Evidence integrity", "N/A" if not integrity["evidence_count"] else integrity["status"])
     cols[1].metric("Evidence records", integrity["evidence_count"])
     cols[2].metric("Verified files", integrity["verified_count"])
     if st.button("Re-verify stored SHA-256 hashes"):
@@ -443,6 +448,8 @@ def page_evidence(report: dict[str, Any] | None, app: Application, investigation
         )
         st.caption("Integrity checks")
         _dataframe(integrity["checks"])
+    st.subheader("Coverage")
+    st.json(report["coverage"])
     st.subheader("Collection runs")
     runs = report["collection"]["runs"]
     if not runs:
@@ -491,9 +498,10 @@ def page_reports(report: dict[str, Any] | None, app: Application, investigation_
         f"complete for scope `{report['is_complete']}` · report ID `{report['report_id']}`"
     )
     if not report["accounts"] and not report["posts"]:
-        st.warning("This investigation contains no live records. Exports will contain the honest BLOCKED report and header-only CSV tables.")
+        st.info("Status-only export. No profile, posts or evidence files were collected.")
     try:
-        outputs = app.export(investigation_id, formats=["json", "csv", "zip", "pdf"])
+        formats = ["json", "csv", "pdf"] if report["evidence_integrity"]["status"] == "FAILED" else ["json", "csv", "pdf", "zip"]
+        outputs = export_formats(report, app.evidence, app.settings.reports_dir / investigation_id, formats=formats)
     except Exception as exc:
         st.error(f"Export failed: {exc}")
         return
@@ -501,27 +509,30 @@ def page_reports(report: dict[str, Any] | None, app: Application, investigation_
     for col, (fmt, label, mime, path) in zip(
         cols,
         [
-            ("json", "Download JSON report", "application/json", outputs["json"]),
-            ("csv", "Download CSV tables (ZIP)", "application/zip", outputs["csv"]),
-            ("zip", "Download evidence bundle (ZIP)", "application/zip", outputs["zip"]),
-            ("pdf", "Download PDF report", "application/pdf", outputs["pdf"]),
+            ("json", "JSON report", "application/json", outputs["json"]),
+            ("csv", "CSV tables (ZIP)", "application/zip", outputs["csv"]),
+            ("zip", "Evidence ZIP", "application/zip", outputs.get("zip")),
+            ("pdf", "PDF report", "application/pdf", outputs["pdf"]),
         ],
     ):
         with col:
+            if path is None:
+                st.warning("Evidence bundle withheld")
+                continue
             st.download_button(
                 label,
                 data=Path(path).read_bytes(),
                 file_name=Path(path).name,
                 mime=mime,
                 key=f"download_{fmt}",
-                use_container_width=True,
+                **({"width": "stretch"} if hasattr(st, "iframe") else {"use_container_width": True}),
             )
-            st.caption(Path(path).name)
+
     st.subheader("Integration JSON preview")
-    st.json(report)
-    st.subheader("Generated report paths")
-    for fmt, path in outputs.items():
-        st.code(str(path), language="text")
+    st.json(report, expanded=False)
+    with st.expander("Generated report paths"):
+        for path in outputs.values():
+            st.code(str(path), language="text")
     st.caption("PDF and ZIP generation happen locally in the reports directory. No cloud service is used.")
 
 
@@ -560,15 +571,9 @@ def main() -> None:
             st.sidebar.error(f"{health.provider_id}: {health.status.value}")
         else:
             st.sidebar.success(f"{health.provider_id}: {health.status.value}")
-    st.sidebar.caption(f"Data: `{app.settings.data_dir}`")
-    st.sidebar.caption(f"Reports: `{app.settings.reports_dir}`")
+    st.sidebar.caption("Local storage · SQLite")
 
     report = _load_report(app, selected) if selected else None
-    last_outcome = None
-    if selected and st.session_state.get("last_outcome_id") == selected and report is not None:
-        # Only used when the page was just created; status banner is already in report.
-        last_outcome = None
-
     if page == "New Investigation":
         page_new_investigation(app)
         if selected and report is not None and st.session_state.get("last_outcome_id") == selected:

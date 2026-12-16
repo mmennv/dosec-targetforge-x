@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 
 import pytest
 
@@ -29,9 +28,7 @@ from targetforge_x.models import (
     Interaction,
     InteractionType,
     Investigation,
-    Media,
     Mention,
-    Organization,
     Post,
     VerificationStatus,
     utc_now,
@@ -119,6 +116,7 @@ def test_derive_interactions_requires_evidence_and_separates_affiliations():
         username="user",
         provider="test",
         evidence_id="ev_profile",
+        source_url="https://fixture.invalid/profile",
         affiliations=[
             Affiliation(
                 organization_name="Verified Org", verification_status=VerificationStatus.VERIFIED,

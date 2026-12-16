@@ -206,3 +206,11 @@ SOFTWARE.
 Installed via `requirements.txt` and used as libraries rather than copied into
 the repository: Pydantic, FastAPI, Uvicorn, Streamlit, pandas, NetworkX,
 ReportLab, HTTPX and pytest. Refer to their distributions for license texts.
+
+## Phase 3 changes
+
+Further local changes to the previously attributed Scweet adaptations cover
+URL validation, nullable source flags, author IDs, timeline discrimination,
+cursor handling and typed errors. The x-tweet-fetcher-inspired router now
+requires documented zero-cost permission and stops on rate limits.
+No new upstream implementation or transport was copied.

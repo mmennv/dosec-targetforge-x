@@ -148,6 +148,7 @@ class PostsFetch(TFModel):
     raw: Any
     posts: list[Post] = Field(default_factory=list)
     next_cursor: Optional[str] = None
+    partial: bool = False
 
 
 class PostFetch(TFModel):
@@ -173,6 +174,7 @@ class ProviderCollection(TFModel):
     profile_raw: Any
     posts_raw: Any
     next_cursor: Optional[str] = None
+    partial: bool = False
     supported_interactions: list[InteractionType] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
 
@@ -228,12 +230,27 @@ class XProvider(ABC):
         health = self.health()
         if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
             raise ProviderAccessBlocked(health.blocked_reason or health.detail)
+        allowed = {c.name for c in self.capabilities().capabilities
+                   if c.supported and c.permitted and c.documented and c.zero_cost}
+        if CapabilityName.PROFILE not in allowed:
+            raise ProviderAccessBlocked("Profile capability unavailable")
         profile = self.get_profile(username)
+        if profile.account.protected:
+            raise ProviderAccessBlocked("Protected accounts are outside scope.")
+        if not profile.account.username or profile.account.username.casefold() != username.casefold():
+            raise ProviderMalformedResponse("Returned profile does not match the requested handle.")
+        if CapabilityName.POSTS not in allowed:
+            return ProviderCollection(
+                provider=self.provider_id, account=profile.account, organizations=profile.organizations,
+                profile_raw=profile.raw, posts_raw=None, partial=True,
+                limitations=["Post collection is unavailable for this provider."],
+            )
         posts = self.get_posts(username, limit=limit)
-        subject = profile.account.account_id or profile.account.username or username
+        subject = posts.posts[0].post_id if posts.posts else None
         supported: list[InteractionType] = []
         try:
-            supported = self.get_supported_interactions(subject)
+            if subject and CapabilityName.INTERACTIONS in allowed:
+                supported = self.get_supported_interactions(subject)
         except ProviderError:
             supported = []
         return ProviderCollection(
@@ -244,6 +261,7 @@ class XProvider(ABC):
             profile_raw=profile.raw,
             posts_raw=posts.raw,
             next_cursor=posts.next_cursor,
+            partial=posts.partial or bool(posts.next_cursor and len(posts.posts) < limit),
             supported_interactions=supported,
         )
 

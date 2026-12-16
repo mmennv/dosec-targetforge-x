@@ -12,11 +12,12 @@ from pydantic import Field
 from ..application import Application
 from ..config import APP_NAME, APP_VERSION, SCHEMA_VERSION
 from ..models.entities import TFModel
-from ..reporting import build_report, export_formats
+from ..reporting import export_formats
+from ..evidence.manager import EvidenceIntegrityError
 
 
 class InvestigationCreate(TFModel):
-    username: str = Field(..., min_length=1, max_length=64, description="Public X username (leading @ accepted)")
+    username: str = Field(..., min_length=1, max_length=2048, description="Public X handle or profile URL")
     limit: int = Field(default=10, ge=1, le=100, description="Maximum posts requested")
     target_url: Optional[str] = Field(default=None, max_length=2048)
     scope: Optional[str] = Field(default=None, max_length=2000)
@@ -130,6 +131,8 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         record = application.repository.get_evidence(investigation_id, evidence_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Evidence record not found")
+        if not application.evidence.verify(record).valid:
+            raise HTTPException(status_code=409, detail="Evidence integrity check failed")
         path = application.evidence.resolve_path(record)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Evidence file is missing from disk")
@@ -185,8 +188,10 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         out_dir = application.settings.reports_dir / investigation_id
         try:
             outputs = export_formats(report, application.evidence, out_dir, formats=[format])
+        except EvidenceIntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Evidence integrity check failed") from exc
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Export failed: {exc}") from exc
+            raise HTTPException(status_code=500, detail="Export failed") from exc
         target = outputs.get(format)
         if target is None or not Path(target).exists():
             raise HTTPException(status_code=500, detail="Export did not produce a file")

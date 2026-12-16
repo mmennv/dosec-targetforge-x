@@ -15,7 +15,8 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 def _clean(value: Any) -> str:
     text = "" if value is None else str(value)
-    return text.encode("latin-1", "replace").decode("latin-1")
+    # Keep unrenderable code points recoverable with the built-in PDF font.
+    return text.replace("—", "-").replace("→", "->").encode("latin-1", "backslashreplace").decode("latin-1")
 
 
 def _escaped(value: Any) -> str:
@@ -69,7 +70,8 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
     integrity = report.get("evidence_integrity", {})
     analyst = report.get("analyst_review", {})
 
-    p("DoSec TargetForge - X OSINT Investigation Report", title)
+    p("DoSec TargetForge - X OSINT Investigation Report" if report.get("is_complete")
+      else "DoSec TargetForge - Incomplete collection", title)
     p(
         f"Report ID: {report.get('report_id')} | Schema: {report.get('schema_version')} | "
         f"Generated: {report.get('generated_at')} | Module: {report.get('module_version')}",
@@ -86,19 +88,21 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
     heading("1. Scope and source coverage")
     scope = report.get("scope", {})
     p(f"Target username: @{scope.get('target_username')}")
-    p(f"Target URL provided: {scope.get('target_url') or 'not provided'}")
+    p(f"Canonical target URL: {scope.get('target_url') or 'not provided'}")
     p(f"Requested post limit: {scope.get('requested_limit')}")
     p(f"Scope notes: {scope.get('scope_notes') or 'not provided'}")
     p(f"Provider: {inv.get('provider') or 'none'}; Investigation status: {inv.get('status')}")
     runs = report.get("collection", {}).get("runs", [])
     if runs:
+        seen_errors = set()
         for run in runs:
             p(
                 f"Collection run {run.get('run_id')}: {run.get('status')} | provider={run.get('provider')} | "
                 f"accounts={run.get('accounts_collected')} posts={run.get('posts_collected')} "
                 f"interactions={run.get('interactions_collected')} evidence={run.get('evidence_collected')}"
             )
-            if run.get("error_code"):
+            if run.get("error_code") and run.get("error_message") not in seen_errors:
+                seen_errors.add(run.get("error_message"))
                 p(f"Run error: {run.get('error_code')} - {run.get('error_message')}", small)
     else:
         p("No collection runs recorded.")
@@ -113,161 +117,179 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
     for provider in report.get("source_attribution", {}).get("providers", []):
         p(f"Provider {provider.get('provider_id')}: {provider.get('status')} | {provider.get('display_name')}", small)
 
-    heading("2. Account information")
-    accounts = report.get("accounts", [])
-    if not accounts:
-        p("No live account records were collected for this investigation.")
-    for account in accounts:
-        p(
-            f"@{account.get('username')} (ID: {account.get('account_id')}) | Display name: "
-            f"{account.get('display_name')} | Verified: {account.get('verified')} "
-            f"({account.get('verification_type') or 'no type'})"
-        )
-        p(f"Bio: {account.get('bio') or 'not returned'}", small)
-        p(
-            f"Website: {account.get('website') or 'not returned'} | Location: {account.get('location') or 'not returned'} | "
-            f"Metrics: {account.get('metrics')}",
-            small,
-        )
-        p(
-            f"Blue verified: {account.get('blue_verified')} | Protected: {account.get('protected')} | "
-            f"Identity verified: {account.get('identity_verified')} | "
-            f"Pinned posts: {_value_list(account.get('pinned_post_ids'))} | "
-            f"Bio URLs: {_value_list(account.get('bio_urls'))}",
-            small,
-        )
-        p(
-            f"Evidence: {account.get('evidence_id') or 'none'} | Source: {account.get('source_url') or 'none'} | "
-            f"Missing fields: {_value_list(account.get('missing_fields'))}",
-            small,
-        )
-
-    heading("3. Posts and activity")
-    posts = report.get("posts", [])
-    content = report.get("analysis", {}).get("content", {})
-    activity = content.get("activity_summary", {})
-    if not posts:
-        p("No live posts were collected; activity analysis is unavailable.")
+    coverage = report.get("coverage", {})
+    p(f"Posts with publication time: {coverage.get('posts_with_publication_time')} | "
+      f"Posts with missing fields: {coverage.get('posts_with_missing_fields')} | "
+      f"Edges with an event time: {coverage.get('edges_with_event_time')}", small)
+    if report.get("report_status") == "BLOCKED" and not counts.get("evidence"):
+        heading("2. Collection limitations")
+        p("No evidence, interactions or findings are available. This document records a blocked request only.")
+        p("Integrity verification does not apply because no source bytes were retrieved.")
+        for note in report.get("limitations", []):
+            if not any(note == run.get("error_message") for run in runs):
+                bullet(note)
     else:
-        p(
-            f"Collected posts: {len(posts)} | With timestamp: {activity.get('posts_with_timestamp', 0)} | "
-            f"Earliest: {activity.get('earliest_post_at') or 'unknown'} | Latest: {activity.get('latest_post_at') or 'unknown'}"
-        )
-        p(
-            f"Posts with links: {activity.get('posts_with_links', 0)} | with hashtags: {activity.get('posts_with_hashtags', 0)} | "
-            f"replies: {activity.get('posts_that_are_replies', 0)} | quotes: {activity.get('posts_that_quote', 0)} | "
-            f"reposts: {activity.get('posts_that_are_reposts', 0)}"
-        )
-        for post in posts:
+        heading("2. Account information")
+        accounts = report.get("accounts", [])
+        if not accounts:
+            p("No live account records were collected for this investigation.")
+        for account in accounts:
             p(
-                f"Post {post.get('post_id')} | created={post.get('created_at') or 'unknown'} | "
-                f"author=@{post.get('author_username')} | evidence={post.get('evidence_id') or 'none'}",
+                f"@{account.get('username')} (ID: {account.get('account_id')}) | Display name: "
+                f"{account.get('display_name')} | Verified: {account.get('verified')} "
+                f"({account.get('verification_type') or 'no type'})"
+            )
+            p(f"Bio: {account.get('bio') or 'not returned'}", small)
+            p(
+                f"Website: {account.get('website') or 'not returned'} | Location: {account.get('location') or 'not returned'} | "
+                f"Metrics: {account.get('metrics')}",
                 small,
             )
-            p(f"Text: {post.get('text') or '[not returned]'}", small)
             p(
-                f"Metrics: {post.get('metrics') or 'none returned'} | URLs: {_value_list(post.get('urls'))} | "
-                f"Hashtags: {_value_list(post.get('hashtags'))} | Missing: {_value_list(post.get('missing_fields'))}",
+                f"Blue verified: {account.get('blue_verified')} | Protected: {account.get('protected')} | "
+                f"Identity verified: {account.get('identity_verified')} | "
+                f"Pinned posts: {_value_list(account.get('pinned_post_ids'))} | "
+                f"Bio URLs: {_value_list(account.get('bio_urls'))}",
+                small,
+            )
+            p(
+                f"Evidence: {account.get('evidence_id') or 'none'} | Source: {account.get('source_url') or 'none'} | "
+                f"Missing fields: {_value_list(account.get('missing_fields'))}",
                 small,
             )
 
-    heading("4. Interactions and relationship graph")
-    p(
-        f"Graph nodes: {metadata.get('node_count', 0)} {metadata.get('node_counts', {})}; edges: "
-        f"{metadata.get('edge_count', 0)} {metadata.get('edge_counts', {})}; categories: "
-        f"{metadata.get('edge_category_counts', {})}."
-    )
-    p(
-        "Every edge must carry evidence IDs, source URLs, a relationship type, a verification status, "
-        "separate source publication, retrieval and analyst verification timestamps (null when unknown) "
-        "and a category separating observed interactions from declared or verified affiliations.",
-        small,
-    )
-    interactions = report.get("interactions", [])
-    if not interactions:
-        p("No evidence-backed interactions were generated.")
-    for interaction in interactions:
+        heading("3. Posts and activity")
+        posts = report.get("posts", [])
+        content = report.get("analysis", {}).get("content", {})
+        activity = content.get("activity_summary", {})
+        if not posts:
+            p("No live posts were collected; activity analysis is unavailable.")
+        else:
+            p(
+                f"Collected posts: {len(posts)} | With timestamp: {activity.get('posts_with_timestamp', 0)} | "
+                f"Earliest: {activity.get('earliest_post_at') or 'unknown'} | Latest: {activity.get('latest_post_at') or 'unknown'}"
+            )
+            p(
+                f"Posts with links: {activity.get('posts_with_links', 0)} | with hashtags: {activity.get('posts_with_hashtags', 0)} | "
+                f"replies: {activity.get('posts_that_are_replies', 0)} | quotes: {activity.get('posts_that_quote', 0)} | "
+                f"reposts: {activity.get('posts_that_are_reposts', 0)}"
+            )
+            for post in posts:
+                p(
+                    f"Post {post.get('post_id')} | published_at={post.get('published_at') or 'unknown'} | "
+                    f"retrieved_at={post.get('retrieved_at') or 'unknown'} | "
+                    f"author=@{post.get('author_username')} | evidence={post.get('evidence_id') or 'none'}",
+                    small,
+                )
+                p(f"Source: {post.get('source_url') or 'unknown'}", small)
+                p(f"Text: {post.get('text') or '[not returned]'}", small)
+                p(
+                    f"Metrics: {post.get('metrics') or 'none returned'} | URLs: {_value_list(post.get('urls'))} | "
+                    f"Hashtags: {_value_list(post.get('hashtags'))} | Missing: {_value_list(post.get('missing_fields'))}",
+                    small,
+                )
+
+        for reference in content.get("document_references", []):
+            p(f"Document link (suffix only) {reference['url']} | Evidence {reference['evidence_id']}", small)
+        heading("4. Interactions and relationship graph")
         p(
-            f"{interaction.get('relationship_type')} [{interaction.get('verification_status')}]: "
-            f"{interaction.get('source_entity')} -> {interaction.get('target_entity')} | "
-            f"source_published_at={interaction.get('source_published_at') or 'not returned'} | "
-            f"retrieved_at={interaction.get('retrieved_at') or 'not returned'} | "
-            f"analyst_verified_at={interaction.get('analyst_verified_at') or 'not returned'} | "
-            f"evidence={_value_list(interaction.get('evidence_ids'))} | sources={_value_list(interaction.get('source_urls'))}",
+            f"Graph nodes: {metadata.get('node_count', 0)} {metadata.get('node_counts', {})}; edges: "
+            f"{metadata.get('edge_count', 0)} {metadata.get('edge_counts', {})}; categories: "
+            f"{metadata.get('edge_category_counts', {})}."
+        )
+        p(
+            "Every edge must carry evidence IDs, source URLs, a relationship type, a verification status, "
+            "separate source publication, retrieval and analyst verification timestamps (null when unknown) "
+            "and a category separating observed interactions from declared or verified affiliations.",
             small,
         )
+        interactions = report.get("interactions", [])
+        if not interactions:
+            p("No evidence-backed interactions were generated.")
+        for interaction in interactions:
+            p(
+                f"{interaction.get('relationship_type')} [{interaction.get('verification_status')}]: "
+                f"{interaction.get('source_entity')} -> {interaction.get('target_entity')} | "
+                f"observed_at={interaction.get('observed_at') or 'unknown'} | "
+                f"source_published_at={interaction.get('source_published_at') or 'not returned'} | "
+                f"retrieved_at={interaction.get('retrieved_at') or 'not returned'} | "
+                f"analyst_verified_at={interaction.get('analyst_verified_at') or 'not returned'} | "
+                f"evidence={_value_list(interaction.get('evidence_ids'))} | sources={_value_list(interaction.get('source_urls'))}",
+                small,
+            )
 
-    heading("5. Organizational exposure and findings")
-    findings = report.get("findings", [])
-    if not findings:
-        p("No evidence-backed findings were generated for this investigation.")
-    for finding in findings:
-        p(f"{finding.get('classification')}: {finding.get('title')}")
-        p(finding.get("description", ""), small)
+        heading("5. Organizational exposure and findings")
+        findings = report.get("findings", [])
+        if not findings:
+            p("No evidence-backed findings were generated for this investigation.")
+        for finding in findings:
+            p(f"{finding.get('classification')}: {finding.get('title')}")
+            p(f"Analyst verification time: {finding.get('verified_at') or 'unverified'}", small)
+            p(finding.get("description", ""), small)
+            p(
+                f"Evidence: {_value_list(finding.get('evidence_ids'))} | Sources: {_value_list(finding.get('source_urls'))} | "
+                f"Analyst review required: {finding.get('analyst_review_required')}",
+                small,
+            )
+            p(f"Recommendation: {finding.get('recommendation') or 'none'}", small)
+            p(f"Limitations: {_value_list(finding.get('limitations'))}", small)
+
+        heading("6. Content intelligence observations")
+        if not posts:
+            p("Content observations are unavailable because no live posts were collected.")
+        else:
+            hashtags_text = _value_list(
+                [f"#{h.get('hashtag')} ({h.get('count')})" for h in content.get("hashtag_counts", [])],
+                "none",
+            )
+            domains_text = _value_list(
+                [f"{d.get('domain')} ({d.get('count')})" for d in content.get("domain_counts", [])],
+                "none",
+            )
+            mentions_text = _value_list(
+                [f"{m.get('mention')} ({m.get('count')})" for m in content.get("mention_counts", [])],
+                "none",
+            )
+            terms_text = _value_list(
+                [f"{t.get('term')} ({t.get('count')})" for t in content.get("topic_terms", [])],
+                "none",
+            )
+            p(f"Top hashtags: {hashtags_text}", small)
+            p(f"Linked domains: {domains_text}", small)
+            p(f"Mentions: {mentions_text}", small)
+            p(f"Frequent terms: {terms_text}", small)
+            p(f"Metric summary: {content.get('metric_summary') or 'no metrics returned'}", small)
+            for note in content.get("notes", []):
+                bullet(note)
+
+        heading("7. Evidence and data integrity")
         p(
-            f"Evidence: {_value_list(finding.get('evidence_ids'))} | Sources: {_value_list(finding.get('source_urls'))} | "
-            f"Analyst review required: {finding.get('analyst_review_required')}",
-            small,
+            f"Evidence integrity: {integrity.get('status')} | verified {integrity.get('verified_count', 0)} of "
+            f"{integrity.get('evidence_count', 0)} files."
         )
-        p(f"Recommendation: {finding.get('recommendation') or 'none'}", small)
-        p(f"Limitations: {_value_list(finding.get('limitations'))}", small)
+        evidence_items = report.get("evidence", [])
+        if not evidence_items:
+            p("No raw evidence records exist for this investigation (expected when collection is BLOCKED).")
+        for item in evidence_items:
+            p(
+                f"Evidence {item.get('evidence_id')}: {item.get('provider')} | {item.get('source_url')} | "
+                f"SHA-256 {item.get('content_sha256')} | bytes={item.get('byte_size')} | path={item.get('stored_path')}",
+                small,
+            )
+            p(
+                f"Entities: {_value_list(item.get('entity_refs'))} | missing fields: {_value_list(item.get('missing_fields'))} | "
+                f"retrieved: {item.get('retrieved_at')} | HTTP: {item.get('http_status')}",
+                small,
+            )
 
-    heading("6. Content intelligence observations")
-    if not posts:
-        p("Content observations are unavailable because no live posts were collected.")
-    else:
-        hashtags_text = _value_list(
-            [f"#{h.get('hashtag')} ({h.get('count')})" for h in content.get("hashtag_counts", [])],
-            "none",
-        )
-        domains_text = _value_list(
-            [f"{d.get('domain')} ({d.get('count')})" for d in content.get("domain_counts", [])],
-            "none",
-        )
-        mentions_text = _value_list(
-            [f"{m.get('mention')} ({m.get('count')})" for m in content.get("mention_counts", [])],
-            "none",
-        )
-        terms_text = _value_list(
-            [f"{t.get('term')} ({t.get('count')})" for t in content.get("topic_terms", [])],
-            "none",
-        )
-        p(f"Top hashtags: {hashtags_text}", small)
-        p(f"Linked domains: {domains_text}", small)
-        p(f"Mentions: {mentions_text}", small)
-        p(f"Frequent terms: {terms_text}", small)
-        p(f"Metric summary: {content.get('metric_summary') or 'no metrics returned'}", small)
-        for note in content.get("notes", []):
+        heading("8. Limitations and analyst review")
+        for limitation in report.get("limitations", []):
+            bullet(limitation)
+        p("Analyst review required: yes.")
+        for note in analyst.get("notes", []):
             bullet(note)
-
-    heading("7. Evidence and data integrity")
-    p(
-        f"Evidence integrity: {integrity.get('status')} | verified {integrity.get('verified_count', 0)} of "
-        f"{integrity.get('evidence_count', 0)} files."
-    )
-    evidence_items = report.get("evidence", [])
-    if not evidence_items:
-        p("No raw evidence records exist for this investigation (expected when collection is BLOCKED).")
-    for item in evidence_items:
-        p(
-            f"Evidence {item.get('evidence_id')}: {item.get('provider')} | {item.get('source_url')} | "
-            f"SHA-256 {item.get('content_sha256')} | bytes={item.get('byte_size')} | path={item.get('stored_path')}",
-            small,
-        )
-        p(
-            f"Entities: {_value_list(item.get('entity_refs'))} | missing fields: {_value_list(item.get('missing_fields'))} | "
-            f"retrieved: {item.get('retrieved_at')} | HTTP: {item.get('http_status')}",
-            small,
-        )
-
-    heading("8. Limitations and analyst review")
-    for limitation in report.get("limitations", []):
-        bullet(limitation)
-    p("Analyst review required: yes.")
-    for note in analyst.get("notes", []):
-        bullet(note)
-    for item in analyst.get("items", []):
-        bullet(f"{item.get('classification')} - {item.get('title')} ({item.get('finding_id')}): {item.get('reason')}")
+        for item in analyst.get("items", []):
+            bullet(f"{item.get('classification')} - {item.get('title')} ({item.get('finding_id')}): {item.get('reason')}")
 
     doc = SimpleDocTemplate(
         str(target),

@@ -319,7 +319,6 @@ def test_identity_normalization_models_15_char_handles_and_profile_urls():
     with pytest.raises(ValueError):
         normalize_target_url("https://x.com/other", "Example_Org")
     assert normalize_target_url("https://twitter.com/Example_Org", "example_org") == "https://x.com/Example_Org"
-    assert normalize_target_url("https://x.com/i/user/123") is None or True
     assert normalize_target_url("https://x.com/i/user/123") == "https://x.com/i/user/123"
     assert normalize_target_url(None) is None
 
@@ -997,10 +996,12 @@ def test_scweet_compatible_provider_maps_and_gates_attested_test_transport():
     transport = _PayloadTransport(auth, list(CapabilityName))
     provider = ScweetCompatibleProvider(transport=transport)
     report = provider.capabilities()
-    assert report.status == ProviderStatus.AVAILABLE
+    assert report.status == ProviderStatus.PARTIAL
     assert report.source_kind == "approved_transport + scweet_compat_adapter"
-    assert all(cap.supported and cap.permitted and cap.zero_cost for cap in report.capabilities)
-    assert provider.health().status == ProviderStatus.AVAILABLE
+    unsupported = {cap.name for cap in report.capabilities if not cap.supported}
+    assert unsupported == {CapabilityName.SEARCH, CapabilityName.REPLIES}
+    assert all(cap.permitted and cap.zero_cost for cap in report.capabilities if cap.supported)
+    assert provider.health().status == ProviderStatus.PARTIAL
 
     profile = provider.get_profile("example_org")
     assert profile.account.username == "example_org"
@@ -1008,6 +1009,14 @@ def test_scweet_compatible_provider_maps_and_gates_attested_test_transport():
     posts = provider.get_posts("example_org", limit=5)
     assert [post.post_id for post in posts.posts] == ["9001"]
     assert posts.next_cursor == "TRANSPORT_NEXT"
+    assert posts.partial
+    assert posts.raw.request_metadata["parser"]["name"] == "scweet_compat"
+    timeline = provider.normalize(posts.raw)
+    assert [item.post_id for item in timeline.posts] == ["9001"] and not timeline.accounts
+    stalled = provider.get_posts("example_org", limit=5, cursor=posts.next_cursor)
+    assert stalled.partial and stalled.next_cursor is None
+    with pytest.raises(ValueError):
+        provider.get_posts("example_org", limit=-1)
     post = provider.get_post("9001")
     assert post.post.post_id == "9001"
     assert len(provider.get_supported_interactions("9001")) == 9

@@ -13,7 +13,7 @@ client is included.
 > The official X API is pay-per-use, the public embed timelines are disallowed by
 > `robots.txt`, and scraping/unofficial transports are rejected. Every built-in
 > investigation therefore records `BLOCKED` with zero accounts, posts, evidence,
-> graph nodes or findings. The pipeline is fully implemented and tested end-to-end
+> graph nodes or findings. The software pipeline has been tested
 > with a **test-only fixture provider**; it can use a genuinely live provider only
 > after documented, permitted, zero-cost access is approved and injected through
 > `Application.build(extra_providers=[...])`.
@@ -24,6 +24,10 @@ client is included.
 > `zero_cost=True`, it advertises zero capabilities and raises
 > `ProviderAccessBlocked`. No live-data test has been or can be run with this
 > build; parser tests use inline payloads only.
+
+## Phase 3
+
+See [verification, coverage and remaining limits](docs/phase3.md).
 
 ## Quick start (macOS, zsh)
 
@@ -51,8 +55,8 @@ cd "/Users/menamohamed/Documents/Default Project/dosec-targetforge-x"
 .venv/bin/python -m targetforge_x.cli verify-evidence --investigation-id <INVESTIGATION_ID>
 
 # 5. Run the interfaces
-.venv/bin/python -m targetforge_x.cli serve-api --port 8000        # FastAPI (docs at /docs)
-.venv/bin/python -m targetforge_x.cli serve-dashboard --port 8501  # Streamlit dashboard
+.venv/bin/python -m targetforge_x.cli serve-api --port 18672        # FastAPI (docs at /docs)
+.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard
 
 # 6. Run the test suite (fixture data stays in temporary dirs only)
 .venv/bin/python -m pytest
@@ -95,7 +99,7 @@ Runtime paths default to `./data` (SQLite DB + raw evidence files) and
 12. **FastAPI API** — `targetforge_x/api/app.py`.
 13. **Streamlit dashboard (8 pages) + interactive graph** — `dashboard/app.py`, `dashboard/components/graph_view.py`.
 14. **CLI** — `targetforge_x/cli.py`.
-15. **Automated tests** — `tests/` (45 tests; test-only fixture provider is never registered in production).
+15. **Automated tests** — `tests/` (isolated tests; test-only fixture provider is never registered in production).
 16. **Documentation, notices & dependencies** — `README.md`, `docs/`, `THIRD_PARTY_NOTICES.md` (full Scweet MIT text and exact adapted files/functions), `requirements.txt`, `pyproject.toml`, `.env.example`, `.gitignore`.
 17. **Verified blocked run and limitations** — recorded in the final hand-off; `data/` and `reports/` in the repository are intentionally left empty of fabricated records.
 
@@ -139,7 +143,7 @@ dosec-targetforge-x/
 | `ScweetCompatibleProvider` | Working gating/blocked behavior; **live-dependent** on an external attested transport that is not bundled |
 | Live X profile/posts/search/media/interactions collection | **BLOCKED** externally (no permitted zero-cost transport) |
 | `tests/fixtures_provider.py` and fixture expectations | **Fixture-only**, test-only, never in production `data/`/`reports/` |
-| `data/` and `reports/` | Empty of fixtures/artifacts; only `.gitkeep` |
+| `data/` and `reports/` | Runtime storage ignored by Git. See Phase 3 for the blocked check |
 
 ## Reporting schema
 

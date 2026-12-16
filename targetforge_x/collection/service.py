@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
+
+from .identity import normalize_target_url
 
 from pydantic import Field
 
@@ -10,26 +13,23 @@ from ..analysis.exposure import analyze_exposure
 from ..config import Settings
 from ..evidence.manager import EvidenceManager
 from ..models import (
-    Account,
     Affiliation,
+    CapabilityName,
     CollectionRun,
     CollectionStatus,
     Investigation,
     InvestigationStatus,
     Organization,
     ProviderCapabilityReport,
-    ProviderStatus,
     VerificationStatus,
     utc_now,
 )
 from ..models.entities import TFModel
 from ..providers.base import (
-    PostFetch,
-    PostsFetch,
-    ProfileFetch,
     ProviderCollection,
     ProviderError,
-    ProviderRateLimited,
+    ProviderMalformedResponse,
+    ProviderAccessBlocked,
     ProviderUnavailable,
     RawResponse,
     XProvider,
@@ -92,7 +92,7 @@ class CollectionService:
 
         investigation = Investigation(
             target_username=username,
-            target_url=target_url,
+            target_url=normalize_target_url(target_url, username) or f"https://x.com/{username}",
             requested_limit=limit,
             scope=scope,
         )
@@ -132,7 +132,9 @@ class CollectionService:
         )
 
         try:
-            candidates = self.router.available_permitted(provider_id=provider_id)
+            candidates = self.router.available_permitted(
+                provider_id=provider_id, required=(CapabilityName.PROFILE,)
+            )
         except ProviderError as exc:
             candidates = []
             selection_error: Optional[ProviderError] = exc
@@ -153,13 +155,17 @@ class CollectionService:
                 counts = self._persist_collection(investigation, provider, collection)
             except ProviderError as exc:
                 causes[provider.provider_id] = exc
+                if exc.code in {"rate_limited", "access_blocked"}:
+                    break
                 continue
             except Exception as exc:  # defensive: never present unexpected failures as success
                 return self._finish_unexpected_failure(investigation, run, provider.provider_id, exc)
 
             has_account = counts.get("accounts", 0) > 0
             has_posts = counts.get("posts", 0) > 0
-            if has_account and has_posts:
+            if collection.partial and collection.posts_raw is not None:
+                collection.limitations.append("Page coverage incomplete or continuation stalled.")
+            if has_account and counts["posts"] >= 2 and counts["post_edges"] and not collection.partial:
                 status = CollectionStatus.FULL_LIVE_SUCCESS
                 investigation_status = InvestigationStatus.FULL_LIVE_SUCCESS
                 error_code = None
@@ -169,7 +175,7 @@ class CollectionService:
                 investigation_status = InvestigationStatus.PARTIAL_LIVE_SUCCESS
                 error_code = "partial_collection"
                 error_message = (
-                    "Only part of the required live dataset was retrieved (profile and posts are both required "
+                    "Only part of the required live dataset was retrieved (a profile and multiple distinct posts are required "
                     "for FULL_LIVE_SUCCESS)."
                 )
             else:
@@ -240,7 +246,7 @@ class CollectionService:
             update={
                 "provider": ",".join(causes) or provider_id,
                 "status": CollectionStatus.FAILED,
-                "error_code": "all_providers_failed",
+                "error_code": next(iter(causes.values())).code if len(causes) == 1 else "all_providers_failed",
                 "error_message": message or "All providers failed",
                 "finished_at": finished,
                 "limitations": [message or "All providers failed"],
@@ -278,10 +284,29 @@ class CollectionService:
         inv_id = investigation.investigation_id
         profile_raw = collection.profile_raw
         posts_raw = collection.posts_raw
+        if posts_raw is None and not collection.posts and collection.partial:
+            # Profile-only providers have one source. Never request an unsupported timeline.
+            posts_raw = profile_raw
         if not isinstance(profile_raw, RawResponse) or not isinstance(posts_raw, RawResponse):
             raise ProviderUnavailable("Provider returned non-RawResponse evidence containers")
 
-        posts_limited = [enrich_post(post) for post in collection.posts[: investigation.requested_limit]]
+        if collection.account.protected:
+            raise ProviderAccessBlocked("Protected accounts are outside scope.")
+        if (collection.account.username or "").casefold() != investigation.target_username.casefold():
+            raise ProviderMalformedResponse("Profile identity mismatch")
+        for raw in (profile_raw, posts_raw):
+            if not raw.body or not raw.source_url or not 200 <= raw.http_status < 300:
+                raise ProviderMalformedResponse("Missing or invalid source evidence")
+        distinct = {}
+        for post in collection.posts:
+            if not post.post_id.strip():
+                raise ProviderMalformedResponse("Post ID missing")
+            distinct.setdefault(post.post_id, post)
+            if len(distinct) == investigation.requested_limit:
+                break
+        posts_limited = [enrich_post(post) for post in distinct.values()]
+        if collection.next_cursor and len(posts_limited) < investigation.requested_limit:
+            collection.partial = True
 
         account = collection.account.model_copy(deep=True)
         account_node = account_node_id(account.account_id, account.username) or (
@@ -290,7 +315,7 @@ class CollectionService:
         profile_evidence = self.evidence.record_response(
             investigation_id=inv_id,
             provider=provider.provider_id,
-            raw=profile_raw,
+            raw=profile_raw, persist=False,
             entity_refs=[account_node],
             missing_fields=account.missing_fields,
         )
@@ -320,10 +345,10 @@ class CollectionService:
         posts_missing = unique_strings(
             [field for post in posts_limited for field in post.missing_fields]
         )
-        posts_evidence = self.evidence.record_response(
+        posts_evidence = profile_evidence if posts_raw is profile_raw else self.evidence.record_response(
             investigation_id=inv_id,
             provider=provider.provider_id,
-            raw=posts_raw,
+            raw=posts_raw, persist=False,
             entity_refs=[post_node_id(post.post_id) for post in posts_limited],
             missing_fields=posts_missing,
         )
@@ -391,6 +416,15 @@ class CollectionService:
         findings = analyze_exposure(inv_id, [account], posts, organizations)
 
         with self.repo.transaction() as conn:
+            for record in {r.evidence_id: r for r in (profile_evidence, posts_evidence)}.values():
+                self.repo.save_evidence(record, conn=conn)
+            # Refresh observable relationships when a retained source changes.
+            for post in posts:
+                conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_post_id=?",
+                             (inv_id, post.post_id))
+            conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_entity=? "
+                         "AND relationship_type IN ('verified_affiliation','declared_organization')",
+                         (inv_id, account_node))
             self.repo.save_account(inv_id, account, conn=conn)
             for org in organizations:
                 self.repo.save_organization(inv_id, org, conn=conn)
@@ -400,7 +434,10 @@ class CollectionService:
                 self.repo.save_interaction(inv_id, interaction, conn=conn)
             self.repo.replace_findings(inv_id, findings, conn=conn)
 
-        return self.repo.counts(inv_id)
+        # Run counts describe this response, not cumulative investigation history.
+        return {"accounts": 1, "posts": len(posts), "interactions": len(interactions),
+                "post_edges": sum(bool(edge.source_post_id) for edge in interactions),
+                "evidence": len({profile_evidence.evidence_id, posts_evidence.evidence_id})}
 
     # ------------------------------------------------------------------
     # Blocked / failure helpers
@@ -470,7 +507,11 @@ class CollectionService:
         self, investigation: Investigation, run: CollectionRun, provider_id: str, exc: Exception
     ) -> InvestigationOutcome:
         finished = utc_now()
-        message = f"Unexpected provider failure: {type(exc).__name__}: {exc}"
+        logging.getLogger(__name__).error(
+            "provider_failure", extra={"run_id": run.run_id, "provider": provider_id,
+                                       "error_type": type(exc).__name__}
+        )
+        message = f"Unexpected provider failure: {type(exc).__name__}"
         run = run.model_copy(
             update={
                 "provider": provider_id,

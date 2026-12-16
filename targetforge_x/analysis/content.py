@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from datetime import datetime
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 from ..models import Account, Post
 
@@ -21,7 +22,7 @@ STOPWORDS = {
     "who", "whom", "why", "will", "with", "would", "you", "your", "yours", "yourself",
     "yourselves", "http", "https", "www", "com", "org", "net",
 }
-TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]{3,}")
+TOKEN_RE = re.compile(r"[^\W\d_][\w'-]{3,}")
 METRIC_KEYS = (
     "like_count",
     "reply_count",
@@ -48,7 +49,16 @@ def analyze_content(accounts: Iterable[Account], posts: Iterable[Post]) -> dict[
     term_counts: Counter[str] = Counter()
     media_types: Counter[str] = Counter()
 
+    document_refs = []
     for post in posts:
+        for url in post.urls:
+            try:
+                path = urlsplit(url).path.lower()
+            except ValueError:
+                continue
+            if path.endswith((".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx")):
+                document_refs.append({"post_id": post.post_id, "url": url,
+                                      "evidence_id": post.evidence_id, "basis": "URL suffix only"})
         for hashtag in post.hashtags:
             clean = hashtag.lstrip("#").strip()
             if clean:
@@ -63,7 +73,8 @@ def analyze_content(accounts: Iterable[Account], posts: Iterable[Post]) -> dict[
                 mentions[label] += 1
         for media in post.media:
             media_types[media.media_type or "unknown"] += 1
-        for match in TOKEN_RE.findall(post.text or ""):
+        text = re.sub(r"https?://\S+|[@#]\w+", " ", post.text or "", flags=re.I)
+        for match in TOKEN_RE.findall(text):
             token = match.casefold().strip("'-")
             if token and token not in STOPWORDS and not token.startswith("https"):
                 term_counts[token] += 1
@@ -85,6 +96,7 @@ def analyze_content(accounts: Iterable[Account], posts: Iterable[Post]) -> dict[
 
     return {
         "total_accounts": len(accounts),
+        "document_references": document_refs,
         "total_posts": len(posts),
         "hashtag_counts": [
             {"hashtag": key, "count": value} for key, value in hashtags.most_common(25)

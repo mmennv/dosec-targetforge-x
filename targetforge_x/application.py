@@ -34,6 +34,12 @@ class Application:
         extra_providers: Iterable[XProvider] = (),
     ) -> "Application":
         settings = get_settings(data_dir=data_dir, db_path=db_path, reports_dir=reports_dir).ensure()
+        extra_providers = tuple(extra_providers)
+        defaults = get_settings()
+        if (settings.db_path == defaults.db_path or settings.data_dir == defaults.data_dir
+                or settings.reports_dir == defaults.reports_dir):
+            if any(p.capabilities().source_kind == "test_fixture_only" for p in extra_providers):
+                raise ValueError("Test providers require isolated data, database and reports paths")
         repository = Repository(settings.db_path)
         evidence = EvidenceManager(settings.evidence_dir, repository)
         router = build_default_router(extra_providers)

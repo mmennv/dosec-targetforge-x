@@ -54,9 +54,8 @@ BlockedXProvider│                        │
   rules and public profile URL parsing). Interactions are derived only from
   explicit observed fields or explicit affiliations, and only when backed by
   evidence. Unverified affiliations do not become edges. Interactions carry
-  `observed_at` taken from the source record's timestamp (`post.created_at` or
-  collection time; account collection time for affiliations) and never from a
-  fabricated clock value.
+  separate publication, retrieval, supported event and analyst review times.
+  Unknown event times remain null. Retrieval is never substituted.
 - **Storage (`storage/database.py`)** — SQLite with foreign keys, composite
   `(investigation_id, entity_id)` keys, JSON columns for flexible metadata, and
   short-lived connections. Counts are per investigation, so investigations never
@@ -95,7 +94,7 @@ BlockedXProvider│                        │
 | Report status | Meaning |
 |---|---|
 | `BLOCKED` | Default provider refused collection (no permitted zero-cost live X source). Zero records. |
-| `FULL_LIVE_SUCCESS` | Live profile + posts collected, evidence verified. `is_complete=true` for the requested limit. |
+| `FULL_LIVE_SUCCESS` | Profile, at least two distinct posts, a documented post edge and valid evidence. An unresolved partial page prevents completion. |
 | `PARTIAL_LIVE_SUCCESS` | Some required live data missing (e.g. profile only). `is_complete=false`. |
 | `FAILED` | Collection failed without usable records. |
 | `EVIDENCE_INTEGRITY_FAILED` | Stored evidence failed SHA-256 verification. `is_complete=false`. |

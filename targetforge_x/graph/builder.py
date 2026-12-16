@@ -194,6 +194,8 @@ def build_graph(
                 "author_username": post.author_username,
                 "text": post.text,
                 "created_at": _iso(post.created_at),
+                "published_at": _iso(post.published_at),
+                "retrieved_at": _iso(post.retrieved_at),
                 "collected_at": _iso(post.collected_at),
                 "provider": post.provider,
                 "lang": post.lang,
@@ -250,7 +252,7 @@ def build_graph(
     # Edges: every edge must have at least one evidence ID.
     edges: dict[str, dict[str, Any]] = {}
     for interaction in interactions:
-        if not interaction.evidence_ids:
+        if not interaction.evidence_ids or not interaction.source_urls:
             continue
         for node_id in (interaction.source_entity, interaction.target_entity):
             if node_id not in nodes:
@@ -276,6 +278,9 @@ def build_graph(
             "verified_affiliation": category == "verified_affiliation",
             "verification_status": interaction.verification_status.value,
             "source_published_at": _iso(interaction.source_published_at),
+            "published_at": _iso(interaction.published_at),
+            "observed_at": _iso(interaction.observed_at),
+            "verified_at": _iso(interaction.verified_at),
             "retrieved_at": _iso(interaction.retrieved_at),
             "analyst_verified_at": _iso(interaction.analyst_verified_at),
             "evidence_ids": list(interaction.evidence_ids),
@@ -286,6 +291,9 @@ def build_graph(
                 "target_post_id": interaction.target_post_id,
                 "relationship_type": edge_type,
                 "source_published_at": _iso(interaction.source_published_at),
+                "published_at": _iso(interaction.published_at),
+                "observed_at": _iso(interaction.observed_at),
+                "verified_at": _iso(interaction.verified_at),
                 "retrieved_at": _iso(interaction.retrieved_at),
                 "analyst_verified_at": _iso(interaction.analyst_verified_at),
             },
@@ -334,6 +342,9 @@ def build_graph(
             "connected_components": len(components),
             "largest_component_size": largest_component,
             "every_edge_has_evidence": all(bool(edge["evidence_ids"]) for edge in edge_list),
+            "edges_with_observation_timestamp": sum(
+                1 for edge in edge_list if edge.get("observed_at")
+            ),
             "edges_with_source_timestamp": sum(
                 1 for edge in edge_list if edge.get("source_published_at")
             ),
@@ -368,6 +379,7 @@ def edge_has_required_metadata(edge: dict[str, Any]) -> bool:
         and bool(edge.get("type"))
         and bool(edge.get("verification_status"))
         and bool(edge.get("category"))
+        and all(key in edge for key in ("published_at", "observed_at", "verified_at"))
         and "source_published_at" in edge
         and "retrieved_at" in edge
         and "analyst_verified_at" in edge

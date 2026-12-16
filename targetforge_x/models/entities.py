@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 def utc_now() -> datetime:
@@ -158,7 +158,36 @@ class Account(TFModel):
     missing_fields: list[str] = Field(default_factory=list)
 
 
+def _timestamp_aliases(data: Any, aliases: dict[str, str]) -> Any:
+    """Accept v1 and explicit timestamps, including round trips of both names."""
+    if not isinstance(data, dict):
+        return data
+    result = dict(data)
+    for explicit, legacy in aliases.items():
+        if explicit in result:
+            value = result.pop(explicit)
+            if legacy in result and result[legacy] != value:
+                raise ValueError(f"Conflicting values for {explicit} and {legacy}")
+            result[legacy] = value
+    return result
+
+
 class Post(TFModel):
+    @model_validator(mode="before")
+    @classmethod
+    def timestamp_names(cls, data: Any) -> Any:
+        return _timestamp_aliases(data, {"published_at": "created_at", "retrieved_at": "collected_at"})
+
+    @computed_field
+    @property
+    def published_at(self) -> Optional[datetime]:
+        return self.created_at
+
+    @computed_field
+    @property
+    def retrieved_at(self) -> datetime:
+        return self.collected_at
+
     post_id: str
     canonical_url: Optional[str] = None
     author_account_id: Optional[str] = None
@@ -214,6 +243,22 @@ class Interaction(TFModel):
     source_published_at: Optional[datetime] = None
     retrieved_at: Optional[datetime] = None
     analyst_verified_at: Optional[datetime] = None
+    observed_at: Optional[datetime] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def timestamp_names(cls, data: Any) -> Any:
+        return _timestamp_aliases(data, {"published_at": "source_published_at", "verified_at": "analyst_verified_at"})
+
+    @computed_field
+    @property
+    def published_at(self) -> Optional[datetime]:
+        return self.source_published_at
+
+    @computed_field
+    @property
+    def verified_at(self) -> Optional[datetime]:
+        return self.analyst_verified_at
 
 
 class EvidenceRecord(TFModel):
@@ -247,6 +292,7 @@ class Finding(TFModel):
     recommendation: Optional[str] = None
     limitations: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
+    verified_at: Optional[datetime] = None
 
 
 class Investigation(TFModel):

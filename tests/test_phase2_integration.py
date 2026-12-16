@@ -88,22 +88,23 @@ def test_phase2_fields_persist_to_sqlite_graph_json_and_csv(tmp_path):
 
     interactions = app.repository.list_interactions(inv_id)
     assert len(interactions) == 20
-    assert all(item.observed_at is not None for item in interactions)
+    assert all(item.retrieved_at is not None for item in interactions)
+    assert all(item.verified_at is None for item in interactions)
+    assert all(item.observed_at is None for item in interactions if not item.source_post_id)
     obs_by_type = {}
     for item in interactions:
         obs_by_type.setdefault(item.relationship_type.value, set()).add(item.observed_at)
     # Observation timestamps come from real source fields on the record, never fabricated.
     assert obs_by_type["replies_to"] == {datetime(2026, 1, 15, 10, 30, tzinfo=timezone.utc)}
-    assert obs_by_type["declared_organization"] == {
-        datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
-    }
+    assert obs_by_type["declared_organization"] == {None}
+    assert obs_by_type["verified_affiliation"] == {None}
 
     report = app.report(inv_id)
     assert report["schema_version"] == "targetforge.x.integration.v1"
     assert report["accounts"][0]["blue_verified"] is True
     assert report["accounts"][0]["pinned_post_ids"] == ["9001"]
     assert report["accounts"][0]["bio_urls"] == ["https://fixture.invalid/about"]
-    assert all("observed_at" in item and item["observed_at"] for item in report["interactions"])
+    assert all("observed_at" in item and item["retrieved_at"] for item in report["interactions"])
     assert any(
         media.get("alt_text") for post in report["posts"] for media in post.get("media", [])
     )
@@ -134,9 +135,9 @@ def test_phase2_fields_persist_to_sqlite_graph_json_and_csv(tmp_path):
     )
     assert len(graph["edges"]) == 20
     assert graph["metadata"]["every_edge_has_evidence"] is True
-    assert graph["metadata"]["edges_with_observation_timestamp"] == 20
+    assert graph["metadata"]["edges_with_observation_timestamp"] == sum(i.observed_at is not None for i in interactions)
     for edge in graph["edges"]:
-        assert "observed_at" in edge and edge["observed_at"]
+        assert "observed_at" in edge and edge["retrieved_at"]
         assert edge["properties"]["observed_at"] == edge["observed_at"]
         assert edge_has_required_metadata(edge) is True
 
@@ -177,7 +178,7 @@ def test_phase2_fields_persist_to_sqlite_graph_json_and_csv(tmp_path):
 
 def test_migration_adds_phase2_columns_to_existing_database(tmp_path):
     db_path = tmp_path / "legacy.sqlite3"
-    repo = Repository(db_path)
+    Repository(db_path)
     # Simulate a Phase 1 database by dropping the Phase 2 columns.
     conn = sqlite3.connect(db_path)
     try:
