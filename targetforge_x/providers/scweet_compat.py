@@ -538,7 +538,8 @@ def _extract_media(legacy: dict[str, Any], tweet_id: str) -> ScweetTweetMedia:
 
 
 def _tweet_result_to_record(
-    tweet_result_raw: Any, *, entry_id: str = "", nest: bool = True
+    tweet_result_raw: Any, *, entry_id: str = "", remaining: int = 2,
+    ancestors: frozenset[str] = frozenset(),
 ) -> ScweetTweetRecord:
     raw_node = tweet_result_raw if isinstance(tweet_result_raw, dict) else {}
     tweet_result = raw_node.get("tweet") if isinstance(raw_node.get("tweet"), dict) else raw_node
@@ -599,27 +600,26 @@ def _tweet_result_to_record(
     urls = [row.get("expanded_url") or row["url"] for row in _links(entities)
             if row.get("url") not in attachment_links and row.get("expanded_url") not in attachment_links]
 
-    quoted_tweet: Optional[ScweetTweetRecord] = None
-    retweeted_tweet: Optional[ScweetTweetRecord] = None
-    if nest:
-        # One level of depth only, matching Scweet; raw of nested records is None
-        # because the parent payload already contains the nested node.
-        if quoted_node is not None:
-            quoted_tweet = _tweet_result_to_record(quoted_node, nest=False).model_copy(
-                update={"raw": None}
-            )
-        if retweeted_node is not None:
-            retweeted_tweet = _tweet_result_to_record(retweeted_node, nest=False).model_copy(
-                update={"raw": None}
-            )
+    # Follow only inline nodes. A repost of a quote needs two hops. Limit each
+    # path independently so a shared target in separate branches remains valid.
+    path = ancestors | {tweet_id}
 
+    def embedded(node: dict[str, Any] | None) -> ScweetTweetRecord | None:
+        if not node or not remaining:
+            return None
+        inner = _dict(node.get("tweet")) or node
+        key = _first_non_empty_str(_dict(inner.get("legacy")).get("id_str"), inner.get("rest_id"))
+        if key and key in path:
+            return None
+        return _tweet_result_to_record(node, remaining=remaining - 1, ancestors=path)
+
+    quoted_tweet = embedded(quoted_node)
+    retweeted_tweet = embedded(retweeted_node)
     quoted_tweet_id = _first_non_empty_str(
-        quoted_tweet.tweet_id if quoted_tweet else None,
-        legacy.get("quoted_status_id_str"),
+        quoted_tweet.tweet_id if quoted_tweet else None, legacy.get("quoted_status_id_str"),
     )
     retweeted_tweet_id = _first_non_empty_str(
-        retweeted_tweet.tweet_id if retweeted_tweet else None,
-        legacy.get("retweeted_status_id_str"),
+        retweeted_tweet.tweet_id if retweeted_tweet else None, legacy.get("retweeted_status_id_str"),
     )
     tweet_url = (
         f"https://x.com/{screen_name}/status/{tweet_id}"
@@ -674,7 +674,7 @@ def _tweet_result_to_record(
         quoted_tweet=quoted_tweet,
         retweeted_tweet=retweeted_tweet,
         possibly_sensitive=possibly_sensitive,
-        raw=raw_node,
+        raw=None if ancestors else raw_node,
     )
     missing: list[str] = []
     if not record.tweet_id:
@@ -701,7 +701,7 @@ def _tweet_result_to_record(
 
 
 def parse_tweet_result(tweet_result_raw: Any, *, entry_id: str = "", nest: bool = True) -> ScweetTweetRecord:
-    return _tweet_result_to_record(tweet_result_raw, entry_id=entry_id, nest=nest)
+    return _tweet_result_to_record(tweet_result_raw, entry_id=entry_id, remaining=2 if nest else 0)
 
 
 # ---------------------------------------------------------------------------
@@ -982,7 +982,7 @@ def parser_metadata() -> dict[str, str]:
 
     return {
         "name": "scweet_compat",
-        "version": "5.9.0-adapted.4",
+        "version": "5.9.0-adapted.5",
         "adapted_from": "Scweet v5.9.0 (MIT, Copyright (c) 2020 Altimis Teams)",
         "scope": "pure response-shape parsing only; no network, cookies, auth or GraphQL transport",
         "source_modules": "Scweet/models.py; Scweet/api_engine.py (pure parsing helpers)",

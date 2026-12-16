@@ -239,7 +239,7 @@ def page_posts(report: dict[str, Any] | None) -> None:
                 "post_id": post["post_id"],
                 "published_at": post["published_at"],
                 "retrieved_at": post["retrieved_at"],
-                "author": post.get("author_username"),
+                "author": post.get("author_username") or post.get("author_account_id"),
                 "text": post.get("text"),
                 "hashtags": ", ".join(post.get("hashtags", [])),
                 "domains": ", ".join(post.get("domains", [])),
@@ -268,6 +268,8 @@ def page_posts(report: dict[str, Any] | None) -> None:
                        f"Conversation · {post.get('conversation_id') or 'unknown'}")
             if post.get("references"):
                 st.write("**Referenced posts and authors**")
+                if any(ref.get("via_post_id") for ref in post["references"]):
+                    st.caption("via_post_id identifies the embedded post that made the reference.")
                 _dataframe(post["references"])
             if post.get("mentions"):
                 st.write("**Mentions**")
@@ -419,21 +421,22 @@ def page_evidence(report: dict[str, Any] | None, app: Application, investigation
     _status_banner(report)
     integrity = report["evidence_integrity"]
     cols = st.columns(3)
-    cols[0].metric("Evidence integrity", "N/A" if not integrity["evidence_count"] else integrity["status"])
+    cols[0].metric("Evidence integrity", "N/A" if integrity["all_valid"] is None else integrity["status"])
     cols[1].metric("Evidence records", integrity["evidence_count"])
-    cols[2].metric("Verified files", integrity["verified_count"])
+    cols[2].metric("Verified records", integrity["verified_count"])
     if st.button("Re-verify stored SHA-256 hashes"):
-        checks = app.verify_evidence(investigation_id)
-        if not checks:
+        integrity = app.report(investigation_id)["evidence_integrity"]
+        if integrity["status"] == "FAILED":
+            st.error("Evidence integrity failed. Check response hashes, retained rows and relationship references.")
+            for check in integrity["checks"]:
+                if not check["valid"]:
+                    st.error(f"{check['evidence_id']} · {check['reason']}")
+        elif integrity["all_valid"] is None:
             st.info("No evidence files exist to verify (NOT_APPLICABLE_NO_EVIDENCE).")
         else:
-            for check in checks:
-                if check.valid:
-                    st.success(f"{check.evidence_id}: {check.reason}")
-                else:
-                    st.error(f"{check.evidence_id}: {check.reason} (expected {check.expected_sha256}, actual {check.actual_sha256})")
+            st.success("Evidence hashes and relationship references verified.")
     if not report["evidence"]:
-        st.info("No raw evidence records exist because live collection is BLOCKED. No hashes or files were fabricated.")
+        st.info("No raw evidence records are available.")
     else:
         _dataframe(
             [
@@ -450,6 +453,7 @@ def page_evidence(report: dict[str, Any] | None, app: Application, investigation
                     "http_status": item["http_status"],
                     "content_type": item["content_type"],
                     "content_sha256": item["content_sha256"],
+                    "metadata_sha256": item.get("metadata_sha256"),
                     "byte_size": item["byte_size"],
                     "stored_path": item["stored_path"],
                     "entity_refs": ", ".join(item.get("entity_refs", [])),

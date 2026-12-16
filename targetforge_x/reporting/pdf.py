@@ -186,7 +186,8 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                 p(
                     f"Post {post.get('post_id')} | published_at={post.get('published_at') or 'unknown'} | "
                     f"retrieved_at={post.get('retrieved_at') or 'unknown'} | "
-                    f"author=@{post.get('author_username')} | evidence={post.get('evidence_id') or 'none'}",
+                    f"author={post.get('author_username') or post.get('author_account_id') or 'unknown'} | "
+                    f"evidence={post.get('evidence_id') or 'none'}",
                     small,
                 )
                 p(f"Source: {post.get('source_url') or 'unknown'}", small)
@@ -194,7 +195,8 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                   f"{post.get('text') or '[not returned]'}", small)
                 p(f"Conversation {post.get('conversation_id') or 'unknown'}", small)
                 for ref in post.get("references", []):
-                    p(f"{ref['kind']} | post {ref.get('post_id') or 'unknown'} | "
+                    origin = ref.get("via_post_id") or post["post_id"]
+                    p(f"Post {origin} | {ref['kind']} | post {ref.get('post_id') or 'unknown'} | "
                       f"referenced author {ref.get('author_username') or ref.get('author_account_id') or 'unknown'} | "
                       f"published {ref.get('published_at') or 'unknown'}", small)
                 for media in post.get("media", []):
@@ -284,7 +286,7 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         heading("7. Evidence and data integrity")
         p(
             f"Evidence integrity: {integrity.get('status')} | verified {integrity.get('verified_count', 0)} of "
-            f"{integrity.get('evidence_count', 0)} files."
+            f"{integrity.get('evidence_count', 0)} evidence records."
         )
         evidence_items = report.get("evidence", [])
         if not evidence_items:

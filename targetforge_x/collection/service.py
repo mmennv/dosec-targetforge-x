@@ -460,11 +460,13 @@ class CollectionService:
             refs.extend(media_node_id(m.media_key) for item in items for m in item.media)
             missing = (account.missing_fields if trace.index == 0 else
                        unique_strings(field for item in items for field in item.missing_fields))
+            edge_sources = {}
             for edge in derive_interactions([account], items):
                 if eid not in edge.evidence_ids:
                     continue
                 ref = edge.support_ref()
                 trace.edge_refs.append(ref)
+                edge_sources[ref] = edge.source_urls
                 refs.extend([edge.source_entity, edge.target_entity])
                 # A duplicate ID alone never corroborates a different relationship or event time.
                 if ref in by_ref:
@@ -476,7 +478,7 @@ class CollectionService:
             record = self.evidence.record_response(
                 investigation_id=inv_id, provider=provider.provider_id, raw=raw, page=trace,
                 persist=False, entity_refs=unique_strings(refs), missing_fields=missing,
-                normalized_hashes=hashes,
+                normalized_hashes=hashes, edge_sources=edge_sources,
             )
             rollback.callback(self.evidence.resolve_path(record).unlink, missing_ok=True)
             if not self.evidence.verify(record).valid:

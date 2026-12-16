@@ -51,4 +51,9 @@ def normalized_digest(entity: Any) -> str:
     fields = entity.model_dump(mode="json")
     if "media" in fields:
         fields["media"].sort(key=lambda item: item["media_key"])
+    # Version 1 predates nested references. Preserve its exact direct-reference
+    # encoding, while binding the intermediate post ID whenever present.
+    for ref in fields.get("references", []):
+        if ref.get("via_post_id") is None:
+            ref.pop("via_post_id", None)
     return sha256_bytes(canonical_json_bytes(fields))

@@ -192,38 +192,20 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_verify_evidence(args: argparse.Namespace) -> int:
     application = _app(args)
     try:
-        checks = application.verify_evidence(args.investigation_id)
+        integrity = application.report(args.investigation_id)["evidence_integrity"]
     except KeyError:
         print(f"Investigation not found: {args.investigation_id}", file=sys.stderr)
         return 2
-    if not checks:
-        payload = {
-            "investigation_id": args.investigation_id,
-            "status": "NOT_APPLICABLE_NO_EVIDENCE",
-            "all_valid": None,
-            "checks": [],
-        }
-        if args.json:
-            _print_json(payload)
-        else:
-            print(f"Evidence verification: NOT_APPLICABLE_NO_EVIDENCE (no evidence stored for {args.investigation_id})")
-        return 0
-    all_valid = all(item.valid for item in checks)
-    payload = {
-        "investigation_id": args.investigation_id,
-        "status": "VERIFIED" if all_valid else "FAILED",
-        "all_valid": all_valid,
-        "checks": [item.model_dump(mode="json") for item in checks],
-    }
     if args.json:
-        _print_json(payload)
+        _print_json({"investigation_id": args.investigation_id, **integrity})
     else:
-        for item in checks:
+        print(f"Evidence verification: {integrity['status']}")
+        for item in integrity["checks"]:
             print(
-                f"{item.evidence_id} | {item.stored_path} | valid={item.valid} | "
-                f"expected={item.expected_sha256} actual={item.actual_sha256} | {item.reason}"
+                f"{item['evidence_id']} | {item['stored_path']} | valid={item['valid']} | "
+                f"expected={item['expected_sha256']} actual={item['actual_sha256']} | {item['reason']}"
             )
-    return 0 if all_valid else 1
+    return 1 if integrity["status"] == "FAILED" else 0
 
 
 def cmd_serve_api(args: argparse.Namespace) -> int:

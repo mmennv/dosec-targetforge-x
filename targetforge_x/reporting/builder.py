@@ -11,7 +11,6 @@ from ..collection.normalizer import (
     account_node_id, derive_interactions, media_node_id, organization_node_id,
 )
 from ..config import APP_VERSION, SCHEMA_VERSION
-from ..evidence.hashing import normalized_digest
 from ..evidence.manager import EvidenceManager
 from ..graph import build_graph
 from ..models import (
@@ -80,21 +79,24 @@ def build_report(
     if investigation is None:
         raise KeyError(investigation_id)
 
-    accounts = repository.list_accounts(investigation_id)
-    posts = repository.list_posts(investigation_id)
-    interactions = repository.list_interactions(investigation_id)
+    try:
+        interactions = repository.list_interactions(investigation_id)
+        unreadable_edges = False
+    except (ValueError, TypeError, OverflowError):
+        interactions = []
+        unreadable_edges = True
     organizations = repository.list_organizations(investigation_id)
     evidence = repository.list_evidence(investigation_id)
     findings = repository.list_findings(investigation_id)
     runs = repository.list_collection_runs(investigation_id)
-    verification = [evidence_manager.verify(record) for record in evidence]
+    accounts, posts, verification = evidence_manager.verify_retained(investigation_id, evidence)
     valid_ids = {item.evidence_id for item in verification if item.valid}
     referenced = {item.evidence_id for item in [*accounts, *posts]}
     referenced.update(media.evidence_id for post in posts for media in post.media)
     linked = [*interactions, *organizations, *findings]
     for item in linked:
         referenced.update(item.evidence_ids)
-    invalid_refs = not referenced <= valid_ids or any(
+    invalid_refs = unreadable_edges or not referenced <= valid_ids or any(
         not item.evidence_ids or not item.source_urls for item in linked
     )
     # Validate entity attribution in addition to membership in this investigation.
@@ -127,12 +129,6 @@ def build_report(
                 or source.retrieved_at != item.collected_at):
             invalid_refs = True
             continue
-        # Earlier databases have byte hashes only. Never invent a retrospective digest.
-        digests = source.request_metadata.get("normalized_sha256_v1")
-        key = (f"post:x:{item.post_id}" if hasattr(item, "post_id")
-               else account_node_id(item.account_id, item.username))
-        if digests is not None and (not isinstance(digests, dict) or digests.get(key) != normalized_digest(item)):
-            invalid_refs = True
         if hasattr(item, "post_id"):
             if not source.page.index or item.post_id not in source.page.post_ids:
                 invalid_refs = True
@@ -152,14 +148,27 @@ def build_report(
         for org in organizations for ref in org.evidence_ids
     )
     # Re-derive only explicit assertions and require every supporting page to agree.
+    # Another page in the same run may support the same assertion. A matching
+    # post ID alone is insufficient, and older runs must stay separate.
+    support: dict[tuple[str, str], set[str]] = {}
+    for record in verified.values():
+        if record.page:
+            for signature in record.page.edge_refs:
+                support.setdefault((record.page.run_id, signature), set()).add(record.evidence_id)
     expected = {edge.support_ref(): edge for edge in derive_interactions(accounts, posts)}
+    invalid_refs |= expected.keys() != {edge.support_ref() for edge in interactions}
     for edge in interactions:
         ref = edge.support_ref()
         primary = expected.get(ref)
         if (not primary or primary.retrieved_at != edge.retrieved_at or
-                not set(primary.evidence_ids) <= set(edge.evidence_ids)):
+                not set(primary.evidence_ids) <= set(edge.evidence_ids) or
+                not set(primary.source_urls) <= set(edge.source_urls)):
             invalid_refs = True
         if not edge.supported_by(investigation_id, verified):
+            invalid_refs = True
+            continue
+        origin = verified[edge.evidence_ids[0]].page
+        if set(edge.evidence_ids) != support.get((origin.run_id, ref)):
             invalid_refs = True
     if len(verified) != len(evidence):
         invalid_refs = True
@@ -247,7 +256,10 @@ def build_report(
         limitations.insert(0, "At least one response failed SHA-256, byte size or metadata verification.")
     if invalid_refs:
         limitations.insert(0, "Evidence references could not be verified. Derived results are withheld.")
-    limitations.append("Hashes check retained bytes and available metadata. Source accuracy requires independent review.")
+    limitations.append(
+        "Hashes check retained bytes, available metadata and retained normalized rows where recorded. "
+        "Source accuracy requires independent review."
+    )
     limitations = _unique(limitations)
 
     exposure_counts = {kind.value: 0 for kind in FindingClassification}

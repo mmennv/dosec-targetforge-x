@@ -560,11 +560,20 @@ class Repository:
                 # Preserve the row for review. Without its original trace the
                 # stored metadata digest will fail, so no edges can use it.
                 page = None
+        try:
+            metadata = json.loads(row["request_metadata_json"])
+            if not isinstance(metadata, dict):
+                raise ValueError("Invalid response metadata")
+            metadata_sha256 = row["metadata_sha256"]
+        except (ValueError, TypeError):
+            # Retain the page for diagnostics. A broken metadata blob must
+            # never be treated as an older capture without normalized hashes.
+            metadata, metadata_sha256 = {}, None
         return EvidenceRecord(
             page=page,
             representation=row["representation"],
             serialization=row["serialization"],
-            metadata_sha256=row["metadata_sha256"],
+            metadata_sha256=metadata_sha256,
             evidence_id=row["evidence_id"],
             investigation_id=row["investigation_id"],
             provider=row["provider"],
@@ -579,7 +588,7 @@ class Repository:
             entity_refs=_loads(row["entity_refs_json"], []),
             missing_fields=_loads(row["missing_fields_json"], []),
             verification_status=VerificationStatus(row["verification_status"]),
-            request_metadata=_loads(row["request_metadata_json"], {}),
+            request_metadata=metadata,
             notes=_loads(row["notes_json"], []),
         )
 

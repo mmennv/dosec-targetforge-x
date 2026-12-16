@@ -129,6 +129,40 @@ def _unique(values: Iterable[Optional[str]]) -> list[str]:
     return result
 
 
+def _references(root: ScweetTweetRecord) -> list[PostReference]:
+    """Keep second-hop metadata separate from the collected author's actions."""
+    result: list[PostReference] = []
+
+    def visit(record: ScweetTweetRecord, via: str | None = None) -> None:
+        path = {root.tweet_id, record.tweet_id}
+        reply = record.in_reply_to_tweet_id
+        if reply not in path and (reply or record.in_reply_to_user_id or record.in_reply_to_user):
+            result.append(PostReference(
+                kind="reply", post_id=reply, via_post_id=via,
+                author_account_id=record.in_reply_to_user_id, author_username=record.in_reply_to_user,
+            ))
+        for kind, target, child in (
+            ("quote", record.quoted_tweet_id, record.quoted_tweet),
+            ("repost", record.retweeted_tweet_id, record.retweeted_tweet),
+        ):
+            target = target or (child.tweet_id if child else None)
+            if not target or target in path:
+                continue
+            if child and child.tweet_id and child.tweet_id != target:
+                child = None
+            result.append(PostReference(
+                kind=kind, post_id=target, via_post_id=via,
+                author_account_id=child.author_user_id if child else None,
+                author_username=child.user.screen_name if child else None,
+                published_at=child.created_at if child else None,
+            ))
+            if via is None and child and child.tweet_id == target:
+                visit(child, target)
+
+    visit(root)
+    return result
+
+
 class ScweetPayloadAdapter:
     """Map Scweet-compatible payload records to TargetForge models."""
 
@@ -360,30 +394,10 @@ class ScweetPayloadAdapter:
             else None
         )
         post_source_url = source_url or canonical
-        quoted_id = record.quoted_tweet_id or (
-            record.quoted_tweet.tweet_id if record.quoted_tweet else None
-        )
-        reposted_id = record.retweeted_tweet_id or (
-            record.retweeted_tweet.tweet_id if record.retweeted_tweet else None
-        )
-        # The referenced author never supplies the author of the enclosing post.
-        references = []
-        if record.in_reply_to_tweet_id or record.in_reply_to_user_id or record.in_reply_to_user:
-            references.append(PostReference(
-                kind="reply", post_id=record.in_reply_to_tweet_id,
-                author_account_id=record.in_reply_to_user_id, author_username=record.in_reply_to_user,
-            ))
-        for kind, post_id, child in (
-            ("quote", quoted_id, record.quoted_tweet),
-            ("repost", reposted_id, record.retweeted_tweet),
-        ):
-            if post_id:
-                references.append(PostReference(
-                    kind=kind, post_id=post_id,
-                    author_account_id=child.author_user_id if child else None,
-                    author_username=child.user.screen_name if child else None,
-                    published_at=child.created_at if child else None,
-                ))
+        references = _references(record)
+        direct = {ref.kind: ref.post_id for ref in references if ref.via_post_id is None}
+        quoted_id = direct.get("quote")
+        reposted_id = direct.get("repost")
         missing = list(record.missing_fields)
         if not resolved_username and "author_username" not in missing:
             missing.append("author_username")
@@ -426,7 +440,7 @@ class ScweetPayloadAdapter:
             mentions=mentions,
             media=media,
             metrics=metrics,
-            in_reply_to_post_id=record.in_reply_to_tweet_id,
+            in_reply_to_post_id=direct.get("reply"),
             possibly_sensitive=record.possibly_sensitive,
             is_quote=True if quoted_id else record.explicit_quote_flag,
             is_retweet=True if record.is_retweet else None,

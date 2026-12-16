@@ -261,3 +261,164 @@ def test_parsed_bytes_never_upgrade_to_original(isolated):
         assert entry["representation"] == "parsed_serialization"
         assert entry["serialization"] == "utf-8 JSON"
         assert bundle.read(entry["zip_path"]) == provider.raw_posts.body
+
+
+def _nested_post():
+    from targetforge_x.providers.scweet_compat import parse_tweet_result
+
+    # Two reference hops, a deeper branch and an ancestor ID repeated on another branch.
+    quoted = {"rest_id": "3", "legacy": {"user_id_str": "30", "quoted_status_id_str": "4",
+                                         "created_at": "2025-01-02T04:00:00+02:00"}}
+    original = {"rest_id": "2", "legacy": {"user_id_str": "20", "in_reply_to_status_id_str": "5",
+                "retweeted_status_id_str": "1"}, "quoted_status_result": {"result": {"tweet": quoted}}}
+    node = {"rest_id": "1", "legacy": {"user_id_str": "10",
+            "retweeted_status_result": {"result": original}}}
+    return ScweetPayloadAdapter().post_from_tweet(parse_tweet_result(node), provider="unit")
+
+
+def test_nested_reference_scope_and_timestamps(isolated, monkeypatch):
+    from targetforge_x.models import Mention
+
+    app, provider = isolated
+    account = provider.account()
+    account.profile_entities.bio_mentions = [Mention(user_id="50")]
+    monkeypatch.setattr(provider, "account", lambda: account)
+    pages(provider, monkeypatch, [(None, None, [_nested_post()])])
+    inv = app.investigate("example_org").investigation.investigation_id
+    with TestClient(create_app(app)) as client:
+        report = client.get(f"/api/v1/investigations/{inv}/report").json()
+    assert report["validation_context"] == "ISOLATED_SOFTWARE_TEST"
+    assert report["evidence_integrity"]["all_valid"]
+    p, = report["posts"]
+    assert p["author_account_id"] == "10" and p["published_at"] is None and p["retrieved_at"]
+    assert p["quoted_post_id"] is p["in_reply_to_post_id"] is None
+    refs = {r["kind"]: r for r in p["references"]}
+    assert set(refs) == {"quote", "repost", "reply"}
+    assert [(r["post_id"], r["via_post_id"]) for r in p["references"]] == [
+        ("2", None), ("5", "2"), ("3", "2"),
+    ]
+    assert refs["repost"]["author_account_id"] == "20" and refs["repost"]["published_at"] is None
+    assert refs["quote"]["author_account_id"] == "30"
+    assert refs["quote"]["published_at"] == "2025-01-02T02:00:00Z"
+    activity = report["analysis"]["content"]["activity_summary"]
+    assert activity["posts_that_are_reposts"] == 1
+    assert activity["posts_that_quote"] == activity["posts_that_are_replies"] == 0
+    assert activity["earliest_post_at"] is activity["latest_post_at"] is None
+    node = next(n for n in report["graph"]["nodes"] if n["id"] == "post:x:1")
+    assert node["properties"]["references"] == p["references"]
+    edges = report["graph"]["edges"]
+    assert not any(e["type"] in {"quotes", "replies_to"} for e in edges)
+    authored, = (e for e in edges if e["type"] == "authored")
+    assert authored["source"] == "account:x:10" and authored["published_at"] is None
+    bio, = (e for e in edges if e["target"] == "account:x:50")
+    assert bio["type"] == "mentions" and bio["observed_interaction"] and not bio["verified_affiliation"]
+    assert bio["evidence_ids"] == [report["primary_account"]["evidence_id"]]
+    assert bio["observed_at"] is bio["published_at"] is None and bio["retrieved_at"]
+    with zipfile.ZipFile(app.export(inv)["zip"]) as bundle:
+        row, = csv.DictReader(io.StringIO(bundle.read("csv/posts.csv").decode()))
+        assert json.loads(row["references_json"]) == p["references"]
+
+
+def test_circular_source_never_links_post_to_itself():
+    from targetforge_x.providers.scweet_compat import parse_tweet_result
+
+    node = {"rest_id": "1", "legacy": {"in_reply_to_status_id_str": "1"}}
+    node["quoted_status_result"] = {"result": node}
+    p = ScweetPayloadAdapter().post_from_tweet(parse_tweet_result(node), provider="unit")
+    assert not p.references and p.quoted_post_id is p.in_reply_to_post_id is None
+
+
+def test_reference_digest_compatible_with_phase6():
+    from targetforge_x.evidence.hashing import canonical_json_bytes, normalized_digest, sha256_bytes
+    from targetforge_x.models import Post, PostReference
+
+    p = Post(post_id="1", provider="unit", references=[PostReference(post_id="2", kind="quote")])
+    previous = p.model_dump(mode="json")
+    previous["references"][0].pop("via_post_id", None)
+    assert normalized_digest(p) == sha256_bytes(canonical_json_bytes(previous))
+
+
+@pytest.mark.parametrize("value", ['[{"kind":"quote","post_id":"42"}]', "{", '[{"kind":"invalid"}]'])
+def test_normalized_verification_agrees_across_interfaces(isolated, value, capsys):
+    from targetforge_x import cli
+
+    app, _ = isolated
+    inv = app.investigate("example_org").investigation.investigation_id
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE posts SET references_json=? WHERE investigation_id=?", (value, inv))
+    checks = app.verify_evidence(inv)
+    assert not checks[1].valid and checks[1].normalized_valid is False
+    assert checks[1].actual_sha256 == checks[1].expected_sha256
+    with TestClient(create_app(app)) as client:
+        response = client.post(f"/api/v1/investigations/{inv}/evidence/verify")
+        assert response.status_code == 200 and response.json()["status"] == "FAILED"
+        assert response.json()["checks"][1]["normalized_valid"] is False
+    rc = cli.main(["verify-evidence", "--investigation-id", inv, "--data-dir", str(app.settings.data_dir),
+                   "--reports-dir", str(app.settings.reports_dir), "--json"])
+    assert rc == 1 and json.loads(capsys.readouterr().out)["status"] == "FAILED"
+    assert not app.report(inv)["graph"]["edges"]
+
+
+def test_unrelated_url_and_deleted_edge_invalidate_graph(isolated):
+    app, _ = isolated
+    inv = app.investigate("example_org").investigation.investigation_id
+    edge = next(e for e in app.repository.list_interactions(inv) if e.source_post_id)
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE interactions SET source_urls_json=? WHERE interaction_id=?",
+                     ('["https://unrelated.invalid"]', edge.interaction_id))
+    assert app.report(inv)["evidence_integrity"]["status"] == "FAILED"
+    with app.repository.transaction() as conn:
+        conn.execute("DELETE FROM interactions WHERE interaction_id=?", (edge.interaction_id,))
+    assert app.report(inv)["evidence_integrity"]["status"] == "FAILED"
+
+
+def test_removing_only_corroborating_page_invalidates_graph(isolated, monkeypatch):
+    app, provider = isolated
+    a, b, c, _ = provider.posts()
+    pages(provider, monkeypatch, [(None, "next", [a, b]), ("next", None, [a, c])])
+    inv = app.investigate("example_org", limit=3).investigation.investigation_id
+    assert app.report(inv)["evidence_integrity"]["all_valid"]
+    edge = next(e for e in app.repository.list_interactions(inv) if len(e.evidence_ids) == 2)
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE interactions SET evidence_ids_json=? WHERE investigation_id=? AND interaction_id=?",
+                     (json.dumps(edge.evidence_ids[:1]), inv, edge.interaction_id))
+    report = app.report(inv)
+    assert report["evidence_integrity"]["status"] == "FAILED" and not report["graph"]["edges"]
+
+
+@pytest.mark.parametrize("layer", ["content", "metadata", "broken_json", "normalized"])
+def test_failure_identifies_affected_layer(isolated, layer):
+    app, _ = isolated
+    inv = app.investigate("example_org").investigation.investigation_id
+    profile, timeline = app.verify_evidence(inv)
+    assert profile.metadata_valid and profile.normalized_valid and profile.normalized_records_checked == 1
+    assert timeline.normalized_valid and timeline.normalized_records_checked > 0
+    if layer == "content":
+        record = app.repository.list_evidence(inv)[0]
+        path = app.evidence.resolve_path(record)
+        path.write_bytes(path.read_bytes() + b" ")
+    else:
+        with app.repository.transaction() as conn:
+            if layer == "normalized":
+                conn.execute("UPDATE accounts SET bio='changed' WHERE investigation_id=?", (inv,))
+            else:
+                conn.execute("UPDATE evidence SET request_metadata_json=? WHERE investigation_id=? AND page_index=0",
+                             ("{" if layer == "broken_json" else "{}", inv))
+    report = app.report(inv)
+    check, other = report["evidence_integrity"]["checks"]
+    assert report["evidence_integrity"]["status"] == "FAILED" and not report["graph"]["edges"]
+    assert not check["valid"] and other["valid"]
+    assert (check["expected_sha256"] != check["actual_sha256"]) == (layer == "content")
+    assert check["metadata_valid"] == (layer not in {"metadata", "broken_json"})
+    assert (check["normalized_valid"] is False) == (layer == "normalized")
+
+
+def test_graph_rejects_altered_or_foreign_evidence(isolated):
+    app, _ = isolated
+    inv, foreign = [app.investigate("example_org").investigation.investigation_id for _ in range(2)]
+    edge = next(e for e in app.repository.list_interactions(inv) if e.source_post_id)
+    record = app.repository.get_evidence(inv, edge.evidence_ids[0])
+    for field, value in (("investigation_id", foreign), ("source_url", "https://wrong.invalid")):
+        edited = record.model_copy(update={field: value})
+        with pytest.raises(ValueError):
+            build_graph([], [], [edge], [], investigation_id=inv, verified_evidence={record.evidence_id: edited})

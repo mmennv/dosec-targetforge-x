@@ -16,6 +16,7 @@ from ..collection.normalizer import (
     post_node_id,
     url_node_id,
 )
+from ..evidence.manager import metadata_valid
 from ..models import Account, EvidenceRecord, Interaction, Organization, Post
 
 NODE_TYPE_ORDER = ["account", "post", "organization", "domain", "url", "media"]
@@ -102,11 +103,19 @@ def build_graph(
         existing.evidence_ids = _unique([*existing.evidence_ids, *edge.evidence_ids])
         existing.source_urls = _unique([*existing.source_urls, *edge.source_urls])
     interactions = list(reconciled.values())
+    # The caller verifies stored files. Recheck each referenced metadata snapshot
+    # once in case an in-memory record changed between verification and rendering.
+    checked: set[str] = set()
     for edge in interactions:
         if not investigation_id or verified_evidence is None:
             raise ValueError("Graph edges require verified investigation evidence")
         if not edge.supported_by(investigation_id, verified_evidence):
             raise ValueError("Unsupported graph edge")
+        for ref in edge.evidence_ids:
+            if ref not in checked:
+                if not metadata_valid(verified_evidence[ref]):
+                    raise ValueError("Invalid graph evidence metadata")
+                checked.add(ref)
     organizations = list(organizations)
 
     nodes: dict[str, dict[str, Any]] = {}

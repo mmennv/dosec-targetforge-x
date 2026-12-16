@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Optional
 
 
-from ..models import EvidenceRecord, VerificationStatus
+from ..models import Account, EvidenceRecord, Post, VerificationStatus
 from ..models.entities import PageTrace, TFModel
 from ..providers.base import RawResponse
 from ..storage.database import Repository
-from .hashing import canonical_json_bytes, response_id, sha256_bytes, sha256_file
+from .hashing import canonical_json_bytes, normalized_digest, response_id, sha256_bytes, sha256_file
 
 
 class EvidenceIntegrityError(RuntimeError):
@@ -28,6 +28,9 @@ class EvidenceVerification(TFModel):
     actual_size: Optional[int] = None
     valid: bool
     reason: str
+    metadata_valid: bool | None = None
+    normalized_valid: bool | None = None
+    normalized_records_checked: int = 0
 
 
 def _extension_for(content_type: Optional[str]) -> str:
@@ -96,6 +99,7 @@ class EvidenceManager:
         endpoint: Optional[str] = None,
         page: PageTrace | None = None,
         normalized_hashes: dict[str, str] | None = None,
+        edge_sources: dict[str, list[str]] | None = None,
         persist: bool = True,
     ) -> EvidenceRecord:
         if not isinstance(raw.body, (bytes, bytearray)):
@@ -150,6 +154,8 @@ class EvidenceManager:
         if normalized_hashes is not None:
             # Only the collection service may supply these, never transport metadata.
             record.request_metadata["normalized_sha256_v1"] = normalized_hashes
+        if edge_sources is not None:
+            record.request_metadata["edge_sources_v1"] = edge_sources
         record.metadata_sha256 = metadata_digest(record)
         if target.exists():
             raise EvidenceIntegrityError("Refusing to overwrite an existing evidence file")
@@ -226,5 +232,54 @@ class EvidenceManager:
             reason="SHA-256 and byte size match",
         )
 
+    def verify_retained(
+        self, investigation_id: str, evidence: list[EvidenceRecord],
+    ) -> tuple[list[Account], list[Post], list[EvidenceVerification]]:
+        """Check the exact rows used for reporting against their originating pages."""
+        from ..collection.normalizer import account_node_id, post_node_id
+
+        try:
+            accounts = self.repo.list_accounts(investigation_id)
+        except (ValueError, TypeError, OverflowError):
+            accounts = None
+        try:
+            posts = self.repo.list_posts(investigation_id)
+        except (ValueError, TypeError, OverflowError):
+            posts = None
+        # Only one normalized row is retained per identity. A later duplicate
+        # still has captured bytes and hashed metadata, but no second DB row.
+        retained: dict[str, dict[str, str]] = {}
+        keys = set()
+        for item in [*(accounts or []), *(posts or [])]:
+            key = (post_node_id(item.post_id) if isinstance(item, Post)
+                   else account_node_id(item.account_id, item.username))
+            if item.evidence_id and key:
+                retained.setdefault(item.evidence_id, {})[key] = normalized_digest(item)
+                keys.add(key)
+        checks = []
+        for record in evidence:
+            check = self.verify(record)
+            checks.append(check)
+            if record.representation != "legacy_unknown":
+                check.metadata_valid = metadata_valid(record)
+            if not check.valid:
+                continue
+            unreadable = record.page and (accounts is None if record.page.index == 0 else posts is None)
+            expected = record.request_metadata.get("normalized_sha256_v1")
+            actual = retained.get(record.evidence_id, {})
+            if unreadable:
+                check.valid = check.normalized_valid = False
+                check.reason = "Normalized rows could not be decoded"
+            elif expected is not None:
+                check.normalized_records_checked = len(actual)
+                if (not isinstance(expected, dict) or not expected.keys() <= keys
+                        or any(expected.get(key) != digest for key, digest in actual.items())):
+                    check.valid = check.normalized_valid = False
+                    check.reason = "Missing normalized row or normalized SHA-256 mismatch"
+                elif actual:
+                    check.normalized_valid = True
+                    check.reason = "Content, metadata and retained normalized SHA-256 hashes match"
+        return accounts or [], posts or [], checks
+
     def verify_all(self, investigation_id: str) -> list[EvidenceVerification]:
-        return [self.verify(record) for record in self.repo.list_evidence(investigation_id)]
+        return self.verify_retained(investigation_id, self.repo.list_evidence(investigation_id))[2]

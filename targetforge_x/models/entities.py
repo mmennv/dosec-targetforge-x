@@ -127,8 +127,9 @@ class ProfileEntities(TFModel):
 
 
 class PostReference(TFModel):
-    """Directly embedded metadata, attributed to the enclosing post's response."""
+    """A reference from the collected post or one explicitly embedded parent."""
 
+    via_post_id: str | None = None
     kind: Literal["reply", "quote", "repost"]
     post_id: str | None = None
     author_account_id: str | None = None
@@ -299,16 +300,31 @@ class Interaction(TFModel):
         """An edge belongs to one run, with retrieval time from its first supporting page."""
         signature = self.support_ref()
         first = None
+        urls: set[str] = set()
+        bound = True
         for ref in self.evidence_ids:
             record = evidence.get(ref)
             if (not record or record.evidence_id != ref or record.investigation_id != investigation_id
                     or not record.page or signature not in record.page.edge_refs):
                 return False
+            if (self.source_entity not in record.entity_refs or self.target_entity not in record.entity_refs
+                    or (self.source_post_id and self.source_post_id not in record.page.post_ids)):
+                return False
+            # Older pages bound the assertion alone. New captures also bind its URLs.
+            sources = record.request_metadata.get("edge_sources_v1")
+            if sources is None:
+                bound = False
+            else:
+                links = sources.get(signature) if isinstance(sources, dict) else None
+                if not isinstance(links, list) or not links or not all(isinstance(s, str) and s for s in links):
+                    return False
+                urls.update(links)
             if first is not None and record.page.run_id != first.page.run_id:
                 return False
             if first is None or record.page.index < first.page.index:
                 first = record
-        return first is not None and first.retrieved_at == self.retrieved_at
+        return (first is not None and first.retrieved_at == self.retrieved_at
+                and (not bound or urls == set(self.source_urls)))
 
 
 class PageTrace(TFModel):
