@@ -39,6 +39,11 @@ from .scweet_provider import (
     ScweetPayloadTransport,
     TransportAuthorisation,
 )
+from .xfetch_provider import (
+    XFetchProvider,
+    account_from_xfetch_user,
+    post_from_xfetch_tweet,
+)
 
 __all__ = [
     "AllProvidersFailed",
@@ -71,7 +76,10 @@ __all__ = [
     "ScweetUserPage",
     "ScweetUserRecord",
     "TransportAuthorisation",
+    "XFetchProvider",
     "XProvider",
+    "account_from_xfetch_user",
     "build_default_router",
     "parser_metadata",
+    "post_from_xfetch_tweet",
 ]

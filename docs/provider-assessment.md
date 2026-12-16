@@ -10,6 +10,7 @@ It performs **zero network requests**.
 | Provider | Registered by default | Status | Source kind | Notes |
 |---|---|---|---|---|
 | `x-live-blocked` | Yes | `BLOCKED` | `none` | All 8 capabilities unsupported/not permitted/not zero-cost; zero network calls. |
+| `xfetch-api-v1` | Only when `XFETCH_API_KEY` env var is set | `AVAILABLE` with key, `BLOCKED` without | `third_party_api_xfetch` (with key) / `none` | Live X public-data relay (`targetforge_x/providers/xfetch_provider.py`). Profile (1 credit), timeline (1 base + 1/post, `next_token` pagination), post lookup (1 credit). 1,000 free starter credits, no card, no expiry (verified on the pricing page 17 Dec 2026). Provider ToS permits lawful read workflows; X platform authorization for retained data is the researcher's responsibility (DSA 40(12) package in `research-access/`). Exact response bytes are preserved per request; bounded retries; no paid operations. |
 | `scweet-compatible-adapter` | **No** | `BLOCKED` without an attested transport; `PARTIAL`/`AVAILABLE` only with an explicitly injected transport attesting `permitted=True`, `verified=True`, `zero_cost=True` | `none` when blocked | Pure offline parsing/mapping boundary (`providers/scweet_provider.py`, `scweet_adapter.py`, `scweet_compat.py`). No transport is bundled. |
 | `fixture-test-only` (in `tests/`) | No (pytest only) | test-only | `test_fixture_only` | In-memory `.invalid` URLs used solely to test the pipeline in temporary directories. |
 
@@ -67,6 +68,24 @@ agreement), implement an `XProvider` subclass (or an attested
 
 The router will then skip `x-live-blocked` and use the permitted provider. No
 other code changes are required.
+
+## xfetch activation (zero-cost, already integrated)
+
+`XFetchProvider` is implemented and tested. To activate it, sign in with Google
+at https://xfetch.io (mints a free key with 1,000 credits, no card, no expiry)
+and set the environment variable:
+
+```zsh
+export XFETCH_API_KEY="<your key>"
+```
+
+`build_default_router` registers the xfetch provider automatically whenever the
+variable is set; without it the default remains `x-live-blocked`. The provider
+performs bounded free-credit requests only — no auto top-ups, no plan changes,
+no paid operations. It is a third-party relay: it preserves xfetch's exact
+response bytes, not original X API bytes, and X platform authorization for
+retained public data remains the researcher's responsibility (see
+`research-access/`).
 
 ## Test-only fixture provider
 
