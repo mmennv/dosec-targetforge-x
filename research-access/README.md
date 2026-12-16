@@ -26,6 +26,8 @@ any way.
 | `H-researcher-application-draft.md` | Conditional draft of the official researcher application (placeholders for university-supplied facts) |
 | `I-missing-information.md` | Information that must be collected before submission |
 | `J-fallback-decision.md` | Fallback decision if the project is not eligible |
+| `SUPERVISOR-DECISION-PACKAGE.md` | Concise one-stop decision package for the supervisor (purpose, mismatch, questions, checklists, email draft) |
+| `L-transport-integration-spec.md` | Live transport integration specification (credential handling, X API v2 mapping, wiring) — implementation deferred until authorization exists |
 
 ## Verified official sources (retrieved 16–17 December 2026)
 
