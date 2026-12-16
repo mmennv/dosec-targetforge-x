@@ -1,0 +1,208 @@
+# Third-Party Notices
+
+This project was created for DoSec TargetForge. It evaluated open-source
+repositories and a graph library. Only the components listed under "Code
+adapted or bundled" are included in this repository. The remaining repositories
+were reviewed for specific design/field/error-handling gaps only; their
+collection transports were not copied or used.
+
+## Code adapted or bundled
+
+### Scweet v5.9.0 — MIT (pure parsing/normalization only)
+
+- Source: https://github.com/Altimis/Scweet
+- Evaluated commit: `d9165e94cf85f895503aefbb0a3a437e9faba7fa` (2026-12-08)
+- License: MIT, Copyright (c) 2020 Altimis Teams
+- Files inspected in the reference checkout: `Scweet/models.py`,
+  `Scweet/api_engine.py`, `Scweet/user_identity.py`, `Scweet/exceptions.py`,
+  `Scweet/query.py`, `Scweet/outputs.py`, `Scweet/client.py`, `LICENSE.txt`.
+- Adapted into this repository (Phase 2):
+  - `targetforge_x/collection/identity.py` — adapted from
+    `Scweet/user_identity.py`: `_HANDLE_PATTERN`, `_USER_ID_PATTERN`,
+    `_PROFILE_HOSTS`, `_RESERVED_PATHS`, `_as_str`, `_parse_profile_url`
+    (exposed as `parse_profile_url`) and the handle/URL validation behavior of
+    `_parse_user_value` / `normalize_user_targets`. Modified: explicit
+    `http`/`https` scheme check, structured rejection reasons, handle-only
+    username extraction (`normalize_target_username`) and cross-checked
+    canonical profile URL helper (`normalize_target_url`).
+  - `targetforge_x/providers/scweet_compat.py` — adapted intermediate record
+    shapes from `Scweet/models.py` (`TweetUser`, `TweetMedia`, `TweetRecord`,
+    `ProfileResult` shapes) and pure parsing helpers from
+    `Scweet/api_engine.py`: `_extract_user_result`,
+    `_extract_user_result_profile_fields`, `_map_user_result_to_profile_record`,
+    `_opt_int`, `_first_present`-style helpers, `_tweet_result_to_record`,
+    `_extract_tweets_and_cursor`, `_extract_profile_tweets_and_cursor`,
+    `_iter_module_tweet_results`, `_extract_follow_user_results_from_entry`,
+    `_extract_users_and_cursor_from_instructions`,
+    `_extract_profile_timeline_instructions`,
+    `_extract_reposters_instructions`, `_extract_search_timeline_instructions`,
+    `_extract_tweet_lookup_results`, `_extract_user_batch_results` and
+    `_extract_conversation_tweets_and_cursor`. Modified: Pydantic v2
+    intermediate models (`ScweetUserRecord`, `ScweetTweetRecord`,
+    `ScweetMediaItem`, page models), absent counts/booleans stay `None` instead
+    of being coerced to `0`/`False`, a `missing_fields` list is produced,
+    timestamps are parsed into UTC `datetime`, per-media `alt_text`/variants
+    are preserved, dedupe is explicit and no transport/client class exists.
+  - `targetforge_x/providers/scweet_adapter.py` — new TargetForge code that
+    maps the adapted intermediate records to TargetForge Pydantic models and
+    computes offline SHA-256 provenance. It is not copied from Scweet.
+  - `targetforge_x/providers/scweet_provider.py` — new TargetForge provider
+    boundary that gates the adapter behind an injected transport attested
+    `permitted=True`, `verified=True`, `zero_cost=True`. It bundles no
+    transport and is not registered by `build_default_router`.
+  - `targetforge_x/models/entities.py`, `targetforge_x/collection/normalizer.py`,
+    `targetforge_x/storage/database.py`, `targetforge_x/graph/builder.py`,
+    `targetforge_x/reporting/` and `dashboard/` — TargetForge additions for
+    the new fields (`blue_verified`, `protected`, `identity_verified`,
+    `pinned_post_ids`, `bio_urls`, media `alt_text`, interaction `observed_at`)
+    and their evidence/graph/report presentation. Not copied from Scweet.
+- Deliberately NOT adapted or invoked from Scweet: its HTTP/GraphQL client,
+  cookie or account-session handling, account leasing/pools, proxies,
+  transaction-id generation, manifest/queue/scheduler, retry/cooldown logic,
+  database tables, CLI, or any network transport. Scweet's authenticated
+  cookie/session scraping route is rejected and remains disabled. No Scweet
+  network dependency was added to `requirements.txt` or `pyproject.toml`.
+
+```text
+MIT License
+
+Copyright (c) 2020 Altimis Teams
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### x-tweet-fetcher — MIT
+
+- Source: https://github.com/ythx-101/x-tweet-fetcher
+- Evaluated commit: `e1a668d2ae2d19f8c628ad437b7a4223b3c24b94` (2026-11-12)
+- License: MIT, Copyright (c) 2026 ythx-101
+- Adopted in:
+  - `targetforge_x/providers/base.py`: typed provider error hierarchy
+    (`ProviderError`, `ProviderNotSupported`, `ProviderNotFound`,
+    `ProviderRateLimited`, `ProviderUpstreamDown`, `ProviderUnavailable`,
+    `AllProvidersFailed`) and the provider/router structure were adapted from
+    `src/xtf/exceptions.py` and `src/xtf/router.py`.
+  - `targetforge_x/providers/routing.py`: ordered provider routing with an
+    explicit fall-through tuple and per-provider failure causes. TargetForge
+    adds a mandatory `permitted` capability check so routing can never fall
+    through to an unpermitted or paid transport.
+- Why modified: the original project routes timeline/profile operations across
+  third-party or browser backends (FxTwitter, Nitter, browser). Those
+  transports are not permitted zero-cost X sources for this module, so they
+  were removed and replaced by a capability-gated router and a blocked live
+  provider. The error hierarchy was extended with `ProviderAccessBlocked` and
+  `ProviderMalformedResponse`.
+
+```text
+MIT License
+
+Copyright (c) 2026 ythx-101
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### vis-network 9.1.9 — MIT
+
+- Source: https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js
+- Project: https://github.com/visjs/vis-network
+- License: MIT, Copyright (c) 2014-2017 Almende B.V.
+- Bundled as `dashboard/static/vis-network.min.js` for the interactive graph
+  (zoom, pan, search, filters, node/edge details and graph download).
+- Full license text is in `dashboard/static/vis-network.LICENSE.txt`.
+
+## Reviewed for design and field coverage (no code copied)
+
+### Twikit — MIT
+
+- Source: https://github.com/d60/twikit
+- Evaluated commit: `c3b7220866f8582009fe2d1155b6fe92192a2711` (2026-03-10)
+- License: MIT, Copyright (c) 2024 d60
+- Reviewed files: `twikit/errors.py` (`TwitterException`, `BadRequest`,
+  `Unauthorized`, `Forbidden`, `NotFound`, `RequestTimeout`, `TooManyRequests`,
+  `ServerError`, `TweetNotAvailable`, `UserNotFound`, and the
+  `x-rate-limit-reset` handling in `TooManyRequests`), `twikit/user.py`
+  (`User.__init__`, `User.get_tweets`, pagination via cursor) and
+  `twikit/tweet.py` (`Tweet.__init__`, `id`, `created_at`, `text`, `lang`,
+  `in_reply_to`, `is_quote_status`, `quote_count` and related properties).
+- Used only to cross-check error taxonomy and object/pagination field layout.
+  Not adopted: guest-token/internal GraphQL endpoints and client transport.
+
+### FxEmbed — MIT
+
+- Source: https://github.com/FxEmbed/FxEmbed
+- Evaluated commit: `739a6cec4461ae47c93c20aab8ce90a67b3fb034` (2026-12-16)
+- License: MIT, Copyright (c) 2022-2026 dangered wolf and FxEmbed contributors
+- Reviewed files: `src/types/types.d.ts` (`StatusResponse`,
+  `ResponseInstructions`, `RenderProperties`, `TweetAPIResponse`,
+  `StatusAPIResponse`, `APIUser`, `APITwitterStatus`, `ActivityStatus` field
+  shapes) and the media schema imports from
+  `@fxembed/atmosphere/types/api-schemas`. Also inspected the repository
+  structure and rendering modules for post/media schema layout.
+- Used only to compare post/media/profile shape coverage. Not adopted:
+  FxTwitter/FixupX third-party API, relay or embed service.
+
+### x-use — MIT
+
+- Source: https://github.com/ihuzaifashoukat/x-use
+- Evaluated commit: `d289244f4ff1f08dcdf71a1aecee72528140e35a` (2026-12-08)
+- License: MIT, Copyright (c) 2025-2026 Huzaifa Shoukat
+- Reviewed files: `src/xuse/models.py` (`AccountCookie`, `ActionConfig`,
+  `AccountConfig`, `TweetContent`, `MediaItem`, `ScrapedTweet`,
+  `GlobalSettings`, including `source_url`/`alt_text`/`user_is_verified`),
+  `src/xuse/mcp/workflow_tools.py` (`register_workflow_tools`, pagination and
+  `source: "browser_dom"` structure) and account/thread/composite MCP tool
+  modules for research-workflow organization.
+- Used only for structured-output/evidence-field review. Not adopted:
+  cookie-authenticated browser automation, MCP server or posting/DM
+  capabilities.
+
+### twitter-scraper-selenium — MIT
+
+- Source: https://github.com/shaikhsajid1111/twitter-scraper-selenium
+- Evaluated commit: `62580cfb0359db4f6000e35afc796140a9445950` (2026-08-17)
+- License: MIT, Copyright (c) 2022 Sajid Shaikh
+- Reviewed files: `twitter_scraper_selenium/scraping_utilities.py`
+  (`Scraping_utilities`), `profile.py` (`Profile`, `json_to_csv`,
+  `scrape_profile`), `profile_details.py` (`Profile_detail`,
+  `get_profile_details`) and `keyword.py` (`Keyword`, `json_to_csv`,
+  `scrape_keyword`) for profile/tweet field and CSV export layout.
+- Used only as a field-checklist reference. Not adopted: Selenium browser
+  scraping transport.
+
+## Python dependencies
+
+Installed via `requirements.txt` and used as libraries rather than copied into
+the repository: Pydantic, FastAPI, Uvicorn, Streamlit, pandas, NetworkX,
+ReportLab, HTTPX and pytest. Refer to their distributions for license texts.

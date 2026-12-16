@@ -1,0 +1,64 @@
+"""Configuration and filesystem paths for the standalone module."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+APP_NAME = "DoSec TargetForge — X OSINT Module"
+APP_VERSION = "0.1.0"
+SCHEMA_VERSION = "targetforge.x.integration.v1"
+PLATFORM = "x"
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _env_path(name: str, default: Path) -> Path:
+    raw = os.environ.get(name)
+    return Path(raw).expanduser().resolve() if raw else default
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime paths. Nothing is seeded into these directories."""
+
+    data_dir: Path
+    db_path: Path
+    reports_dir: Path
+
+    @property
+    def evidence_dir(self) -> Path:
+        return self.data_dir / "evidence"
+
+    def ensure(self) -> "Settings":
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        return self
+
+
+def get_settings(
+    *,
+    data_dir: str | Path | None = None,
+    db_path: str | Path | None = None,
+    reports_dir: str | Path | None = None,
+) -> Settings:
+    """Resolve settings from explicit arguments, environment variables, or defaults."""
+
+    resolved_data = (
+        Path(data_dir).expanduser().resolve()
+        if data_dir is not None
+        else _env_path("TARGETFORGE_DATA_DIR", PROJECT_ROOT / "data")
+    )
+    resolved_db = (
+        Path(db_path).expanduser().resolve()
+        if db_path is not None
+        else _env_path("TARGETFORGE_DB_PATH", resolved_data / "targetforge_x.sqlite3")
+    )
+    resolved_reports = (
+        Path(reports_dir).expanduser().resolve()
+        if reports_dir is not None
+        else _env_path("TARGETFORGE_REPORTS_DIR", PROJECT_ROOT / "reports")
+    )
+    return Settings(data_dir=resolved_data, db_path=resolved_db, reports_dir=resolved_reports)

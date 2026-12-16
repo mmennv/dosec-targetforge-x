@@ -1,0 +1,29 @@
+# Local environment and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data and generated reports (never seed fake investigation data)
+data/*
+!data/.gitkeep
+reports/*
+!reports/.gitkeep
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# OS files
+.DS_Store
+
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.log
+*.egg-info/

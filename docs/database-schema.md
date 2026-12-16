@@ -1,0 +1,32 @@
+# Database Schema (SQLite)
+
+Created automatically at `data/targetforge_x.sqlite3` (or `TARGETFORGE_DB_PATH`).
+The database starts empty; no sample records are seeded.
+
+| Table | Primary key | Purpose |
+|---|---|---|
+| `investigations` | `investigation_id` | Target username (normalized, no `@`), requested limit, status, provider, optional profile URL and scope notes, timestamps. |
+| `collection_runs` | `run_id` | Each attempt, linked to an investigation; provider, status, error code/message, per-run counts, limitations JSON. |
+| `evidence` | `(investigation_id, evidence_id)` | Raw response record: provider, source URL, endpoint, retrieved time, HTTP status/type, SHA-256, byte size, stored relative path, entity refs and missing fields. |
+| `accounts` | `(investigation_id, record_key)` | Normalized public profile fields; metrics, affiliations, organization references and missing fields as JSON; Phase-2 columns `blue_verified`, `protected`, `identity_verified`, `pinned_post_ids_json`, `bio_urls_json`. |
+| `posts` | `(investigation_id, post_id)` | Normalized post fields, text, timestamps, metrics, hashtags, URLs, domains, mentions, media and missing fields as JSON. |
+| `media` | `(investigation_id, post_id, media_key)` | Media metadata attached to posts (type, URL, preview, variants, dimensions, `alt_text`). |
+| `organizations` | `(investigation_id, organization_id)` | Materialized from explicit affiliations: name, domains, account IDs, verification status, evidence IDs, source URLs. |
+| `interactions` | `(investigation_id, interaction_id)` | Evidence-backed edges: source/target entity IDs, relationship type, verification status, evidence IDs, source URLs and `observed_at` (when a source timestamp is available). |
+| `findings` | `(investigation_id, finding_id)` | Analysis findings with classification (`OBSERVATION` / `POTENTIAL_EXPOSURE` / `CONFIRMED_FINDING`), evidence IDs, source URLs, recommendation, limitations, analyst-review flag. |
+
+Notes:
+
+- Every entity table is scoped by `investigation_id`; the same account or post
+  can exist in two investigations without sharing rows.
+- Foreign keys are enabled per connection (`PRAGMA foreign_keys=ON`).
+- JSON columns store lists/objects (metrics, affiliations, mentions, media, etc.)
+  and are decoded by the repository.
+- Writes are transactional via `Repository.transaction()`.
+- `Repository.initialize()` is idempotent and applies additive column migrations
+  (`ALTER TABLE ... ADD COLUMN`) via `PRAGMA table_info` for databases created
+  before Phase 2, preserving existing rows; missing new values remain `NULL` or
+  empty JSON lists rather than being invented.
+- Evidence files live outside SQLite at `data/evidence/<investigation_id>/<sha256>.raw`
+  (relative path recorded in `evidence.stored_path`); path traversal is rejected
+  when resolving files.
