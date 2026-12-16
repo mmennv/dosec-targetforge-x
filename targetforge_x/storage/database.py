@@ -237,16 +237,22 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "identity_verified": "INTEGER",
         "pinned_post_ids_json": "TEXT NOT NULL DEFAULT '[]'",
         "bio_urls_json": "TEXT NOT NULL DEFAULT '[]'",
+        "profile_entities_json": "TEXT NOT NULL DEFAULT '{}'",
     },
     "findings": {"verified_at": "TEXT"},
     "posts": {
+        "text_source": "TEXT",
+        "references_json": "TEXT NOT NULL DEFAULT '[]'",
         "published_at": "TEXT GENERATED ALWAYS AS (created_at) VIRTUAL",
         "retrieved_at": "TEXT GENERATED ALWAYS AS (collected_at) VIRTUAL",
         "possibly_sensitive": "INTEGER",
         "is_quote": "INTEGER",
         "is_retweet": "INTEGER",
     },
-    "media": {"alt_text": "TEXT"},
+    "media": {
+        "alt_text": "TEXT", "duration_millis": "INTEGER", "aspect_ratio_json": "TEXT",
+        "source_user_id": "TEXT", "source_status_id": "TEXT",
+    },
     "interactions": {
         "source_published_at": "TEXT",
         "retrieved_at": "TEXT",
@@ -321,8 +327,8 @@ class Repository:
 
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_response_order "
                      "ON evidence(run_id, page_index) WHERE run_id IS NOT NULL")
-        if version < 4:
-            conn.execute("PRAGMA user_version = 4")
+        if version < 5:
+            conn.execute("PRAGMA user_version = 5")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -600,8 +606,9 @@ class Repository:
                     website, location, organization_references_json, affiliations_json, metrics_json,
                     verified, verification_type, profile_image_url, banner_url, created_at,
                     source_url, collected_at, provider, evidence_id, missing_fields_json,
-                    blue_verified, protected, identity_verified, pinned_post_ids_json, bio_urls_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    blue_verified, protected, identity_verified, pinned_post_ids_json, bio_urls_json,
+                    profile_entities_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(investigation_id, record_key) DO UPDATE SET
                     platform=excluded.platform, account_id=excluded.account_id, username=excluded.username,
                     display_name=excluded.display_name, bio=excluded.bio, website=excluded.website,
@@ -616,7 +623,8 @@ class Repository:
                     blue_verified=excluded.blue_verified, protected=excluded.protected,
                     identity_verified=excluded.identity_verified,
                     pinned_post_ids_json=excluded.pinned_post_ids_json,
-                    bio_urls_json=excluded.bio_urls_json""",
+                    bio_urls_json=excluded.bio_urls_json,
+                    profile_entities_json=excluded.profile_entities_json""",
                 (
                     investigation_id, key, account.platform, account.account_id, account.username,
                     account.display_name, account.bio, account.website, account.location,
@@ -626,6 +634,7 @@ class Repository:
                     account.provider, account.evidence_id, _json(account.missing_fields),
                     blue_verified, protected, identity_verified, _json(account.pinned_post_ids),
                     _json(account.bio_urls),
+                    account.profile_entities.model_dump_json(),
                 ),
             )
 
@@ -672,6 +681,7 @@ class Repository:
                     ),
                     pinned_post_ids=_loads(row["pinned_post_ids_json"], []),
                     bio_urls=_loads(row["bio_urls_json"], []),
+                    profile_entities=_loads(row["profile_entities_json"], {}),
                 )
             )
         return accounts
@@ -690,8 +700,9 @@ class Repository:
                     created_at, collected_at, provider, lang, conversation_id, hashtags_json,
                     urls_json, domains_json, mentions_json, metrics_json, in_reply_to_post_id,
                     quoted_post_id, reposted_post_id, possibly_sensitive, is_quote, is_retweet,
-                    source_url, evidence_id, missing_fields_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_url, evidence_id, missing_fields_json,
+                    text_source, references_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(investigation_id, post_id) DO UPDATE SET
                     canonical_url=excluded.canonical_url, author_account_id=excluded.author_account_id,
                     author_username=excluded.author_username, text=excluded.text,
@@ -704,7 +715,9 @@ class Repository:
                     possibly_sensitive=excluded.possibly_sensitive, is_quote=excluded.is_quote,
                     is_retweet=excluded.is_retweet,
                     source_url=excluded.source_url, evidence_id=excluded.evidence_id,
-                    missing_fields_json=excluded.missing_fields_json""",
+                    missing_fields_json=excluded.missing_fields_json,
+                    text_source=excluded.text_source,
+                    references_json=excluded.references_json""",
                 (
                     investigation_id, post.post_id, post.canonical_url, post.author_account_id,
                     post.author_username, post.text, _iso(post.created_at), _iso(post.collected_at),
@@ -715,6 +728,7 @@ class Repository:
                     None if post.is_quote is None else int(post.is_quote),
                     None if post.is_retweet is None else int(post.is_retweet),
                     post.source_url, post.evidence_id, _json(post.missing_fields),
+                    post.text_source, _json([r.model_dump(mode="json") for r in post.references]),
                 ),
             )
             c.execute("DELETE FROM media WHERE investigation_id=? AND post_id=?",
@@ -736,17 +750,23 @@ class Repository:
             c.execute(
                 """INSERT INTO media
                    (investigation_id, post_id, media_key, media_type, url, preview_url, width, height,
-                    variants_json, alt_text, source_url, evidence_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    variants_json, alt_text, source_url, evidence_id,
+                    duration_millis, aspect_ratio_json, source_status_id, source_user_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(investigation_id, post_id, media_key) DO UPDATE SET
                     media_type=excluded.media_type, url=excluded.url, preview_url=excluded.preview_url,
                     width=excluded.width, height=excluded.height, variants_json=excluded.variants_json,
                     alt_text=excluded.alt_text,
-                    source_url=excluded.source_url, evidence_id=excluded.evidence_id""",
+                    source_url=excluded.source_url, evidence_id=excluded.evidence_id,
+                    duration_millis=excluded.duration_millis,
+                    aspect_ratio_json=excluded.aspect_ratio_json,
+                    source_status_id=excluded.source_status_id,
+                    source_user_id=excluded.source_user_id""",
                 (
                     investigation_id, post_id, media.media_key, media.media_type, media.url,
                     media.preview_url, media.width, media.height, _json(media.variants),
                     media.alt_text, media.source_url, media.evidence_id,
+                    media.duration_millis, _json(media.aspect_ratio), media.source_status_id, media.source_user_id,
                 ),
             )
 
@@ -777,6 +797,8 @@ class Repository:
                     width=row["width"],
                     height=row["height"],
                     variants=_loads(row["variants_json"], []),
+                    duration_millis=row["duration_millis"], aspect_ratio=_loads(row["aspect_ratio_json"], None),
+                    source_status_id=row["source_status_id"], source_user_id=row["source_user_id"],
                     alt_text=row["alt_text"],
                     source_url=row["source_url"],
                     evidence_id=row["evidence_id"],
@@ -792,6 +814,7 @@ class Repository:
             author_account_id=row["author_account_id"],
             author_username=row["author_username"],
             text=row["text"],
+            text_source=row["text_source"], references=_loads(row["references_json"], []),
             created_at=_dt(row["created_at"]),
             collected_at=_dt(row["collected_at"]),
             provider=row["provider"],

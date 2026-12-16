@@ -70,7 +70,7 @@ def test_schema_upgrade_is_repeatable_and_empty(tmp_path):
     Repository(path)
     repo = Repository(path)
     with repo.transaction() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 0

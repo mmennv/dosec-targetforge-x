@@ -130,6 +130,8 @@ def analyze_exposure(
             name
             for name, value in (
                 ("biography", account.bio),
+                ("biography links", account.bio_urls),
+                ("explicit biography mentions", account.profile_entities.bio_mentions),
                 ("website", account.website),
                 ("location", account.location),
             )

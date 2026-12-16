@@ -142,22 +142,47 @@ SOFTWARE.
   (zoom, pan, search, filters, node/edge details and graph download).
 - Full license text is in `dashboard/static/vis-network.LICENSE.txt`.
 
+### Selective adaptations from Twikit (MIT)
+
+[Twikit](https://github.com/d60/twikit/tree/c3b7220866f8582009fe2d1155b6fe92192a2711)
+at c3b7220866f8582009fe2d1155b6fe92192a2711, Copyright (c) 2024 d60.
+
+- In targetforge_x/providers/scweet_compat.py, the media fields follow
+  twikit/media.py Media.source_status_id, Media.source_user_id,
+  Video.duration_millis, Video.aspect_ratio and AnimatedGif.aspect_ratio.
+  The adapted reads accept missing or invalid values and retain raw variants.
+- The choice of full text and explicit Note entities follows twikit/tweet.py
+  Tweet.full_text, Tweet.hashtags and Tweet.urls. TargetForge also handles
+  legacy extended text and explicit mentions.
+- User.__init__ (twikit/user.py), Tweet.quote and Tweet.retweeted_tweet,
+  Result.next and Result.previous (twikit/utils.py) and twikit/errors.py
+  were reviewed for field coverage and semantics. No client, traversal,
+  authentication, transport, download or playlist code was imported.
+  These pure mappings require neither Twikit nor its m3u8 and webvtt-py dependencies.
+
+MIT License
+
+Copyright (c) 2024 d60
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Reviewed for design and field coverage (no code copied)
-
-### Twikit — MIT
-
-- Source: https://github.com/d60/twikit
-- Evaluated commit: `c3b7220866f8582009fe2d1155b6fe92192a2711` (2026-03-10)
-- License: MIT, Copyright (c) 2024 d60
-- Reviewed files: `twikit/errors.py` (`TwitterException`, `BadRequest`,
-  `Unauthorized`, `Forbidden`, `NotFound`, `RequestTimeout`, `TooManyRequests`,
-  `ServerError`, `TweetNotAvailable`, `UserNotFound`, and the
-  `x-rate-limit-reset` handling in `TooManyRequests`), `twikit/user.py`
-  (`User.__init__`, `User.get_tweets`, pagination via cursor) and
-  `twikit/tweet.py` (`Tweet.__init__`, `id`, `created_at`, `text`, `lang`,
-  `in_reply_to`, `is_quote_status`, `quote_count` and related properties).
-- Used only to cross-check error taxonomy and object/pagination field layout.
-  Not adopted: guest-token/internal GraphQL endpoints and client transport.
 
 ### FxEmbed — MIT
 

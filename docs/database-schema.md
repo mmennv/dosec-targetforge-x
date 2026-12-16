@@ -7,7 +7,7 @@ The database starts empty; no sample records are seeded.
 |---|---|---|
 | `investigations` | `investigation_id` | Target username (normalized, no `@`), requested limit, status, provider, optional profile URL and scope notes, timestamps. |
 | `collection_runs` | `run_id` | Each attempt, linked to an investigation; provider, status, error code/message, per-run counts, limitations JSON. |
-| `evidence` | `(investigation_id, evidence_id)` | Raw response record: provider, source URL, endpoint, retrieved time, HTTP status/type, SHA-256, byte size, stored relative path, entity refs and missing fields. |
+| `evidence` | `evidence_id` | Raw response record: provider, source URL, endpoint, retrieved time, HTTP status/type, SHA-256, byte size, stored relative path, entity refs and missing fields. |
 | `accounts` | `(investigation_id, record_key)` | Normalized public profile fields; metrics, affiliations, organization references and missing fields as JSON; Phase-2 columns `blue_verified`, `protected`, `identity_verified`, `pinned_post_ids_json`, `bio_urls_json`. |
 | `posts` | `(investigation_id, post_id)` | Normalized post fields, text, timestamps, metrics, hashtags, URLs, domains, mentions, media and missing fields as JSON. |
 | `media` | `(investigation_id, post_id, media_key)` | Media metadata attached to posts (type, URL, preview, variants, dimensions, `alt_text`). |
@@ -38,3 +38,19 @@ legacy_observed_at. Unknown event times stay NULL. The published_at,
 retrieved_at (posts) and verified_at (interactions) aliases are generated
 columns over the original v1 values. Inspect them with PRAGMA table_xinfo.
 SQLite 3.31 or newer is required. Findings have a nullable verified_at.
+
+## Response provenance and normalization
+
+Version 4 links each captured page to its run and index. The evidence row
+records the representation, serialization, page trace and metadata SHA-256.
+The repository checks investigation ownership before linking evidence.
+
+Version 5 adds accounts.profile_entities_json, posts.text_source,
+posts.references_json and media.duration_millis, aspect_ratio_json,
+source_status_id and source_user_id. Missing lists and objects default to
+empty containers. Other new fields remain NULL for older records.
+
+For new pages, request_metadata_json.normalized_sha256_v1 maps entity IDs
+to digests of normalized records including embedded media. The report
+builder checks these alongside the original file and metadata digests.
+Historical evidence is never rehashed as if it had this coverage.

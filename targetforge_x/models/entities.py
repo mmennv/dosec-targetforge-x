@@ -119,7 +119,28 @@ class Affiliation(TFModel):
     source_url: Optional[str] = None
 
 
+class ProfileEntities(TFModel):
+    bio_mentions: list[Mention] = Field(default_factory=list)
+    bio_hashtags: list[str] = Field(default_factory=list)
+    bio_links: list[dict[str, str]] = Field(default_factory=list)
+    website_links: list[dict[str, str]] = Field(default_factory=list)
+
+
+class PostReference(TFModel):
+    """Directly embedded metadata, attributed to the enclosing post's response."""
+
+    kind: Literal["reply", "quote", "repost"]
+    post_id: str | None = None
+    author_account_id: str | None = None
+    author_username: str | None = None
+    published_at: datetime | None = None
+
+
 class Media(TFModel):
+    duration_millis: int | None = Field(default=None, ge=0)
+    aspect_ratio: tuple[int, int] | None = None
+    source_status_id: str | None = None
+    source_user_id: str | None = None
     media_key: str
     media_type: str = "unknown"
     url: Optional[str] = None
@@ -152,6 +173,7 @@ class Account(TFModel):
     identity_verified: Optional[bool] = None
     pinned_post_ids: list[str] = Field(default_factory=list)
     bio_urls: list[str] = Field(default_factory=list)
+    profile_entities: ProfileEntities = Field(default_factory=ProfileEntities)
     created_at: Optional[datetime] = None
     source_url: Optional[str] = None
     collected_at: datetime = Field(default_factory=utc_now)
@@ -195,6 +217,8 @@ class Post(TFModel):
     author_account_id: Optional[str] = None
     author_username: Optional[str] = None
     text: Optional[str] = None
+    text_source: Literal["note_tweet", "extended_tweet", "full_text", "text"] | None = None
+    references: list[PostReference] = Field(default_factory=list)
     created_at: Optional[datetime] = None
     collected_at: datetime = Field(default_factory=utc_now)
     provider: str

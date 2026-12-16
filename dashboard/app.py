@@ -183,6 +183,9 @@ def page_profile(report: dict[str, Any] | None) -> None:
                 st.write("**Bio URLs:** " + ", ".join(account["bio_urls"]))
             st.write("**Public metrics (only returned values)**")
             st.json(account.get("metrics") or {})
+            if any(account.get("profile_entities", {}).values()):
+                with st.expander("Profile entities"):
+                    st.json(account["profile_entities"])
             st.write("**Evidence and provenance**")
             st.write(f"Evidence ID: `{account.get('evidence_id') or 'none'}`")
             st.write(f"Source URL: {account.get('source_url') or '—'}")
@@ -261,6 +264,11 @@ def page_posts(report: dict[str, Any] | None) -> None:
             col2.write(f"**Reposted post**  \n{post.get('reposted_post_id') or '—'}")
             st.write("**Public metrics (only returned values)**")
             st.json(post.get("metrics") or {})
+            st.caption(f"Text field · {post.get('text_source') or 'unknown'} | "
+                       f"Conversation · {post.get('conversation_id') or 'unknown'}")
+            if post.get("references"):
+                st.write("**Referenced posts and authors**")
+                _dataframe(post["references"])
             if post.get("mentions"):
                 st.write("**Mentions**")
                 _dataframe(post["mentions"])
@@ -435,6 +443,10 @@ def page_evidence(report: dict[str, Any] | None, app: Application, investigation
                     "source_url": item["source_url"],
                     "endpoint": item["endpoint"],
                     "retrieved_at": item["retrieved_at"],
+                    "representation": item.get("representation"),
+                    "run": (item.get("page") or {}).get("run_id"),
+                    "page": (item.get("page") or {}).get("index"),
+                    "page_error": (item.get("page") or {}).get("error_code"),
                     "http_status": item["http_status"],
                     "content_type": item["content_type"],
                     "content_sha256": item["content_sha256"],

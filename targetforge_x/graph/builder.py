@@ -162,6 +162,7 @@ def build_graph(
             "identity_verified": account.identity_verified,
             "pinned_post_ids": account.pinned_post_ids,
             "bio_urls": account.bio_urls,
+            "profile_entities": account.profile_entities.model_dump(mode="json"),
             "created_at": _iso(account.created_at),
             "provider": account.provider,
             "collected_at": _iso(account.collected_at),
@@ -210,6 +211,8 @@ def build_graph(
                 "author_account_id": post.author_account_id,
                 "author_username": post.author_username,
                 "text": post.text,
+                "text_source": post.text_source,
+                "references": [ref.model_dump(mode="json") for ref in post.references],
                 "created_at": _iso(post.created_at),
                 "published_at": _iso(post.published_at),
                 "retrieved_at": _iso(post.retrieved_at),
@@ -242,6 +245,10 @@ def build_graph(
                     "preview_url": media.preview_url,
                     "width": media.width,
                     "height": media.height,
+                    "duration_millis": media.duration_millis,
+                    "aspect_ratio": list(media.aspect_ratio) if media.aspect_ratio else None,
+                    "source_status_id": media.source_status_id,
+                    "source_user_id": media.source_user_id,
                     "variants": media.variants,
                     "alt_text": media.alt_text,
                     "post_id": post.post_id,
@@ -305,6 +312,8 @@ def build_graph(
             "properties": {
                 "supporting_responses": [
                     {"page_id": record.page.page_id, "evidence_id": ref,
+                     "provider": record.provider, "source_url": record.source_url,
+                     "endpoint": record.endpoint, "page_error": record.page.error_code,
                      "sha256": record.content_sha256, "representation": record.representation,
                      "retrieved_at": _iso(record.retrieved_at)}
                     for ref in interaction.evidence_ids

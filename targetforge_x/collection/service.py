@@ -13,7 +13,7 @@ from pydantic import Field
 
 from ..analysis.exposure import analyze_exposure
 from ..config import Settings
-from ..evidence.hashing import cursor_hash, response_id
+from ..evidence.hashing import cursor_hash, normalized_digest, response_id
 from ..evidence.manager import EvidenceIntegrityError, EvidenceManager
 from ..models import (
     Post,
@@ -471,9 +471,12 @@ class CollectionService:
                     primary = by_ref[ref]
                     primary.evidence_ids = unique_strings([*primary.evidence_ids, eid])
                     primary.source_urls = unique_strings([*primary.source_urls, *edge.source_urls])
+            hashes = ({account_node: normalized_digest(account)} if trace.index == 0 else
+                      {post_node_id(item.post_id): normalized_digest(item) for item in items})
             record = self.evidence.record_response(
                 investigation_id=inv_id, provider=provider.provider_id, raw=raw, page=trace,
                 persist=False, entity_refs=unique_strings(refs), missing_fields=missing,
+                normalized_hashes=hashes,
             )
             rollback.callback(self.evidence.resolve_path(record).unlink, missing_ok=True)
             if not self.evidence.verify(record).valid:
@@ -488,7 +491,7 @@ class CollectionService:
             conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_post_id=?",
                          (inv_id, post.post_id))
         conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_entity=? "
-                     "AND relationship_type IN ('verified_affiliation','declared_organization')",
+                     "AND source_post_id IS NULL AND relationship_type IN ('verified_affiliation','declared_organization','mentions')",
                      (inv_id, account_node))
         self.repo.save_account(inv_id, account, conn=conn)
         for org in organizations:

@@ -95,6 +95,7 @@ class EvidenceManager:
         notes: Optional[list[str]] = None,
         endpoint: Optional[str] = None,
         page: PageTrace | None = None,
+        normalized_hashes: dict[str, str] | None = None,
         persist: bool = True,
     ) -> EvidenceRecord:
         if not isinstance(raw.body, (bytes, bytearray)):
@@ -146,6 +147,9 @@ class EvidenceManager:
             },
             notes=notes or [],
         )
+        if normalized_hashes is not None:
+            # Only the collection service may supply these, never transport metadata.
+            record.request_metadata["normalized_sha256_v1"] = normalized_hashes
         record.metadata_sha256 = metadata_digest(record)
         if target.exists():
             raise EvidenceIntegrityError("Refusing to overwrite an existing evidence file")

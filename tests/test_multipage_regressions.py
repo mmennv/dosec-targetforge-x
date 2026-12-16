@@ -78,7 +78,11 @@ def test_overlap_reconciles_edges_and_export_metadata(isolated, monkeypatch):
             assert m["page_id"] == f"{r['page']['run_id']}:{r['page']['index']}"
             assert m["metadata_sha256"] == r["metadata_sha256"]
         rows = list(csv.DictReader(io.StringIO(bundle.read("csv/posts.csv").decode())))
-        assert json.loads(next(r for r in rows if r["post_id"] == a.post_id)["observed_in_json"]) == refs
+        row = next(r for r in rows if r["post_id"] == a.post_id)
+        assert json.loads(row["observed_in_json"]) == refs
+        provenance = json.loads(row["source_response_json"])
+        assert provenance["evidence_id"] == first["evidence_id"]
+        assert provenance["page_index"] == 1 and provenance["sha256"] == first["content_sha256"]
         evidence = list(csv.DictReader(io.StringIO(bundle.read("csv/evidence.csv").decode())))
         assert json.loads(evidence[2]["page_json"]) == second["page"]
     with zipfile.ZipFile(outputs["csv"]) as tables:
@@ -167,6 +171,22 @@ def test_edge_retrieval_time_and_api_integrity(isolated):
     with TestClient(create_app(app)) as client:
         verify = client.post(f"/api/v1/investigations/{inv}/evidence/verify").json()
         assert verify["status"] == "FAILED" and not verify["references_valid"]
+    with pytest.raises(EvidenceIntegrityError):
+        app.export(inv, formats=["zip"])
+
+
+def test_normalized_data_change_with_intact_raw_bytes(isolated):
+    app, _ = isolated
+    inv = app.investigate("example_org").investigation.investigation_id
+    initial = app.report(inv)
+    assert initial["coverage"]["pages_with_normalized_hashes"] == len(initial["evidence"]) > 0
+    assert initial["evidence_integrity"]["all_valid"]
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE posts SET text=text || '!' WHERE investigation_id=?", (inv,))
+    result = app.report(inv)
+    assert result["evidence_integrity"]["status"] == "FAILED"
+    assert result["coverage"]["derived_results_withheld"]
+    assert not result["graph"]["edges"] and not result["findings"]
     with pytest.raises(EvidenceIntegrityError):
         app.export(inv, formats=["zip"])
 

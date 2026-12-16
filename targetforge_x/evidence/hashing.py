@@ -40,3 +40,15 @@ def cursor_hash(cursor: str | None) -> str | None:
 def response_id(investigation_id: str, page_id: str) -> str:
     """Two occurrences of identical bytes are distinct evidence."""
     return "ev_" + sha256_bytes(canonical_json_bytes([investigation_id, page_id]))[:32]
+
+
+def normalized_digest(entity: Any) -> str:
+    """Bind an account or post including its embedded entities to its page.
+
+    SQLite returns media by key, independently of source array order. The
+    original bytes retain source ordering and have their own digest.
+    """
+    fields = entity.model_dump(mode="json")
+    if "media" in fields:
+        fields["media"].sort(key=lambda item: item["media_key"])
+    return sha256_bytes(canonical_json_bytes(fields))

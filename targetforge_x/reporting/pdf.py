@@ -143,6 +143,11 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                 f"({account.get('verification_type') or 'no type'})"
             )
             p(f"Bio: {account.get('bio') or 'not returned'}", small)
+            entities = account.get("profile_entities") or {}
+            if any(entities.values()):
+                p(f"Bio mentions {_value_list(entities.get('bio_mentions'))} | "
+                  f"hashtags {_value_list(entities.get('bio_hashtags'))} | "
+                  f"website links {_value_list(entities.get('website_links'))}", small)
             p(
                 f"Website: {account.get('website') or 'not returned'} | Location: {account.get('location') or 'not returned'} | "
                 f"Metrics: {account.get('metrics')}",
@@ -185,7 +190,18 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                     small,
                 )
                 p(f"Source: {post.get('source_url') or 'unknown'}", small)
-                p(f"Text: {post.get('text') or '[not returned]'}", small)
+                p(f"Text ({post.get('text_source') or 'source field unknown'}) "
+                  f"{post.get('text') or '[not returned]'}", small)
+                p(f"Conversation {post.get('conversation_id') or 'unknown'}", small)
+                for ref in post.get("references", []):
+                    p(f"{ref['kind']} | post {ref.get('post_id') or 'unknown'} | "
+                      f"referenced author {ref.get('author_username') or ref.get('author_account_id') or 'unknown'} | "
+                      f"published {ref.get('published_at') or 'unknown'}", small)
+                for media in post.get("media", []):
+                    p(f"Media {media['media_key']} | {media['media_type']} | "
+                      f"duration ms {media.get('duration_millis')} | ratio {media.get('aspect_ratio')} | "
+                      f"source post {media.get('source_status_id')} | source user {media.get('source_user_id')} | "
+                      f"alt {media.get('alt_text') or 'unknown'} | URL {media.get('url') or 'unknown'}", small)
                 p(
                     f"Metrics: {post.get('metrics') or 'none returned'} | URLs: {_value_list(post.get('urls'))} | "
                     f"Hashtags: {_value_list(post.get('hashtags'))} | Missing: {_value_list(post.get('missing_fields'))}",

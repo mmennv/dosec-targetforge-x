@@ -11,6 +11,7 @@ from ..collection.normalizer import (
     account_node_id, derive_interactions, media_node_id, organization_node_id,
 )
 from ..config import APP_VERSION, SCHEMA_VERSION
+from ..evidence.hashing import normalized_digest
 from ..evidence.manager import EvidenceManager
 from ..graph import build_graph
 from ..models import (
@@ -125,7 +126,14 @@ def build_report(
         if (not source or not source.page or source.provider != item.provider
                 or source.retrieved_at != item.collected_at):
             invalid_refs = True
-        elif hasattr(item, "post_id"):
+            continue
+        # Earlier databases have byte hashes only. Never invent a retrospective digest.
+        digests = source.request_metadata.get("normalized_sha256_v1")
+        key = (f"post:x:{item.post_id}" if hasattr(item, "post_id")
+               else account_node_id(item.account_id, item.username))
+        if digests is not None and (not isinstance(digests, dict) or digests.get(key) != normalized_digest(item)):
+            invalid_refs = True
+        if hasattr(item, "post_id"):
             if not source.page.index or item.post_id not in source.page.post_ids:
                 invalid_refs = True
         elif source.page.index != 0:
@@ -266,7 +274,21 @@ def build_report(
         )
 
     runs_dump = [_dump(run) for run in runs]
-    primary_account = _dump(accounts[0]) if accounts else None
+    def attributed(item):
+        row = _dump(item)
+        source = verified.get(item.evidence_id)
+        if source and source.page:
+            row["source_response"] = {
+                "page_id": source.page.page_id, "provider": source.provider,
+                "source_url": source.source_url, "operation": source.endpoint,
+                "retrieved_at": _dump(source)["retrieved_at"], "sha256": source.content_sha256,
+                "representation": source.representation, "page_error": source.page.error_code,
+                "evidence_id": source.evidence_id, "stop_reason": source.page.stop_reason,
+                "serialization": source.serialization, "page_index": source.page.index,
+            }
+        return row
+
+    primary_account = attributed(accounts[0]) if accounts else None
 
     test_only = any(r.provider_id == investigation.provider and r.source_kind == "test_fixture_only"
                     for r in capability_matrix)
@@ -323,6 +345,8 @@ def build_report(
             "pages_with_errors": sum(bool(p.error_code) for p in latest_pages),
             "available_distinct_posts": len(latest_posts),
             "post_occurrences": sum(len(p.post_ids) for p in latest_pages),
+            "pages_with_normalized_hashes": sum("normalized_sha256_v1" in r.request_metadata
+                                                for r in latest_records),
             "pagination_stop": latest_pages[-1].stop_reason if latest_pages else None,
             "latest_error": latest_run.error_code if latest_run else None,
             "partial": report_status == "PARTIAL_LIVE_SUCCESS",
@@ -336,16 +360,16 @@ def build_report(
             "derived_results_withheld": invalid_refs,
         },
         "primary_account": primary_account,
-        "accounts": [_dump(account) for account in accounts],
+        "accounts": [attributed(account) for account in accounts],
         "posts": [
-            {**_dump(post), "observed_in": [
+            {**attributed(post), "observed_in": [
                 r.evidence_id for r in evidence if r.page and post.post_id in r.page.post_ids
             ]} for post in posts
         ],
         "media": [
             {
                 "post_id": post.post_id,
-                **_dump(media),
+                **attributed(media),
             }
             for post in posts
             for media in post.media

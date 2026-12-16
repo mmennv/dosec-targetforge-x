@@ -22,6 +22,8 @@ from ..models import (
     Mention,
     Organization,
     Post,
+    PostReference,
+    ProfileEntities,
     utc_now,
 )
 from .base import (
@@ -74,6 +76,8 @@ def _decode_json(raw: RawResponse) -> Any:
 
     if not isinstance(raw, RawResponse):
         raise ProviderMalformedResponse("Expected a RawResponse container")
+    if raw.http_status == 408:
+        raise ProviderUpstreamDown("Source request timed out", code="request_timeout")
     if raw.http_status == 429:
         raise ProviderRateLimited("Rate limited by source")
     if raw.http_status in (401, 403):
@@ -169,7 +173,12 @@ class ScweetPayloadAdapter:
             if any(not record.tweet_id for record in records):
                 raise ProviderMalformedResponse("Missing source post ID")
             return ScweetTweetPage(records=dedupe_tweets(records))
-        payload = decode_json_object(raw)
+        payload = _decode_json(raw)
+        if not isinstance(payload, dict):
+            raise ProviderMalformedResponse("JSON payload must be an object")
+        errors = bool(payload.get("errors"))
+        if errors and not isinstance(payload.get("data"), dict):
+            raise ProviderMalformedResponse("Source returned errors without data")
         if kind in {"profile_timeline", "profile_media", "profile_replies"}:
             page = extract_profile_tweets(payload)
         elif kind == "search":
@@ -208,6 +217,10 @@ class ScweetPayloadAdapter:
             data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
             if "tweetResult" not in data:
                 raise ProviderMalformedResponse("Payload does not contain data.tweetResult")
+        if errors:
+            if not page.records:
+                raise ProviderMalformedResponse("Source returned errors without usable posts")
+            page = page.model_copy(update={"incomplete": True})
         return page
 
     # ------------------------------------------------------------------
@@ -224,7 +237,8 @@ class ScweetPayloadAdapter:
         fallback_username: str = "",
         affiliations: Optional[Iterable[Affiliation]] = None,
     ) -> Account:
-        username = record.username or fallback_username or None
+        # A requested handle alone cannot establish a returned profile identity.
+        username = record.username or None
         metrics: dict[str, int] = {}
         for attr, key in (
             ("followers_count", "followers_count"),
@@ -233,6 +247,8 @@ class ScweetPayloadAdapter:
             ("favourites_count", "favourites_count"),
             ("media_count", "media_count"),
             ("listed_count", "listed_count"),
+            ("normal_followers_count", "normal_followers_count"),
+            ("fast_followers_count", "fast_followers_count"),
         ):
             value = getattr(record, attr)
             if value is not None:
@@ -260,6 +276,11 @@ class ScweetPayloadAdapter:
             identity_verified=record.identity_verified,
             pinned_post_ids=list(record.pinned_tweet_ids),
             bio_urls=list(record.description_urls),
+            profile_entities=ProfileEntities(
+                bio_mentions=[Mention(user_id=m.user_id, username=m.username) for m in record.bio_mentions],
+                bio_hashtags=list(record.bio_hashtags),
+                bio_links=record.bio_links, website_links=record.website_links,
+            ),
             created_at=record.created_at,
             source_url=source_url or canonical,
             collected_at=collected_at or utc_now(),
@@ -280,8 +301,14 @@ class ScweetPayloadAdapter:
         source_url: Optional[str] = None,
         account: Optional[Account] = None,
     ) -> Post:
-        resolved_username = record.user.screen_name or author_username or None
-        resolved_account_id = record.author_user_id or author_account_id
+        resolved_username = record.user.screen_name
+        resolved_account_id = record.author_user_id
+        # Only complete an identity when at least one source field agrees.
+        if resolved_account_id and resolved_account_id == author_account_id:
+            resolved_username = resolved_username or author_username or None
+        elif (not resolved_account_id and resolved_username and author_username
+              and resolved_username.casefold() == author_username.casefold()):
+            resolved_account_id = author_account_id
         if account is not None:
             matches_id = bool(
                 record.author_user_id
@@ -293,7 +320,7 @@ class ScweetPayloadAdapter:
                 and account.username
                 and resolved_username.casefold() == account.username.casefold()
             )
-            if matches_id or (matches_name and not record.author_user_id):
+            if matches_id or (matches_name and not resolved_account_id):
                 resolved_account_id = resolved_account_id or account.account_id
                 resolved_username = resolved_username or account.username
 
@@ -339,6 +366,24 @@ class ScweetPayloadAdapter:
         reposted_id = record.retweeted_tweet_id or (
             record.retweeted_tweet.tweet_id if record.retweeted_tweet else None
         )
+        # The referenced author never supplies the author of the enclosing post.
+        references = []
+        if record.in_reply_to_tweet_id or record.in_reply_to_user_id or record.in_reply_to_user:
+            references.append(PostReference(
+                kind="reply", post_id=record.in_reply_to_tweet_id,
+                author_account_id=record.in_reply_to_user_id, author_username=record.in_reply_to_user,
+            ))
+        for kind, post_id, child in (
+            ("quote", quoted_id, record.quoted_tweet),
+            ("repost", reposted_id, record.retweeted_tweet),
+        ):
+            if post_id:
+                references.append(PostReference(
+                    kind=kind, post_id=post_id,
+                    author_account_id=child.author_user_id if child else None,
+                    author_username=child.user.screen_name if child else None,
+                    published_at=child.created_at if child else None,
+                ))
         missing = list(record.missing_fields)
         if not resolved_username and "author_username" not in missing:
             missing.append("author_username")
@@ -353,6 +398,8 @@ class ScweetPayloadAdapter:
                 width=item.width,
                 height=item.height,
                 variants=list(item.variants),
+                duration_millis=item.duration_millis, aspect_ratio=item.aspect_ratio,
+                source_status_id=item.source_status_id, source_user_id=item.source_user_id,
                 alt_text=item.alt_text,
                 source_url=post_source_url,
             )
@@ -366,6 +413,8 @@ class ScweetPayloadAdapter:
             author_account_id=resolved_account_id,
             author_username=resolved_username,
             text=record.text,
+            text_source=record.text_source,
+            references=references,
             created_at=record.created_at,
             collected_at=collected_at or utc_now(),
             provider=provider,
@@ -379,7 +428,7 @@ class ScweetPayloadAdapter:
             metrics=metrics,
             in_reply_to_post_id=record.in_reply_to_tweet_id,
             possibly_sensitive=record.possibly_sensitive,
-            is_quote=record.is_quote if quoted_id or "is_quote_status" in ((record.raw or {}).get("legacy") or {}) else None,
+            is_quote=True if quoted_id else record.explicit_quote_flag,
             is_retweet=True if record.is_retweet else None,
             quoted_post_id=quoted_id,
             reposted_post_id=reposted_id,
@@ -441,7 +490,7 @@ class ScweetPayloadAdapter:
             if type(limit) is not int or not 1 <= limit <= 100:
                 raise ProviderMalformedResponse("Invalid page limit")
             page = self.parse_post_page(raw, kind=kind, focal_tweet_id=focal_tweet_id)
-            if continuation is not None and not isinstance(continuation, str):
+            if continuation is not None and (not isinstance(continuation, str) or not continuation.strip()):
                 raise ProviderMalformedResponse("Invalid continuation cursor")
             token = continuation or page.cursor
             stalled = bool(token and token == cursor)

@@ -22,7 +22,8 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
             "organization_references_json", "affiliations_json", "metrics_json", "verified",
             "verification_type", "profile_image_url", "banner_url", "blue_verified", "protected",
             "identity_verified", "pinned_post_ids_json", "bio_urls_json", "created_at", "source_url",
-            "collected_at", "provider", "evidence_id", "missing_fields_json",
+            "collected_at", "provider", "evidence_id", "missing_fields_json", "profile_entities_json",
+            "source_response_json",
         ],
         "accounts",
     ),
@@ -33,7 +34,8 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
             "hashtags_json", "urls_json", "domains_json", "mentions_json", "metrics_json",
             "in_reply_to_post_id", "quoted_post_id", "reposted_post_id",
             "possibly_sensitive", "is_quote", "is_retweet", "source_url",
-            "evidence_id", "missing_fields_json", "observed_in_json",
+            "text_source", "references_json", "evidence_id", "missing_fields_json",
+            "source_response_json", "observed_in_json",
         ],
         "posts",
     ),
@@ -73,7 +75,8 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
     "media.csv": (
         [
             "investigation_id", "post_id", "media_key", "media_type", "url", "preview_url", "width",
-            "height", "alt_text", "source_url", "evidence_id",
+            "height", "alt_text", "source_url", "evidence_id", "duration_millis", "aspect_ratio_json",
+            "source_status_id", "source_user_id", "variants_json", "source_response_json",
         ],
         "media",
     ),
@@ -120,7 +123,11 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
     files: dict[str, str] = {}
 
     def dumped(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [{**item, "investigation_id": investigation_id} for item in items]
+        return [
+            {**item, "investigation_id": investigation_id,
+             "source_response_json": _json_text(item.get("source_response"))}
+            for item in items
+        ]
 
     accounts_rows = [
         {
@@ -130,6 +137,7 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
             "metrics_json": _json_text(row.get("metrics", {})),
             "pinned_post_ids_json": _json_text(row.get("pinned_post_ids", [])),
             "bio_urls_json": _json_text(row.get("bio_urls", [])),
+            "profile_entities_json": _json_text(row.get("profile_entities", {})),
             "missing_fields_json": _json_text(row.get("missing_fields", [])),
         }
         for row in dumped(report.get("accounts", []))
@@ -140,6 +148,7 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
         {
             **row,
             "observed_in_json": _json_text(row.get("observed_in", [])),
+            "references_json": _json_text(row.get("references", [])),
             "hashtags_json": _json_text(row.get("hashtags", [])),
             "urls_json": _json_text(row.get("urls", [])),
             "domains_json": _json_text(row.get("domains", [])),
@@ -205,7 +214,11 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
     ]
     files["evidence.csv"] = _csv_text(CSV_SPECS["evidence.csv"][0], evidence_rows)
 
-    media_rows = [{**row, "investigation_id": investigation_id} for row in report.get("media", [])]
+    media_rows = [
+        {**row, "aspect_ratio_json": _json_text(row.get("aspect_ratio")),
+         "variants_json": _json_text(row.get("variants", []))}
+        for row in dumped(report.get("media", []))
+    ]
     files["media.csv"] = _csv_text(CSV_SPECS["media.csv"][0], media_rows)
 
     graph = report.get("graph", {})

@@ -271,9 +271,20 @@ def derive_interactions(
             analyst_verified_at=analyst_verified_at,
         )
 
-    # Account affiliations: only explicit DECLARED or VERIFIED affiliations.
+    def mention_target(mention) -> str | None:
+        if mention.user_id:
+            return by_account_id.get(mention.user_id) or account_node_id(mention.user_id, None)
+        if mention.username:
+            return by_username.get(mention.username.casefold()) or account_node_id(None, mention.username)
+        return None
+
+    # A biography mention has no known event time or affiliation semantics.
     for account in accounts:
         account_node = account_node_id(account.account_id, account.username)
+        for mention in account.profile_entities.bio_mentions:
+            add(account_node, mention_target(mention), InteractionType.MENTIONS,
+                evidence_ids=[account.evidence_id], source_urls=[account.source_url],
+                retrieved_at=account.collected_at)
         for affiliation in account.affiliations:
             if affiliation.verification_status not in (
                 VerificationStatus.DECLARED,
@@ -334,16 +345,9 @@ def derive_interactions(
         )
 
         for mention in post.mentions:
-            target: Optional[str] = None
-            if mention.user_id:
-                target = by_account_id.get(mention.user_id) or account_node_id(mention.user_id, None)
-            elif mention.username:
-                target = by_username.get(mention.username.casefold()) or account_node_id(
-                    None, mention.username
-                )
             add(
                 pnode,
-                target,
+                mention_target(mention),
                 InteractionType.MENTIONS,
                 evidence_ids=evidence,
                 source_urls=source_urls,
