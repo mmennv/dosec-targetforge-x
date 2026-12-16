@@ -247,7 +247,8 @@ class CollectionService:
             investigation_status = InvestigationStatus.PARTIAL_LIVE_SUCCESS
             error_code = collection.error_code or "partial_collection"
             error_message = (
-                f"Partial coverage. Retained {counts['posts']} distinct posts and "
+                "Only part of the required live dataset was collected. "
+                f"Retained {counts['posts']} distinct posts and "
                 f"{counts['evidence']} responses. See source and pagination limitations."
             )
         else:
@@ -390,10 +391,9 @@ class CollectionService:
                 raise ProviderMalformedResponse("Discontinuous response sequence")
             token = page.request_cursor if page.error_code == "cursor_stalled" else page.next_cursor
             if token and token in seen:
-                collection.error_code = page.error_code or "cursor_cycle"
-                collection.partial = True
-                if index < len(pages):
-                    raise ProviderMalformedResponse("Response after cursor cycle")
+                page.error_code = page.error_code or "cursor_cycle"
+            if page.error_code and index < len(pages):
+                raise ProviderMalformedResponse("Response after terminal page error")
             if token:
                 seen.add(token)
             expected = token
@@ -415,6 +415,19 @@ class CollectionService:
                     raise ProviderMalformedResponse("Post ID missing")
                 if post.post_id not in distinct and len(distinct) >= investigation.requested_limit:
                     continue
+                first = distinct.get(post.post_id)
+                if first is not None:
+                    author_conflict = (first.author_account_id and post.author_account_id
+                                       and first.author_account_id != post.author_account_id)
+                    time_conflict = (first.created_at and post.created_at
+                                     and first.created_at != post.created_at)
+                    if author_conflict or time_conflict:
+                        collection.partial = True
+                        collection.limitations.append(
+                            "Conflicting author or publication time for a repeated post. "
+                            "Only the first observation was attributed."
+                        )
+                        continue
                 if post.post_id in trace.post_ids:
                     continue
                 trace.post_ids.append(post.post_id)
@@ -426,12 +439,7 @@ class CollectionService:
                 for media in item.media:
                     media.evidence_id = item.evidence_id
                     media.source_url = media.source_url or item.source_url
-                first = distinct.setdefault(item.post_id, item)
-                if (first.author_account_id and item.author_account_id and
-                        first.author_account_id != item.author_account_id):
-                    collection.partial = True
-                    collection.limitations.append("Conflicting post author IDs. First observation retained.")
-                    continue
+                distinct.setdefault(item.post_id, item)
                 observed.append(item)
         posts = list(distinct.values())
         if pages and ((pages[-1].partial and not expected)

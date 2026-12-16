@@ -96,19 +96,17 @@ def build_graph(
     for edge in interactions:
         if not edge.evidence_ids or not edge.source_urls:
             continue
-        if not investigation_id or verified_evidence is None:
-            raise ValueError("Graph edges require verified investigation evidence")
-        for ref in edge.evidence_ids:
-            record = verified_evidence.get(ref)
-            if (not record or record.evidence_id != ref or record.investigation_id != investigation_id
-                    or not record.page or edge.support_ref() not in record.page.edge_refs):
-                raise ValueError("Unsupported graph edge")
         existing = reconciled.setdefault(edge.interaction_id, edge.model_copy(deep=True))
         if existing.support_ref() != edge.support_ref():
             raise ValueError("Conflicting interaction evidence")
         existing.evidence_ids = _unique([*existing.evidence_ids, *edge.evidence_ids])
         existing.source_urls = _unique([*existing.source_urls, *edge.source_urls])
     interactions = list(reconciled.values())
+    for edge in interactions:
+        if not investigation_id or verified_evidence is None:
+            raise ValueError("Graph edges require verified investigation evidence")
+        if not edge.supported_by(investigation_id, verified_evidence):
+            raise ValueError("Unsupported graph edge")
     organizations = list(organizations)
 
     nodes: dict[str, dict[str, Any]] = {}

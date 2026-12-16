@@ -33,7 +33,7 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
             "hashtags_json", "urls_json", "domains_json", "mentions_json", "metrics_json",
             "in_reply_to_post_id", "quoted_post_id", "reposted_post_id",
             "possibly_sensitive", "is_quote", "is_retweet", "source_url",
-            "evidence_id", "missing_fields_json",
+            "evidence_id", "missing_fields_json", "observed_in_json",
         ],
         "posts",
     ),
@@ -139,6 +139,7 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
     posts_rows = [
         {
             **row,
+            "observed_in_json": _json_text(row.get("observed_in", [])),
             "hashtags_json": _json_text(row.get("hashtags", [])),
             "urls_json": _json_text(row.get("urls", [])),
             "domains_json": _json_text(row.get("domains", [])),

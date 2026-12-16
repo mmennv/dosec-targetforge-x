@@ -718,7 +718,8 @@ def _extract_tweets_from_instructions(instructions: Iterable[Any]) -> ScweetTwee
             continue
         item_content = _dict(content.get("itemContent"))
         tweet_result = _nested_dict(item_content, "tweet_results", "result")
-        if not isinstance(tweet_result, dict) or not tweet_result:
+        if not tweet_result:
+            incomplete = True
             continue
         if str(tweet_result.get("__typename") or "") not in _TWEET_RESULT_TYPENAMES:
             continue

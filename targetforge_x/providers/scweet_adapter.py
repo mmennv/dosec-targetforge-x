@@ -41,6 +41,7 @@ from .scweet_compat import (
     ScweetTweetPage,
     ScweetTweetRecord,
     ScweetUserRecord,
+    dedupe_tweets,
     extract_conversation_tweets,
     extract_profile_tweets,
     extract_search_tweets,
@@ -167,7 +168,7 @@ class ScweetPayloadAdapter:
             records = [parse_tweet_result(node) for node in _parsed_nodes(raw)]
             if any(not record.tweet_id for record in records):
                 raise ProviderMalformedResponse("Missing source post ID")
-            return ScweetTweetPage(records=records)
+            return ScweetTweetPage(records=dedupe_tweets(records))
         payload = decode_json_object(raw)
         if kind in {"profile_timeline", "profile_media", "profile_replies"}:
             page = extract_profile_tweets(payload)

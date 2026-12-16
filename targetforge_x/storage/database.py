@@ -7,8 +7,9 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
+from ..models.entities import PageTrace
 from ..models import (
     Account,
     Affiliation,
@@ -265,6 +266,18 @@ def account_record_key(account: Account) -> str:
     raise ValueError("Account requires account_id or username for storage")
 
 
+def _check_evidence_scope(
+    conn: sqlite3.Connection, investigation_id: str, refs: Iterable[str | None],
+) -> None:
+    """Single-column SQLite foreign keys cannot enforce investigation ownership."""
+    for ref in set(refs):
+        if ref is not None and not conn.execute(
+            "SELECT 1 FROM evidence WHERE investigation_id=? AND evidence_id=?",
+            (investigation_id, ref),
+        ).fetchone():
+            raise ValueError("Evidence outside investigation")
+
+
 class Repository:
     """Thin SQLite repository. Each operation opens a short-lived connection."""
 
@@ -411,6 +424,11 @@ class Repository:
     # ------------------------------------------------------------------
     def save_collection_run(self, run: CollectionRun, *, conn: Optional[sqlite3.Connection] = None) -> CollectionRun:
         def _do(c: sqlite3.Connection) -> None:
+            if c.execute(
+                "SELECT 1 FROM collection_runs WHERE run_id=? AND investigation_id<>?",
+                (run.run_id, run.investigation_id),
+            ).fetchone():
+                raise ValueError("Collection run outside investigation")
             c.execute(
                 """INSERT INTO collection_runs
                    (run_id, investigation_id, provider, status, error_code, error_message, started_at,
@@ -527,9 +545,17 @@ class Repository:
     def _evidence(row: sqlite3.Row) -> EvidenceRecord:
         from ..models import VerificationStatus
 
+        page = None
+        if row["run_id"] is not None:
+            try:
+                page = PageTrace(run_id=row["run_id"], index=row["page_index"],
+                                 **json.loads(row["page_json"]))
+            except (TypeError, ValueError):
+                # Preserve the row for review. Without its original trace the
+                # stored metadata digest will fail, so no edges can use it.
+                page = None
         return EvidenceRecord(
-            page=({**_loads(row["page_json"], {}), "run_id": row["run_id"], "index": row["page_index"]}
-                  if row["run_id"] is not None else None),
+            page=page,
             representation=row["representation"],
             serialization=row["serialization"],
             metadata_sha256=row["metadata_sha256"],
@@ -565,6 +591,9 @@ class Repository:
         )
 
         def _do(c: sqlite3.Connection) -> None:
+            _check_evidence_scope(c, investigation_id, [account.evidence_id, *(
+                ref for affiliation in account.affiliations for ref in affiliation.evidence_ids
+            )])
             c.execute(
                 """INSERT INTO accounts
                    (investigation_id, record_key, platform, account_id, username, display_name, bio,
@@ -654,6 +683,7 @@ class Repository:
         mentions = [m.model_dump(mode="json") for m in post.mentions]
 
         def _do(c: sqlite3.Connection) -> None:
+            _check_evidence_scope(c, investigation_id, [post.evidence_id])
             c.execute(
                 """INSERT INTO posts
                    (investigation_id, post_id, canonical_url, author_account_id, author_username, text,
@@ -702,6 +732,7 @@ class Repository:
         self, investigation_id: str, post_id: str, media: Media, *, conn: Optional[sqlite3.Connection] = None
     ) -> None:
         def _do(c: sqlite3.Connection) -> None:
+            _check_evidence_scope(c, investigation_id, [media.evidence_id])
             c.execute(
                 """INSERT INTO media
                    (investigation_id, post_id, media_key, media_type, url, preview_url, width, height,
@@ -795,6 +826,7 @@ class Repository:
         self, investigation_id: str, org: Organization, *, conn: Optional[sqlite3.Connection] = None
     ) -> None:
         def _do(c: sqlite3.Connection) -> None:
+            _check_evidence_scope(c, investigation_id, org.evidence_ids)
             c.execute(
                 """INSERT INTO organizations
                    (investigation_id, organization_id, name, domains_json, account_ids_json,
@@ -844,6 +876,7 @@ class Repository:
         def _do(c: sqlite3.Connection) -> None:
             if not interaction.source_urls or not interaction.evidence_ids:
                 raise ValueError("Interaction requires evidence and a source URL")
+            evidence = {}
             for ref in interaction.evidence_ids:
                 row = c.execute(
                     "SELECT * FROM evidence WHERE investigation_id=? AND evidence_id=?",
@@ -851,9 +884,9 @@ class Repository:
                 ).fetchone()
                 if not row:
                     raise ValueError("Interaction evidence outside investigation")
-                record = self._evidence(row)
-                if record.page and interaction.support_ref() not in record.page.edge_refs:
-                    raise ValueError("Response does not support this interaction")
+                evidence[ref] = self._evidence(row)
+            if not interaction.supported_by(investigation_id, evidence):
+                raise ValueError("Response does not support this interaction")
             c.execute(
                 """INSERT INTO interactions
                    (investigation_id, interaction_id, source_entity, target_entity, relationship_type,
@@ -917,6 +950,10 @@ class Repository:
         self, investigation_id: str, findings: list[Finding], *, conn: Optional[sqlite3.Connection] = None
     ) -> None:
         def _do(c: sqlite3.Connection) -> None:
+            for finding in findings:
+                if finding.investigation_id != investigation_id:
+                    raise ValueError("Finding outside investigation")
+                _check_evidence_scope(c, investigation_id, finding.evidence_ids)
             c.execute("DELETE FROM findings WHERE investigation_id = ?", (investigation_id,))
             for finding in findings:
                 c.execute(

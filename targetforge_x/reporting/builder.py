@@ -37,13 +37,28 @@ def _dump(model: Any) -> dict[str, Any]:
 
 def continuous_pages(pages: list[PageTrace]) -> bool:
     """A missing response or a discontinuous cursor chain invalidates attribution."""
+    seen: set[str] = set()
     for i, page in enumerate(pages):
+        if len(set(page.post_ids)) != len(page.post_ids):
+            return False
+        if i == 0 and (page.cursor_out_sha256 or page.post_ids):
+            return False
+        token = page.cursor_out_sha256
+        if token:
+            if page.stop_reason == "exhausted":
+                return False
+            if token in seen and not (page.stop_reason == "cursor_cycle" or
+                                      page.error_code in {"cursor_stalled", "cursor_cycle"}):
+                return False
+            seen.add(token)
         if page.index != i or page.run_id != pages[0].run_id:
             return False
         if i <= 1 and page.cursor_in_sha256 is not None:
             return False
         if i > 1 and (not page.cursor_in_sha256 or
                       page.cursor_in_sha256 != pages[i - 1].cursor_out_sha256):
+            return False
+        if page.error_code and page.stop_reason in {"requested_limit", "exhausted"}:
             return False
         if page.error_code and i < len(pages) - 1:
             return False
@@ -96,11 +111,15 @@ def build_report(
     for record in evidence:
         if record.page:
             run_pages.setdefault(record.page.run_id, []).append(record.page)
+    # Compare in both directions. Dropping every response of an earlier run
+    # otherwise removes it from run_pages and bypasses the continuity check.
+    expected_counts = {run.run_id: run.evidence_collected for run in runs}
     invalid_refs |= any(
-        not continuous_pages(group) or
-        not any(run.run_id == key and run.evidence_collected == len(group) for run in runs)
+        not continuous_pages(group) or expected_counts.get(key) != len(group)
         for key, group in run_pages.items()
     )
+    if not any(r.representation == "legacy_unknown" for r in evidence):
+        invalid_refs |= any(count and key not in run_pages for key, count in expected_counts.items())
     for item in [*accounts, *posts]:
         source = verified.get(item.evidence_id)
         if (not source or not source.page or source.provider != item.provider
@@ -132,14 +151,7 @@ def build_report(
         if (not primary or primary.retrieved_at != edge.retrieved_at or
                 not set(primary.evidence_ids) <= set(edge.evidence_ids)):
             invalid_refs = True
-        supporting_runs = set()
-        for eid in edge.evidence_ids:
-            record = verified.get(eid)
-            if not record or not record.page or ref not in record.page.edge_refs:
-                invalid_refs = True
-            else:
-                supporting_runs.add(record.page.run_id)
-        if len(supporting_runs) != 1:
+        if not edge.supported_by(investigation_id, verified):
             invalid_refs = True
     if len(verified) != len(evidence):
         invalid_refs = True
@@ -173,7 +185,8 @@ def build_report(
     source_limits = _unique([
         "Parsed serialization retained without original network bytes."
         if r.representation == "parsed_serialization" else
-        "Legacy response lacks page provenance." if not r.page else None
+        "Legacy response lacks page provenance." if r.representation == "legacy_unknown" else
+        "Response page metadata unavailable." if not r.page else None
         for r in evidence
     ])
     has_live_profile = bool(accounts)
@@ -191,7 +204,9 @@ def build_report(
         and all_valid
     )
 
-    if not accounts and not posts:
+    if invalid_refs or (evidence and not all_valid):
+        report_status = "EVIDENCE_INTEGRITY_FAILED"
+    elif not accounts and not posts:
         blocked_run = latest_run is not None and latest_run.status.value == "BLOCKED"
         if investigation.status == InvestigationStatus.BLOCKED or blocked_run:
             report_status = "BLOCKED"
@@ -201,8 +216,6 @@ def build_report(
             report_status = "NO_LIVE_DATA"
     elif is_complete:
         report_status = "FULL_LIVE_SUCCESS"
-    elif invalid_refs or (evidence and not all_valid):
-        report_status = "EVIDENCE_INTEGRITY_FAILED"
     else:
         report_status = "PARTIAL_LIVE_SUCCESS" if (has_live_profile or has_live_posts) else "FAILED"
 
@@ -223,7 +236,7 @@ def build_report(
             "No live profile or posts were collected for this investigation; content analysis, graph edges, and exposure findings are unavailable.",
         )
     if any(not check.valid for check in verification):
-        limitations.insert(0, "At least one response failed byte or metadata verification.")
+        limitations.insert(0, "At least one response failed SHA-256, byte size or metadata verification.")
     if invalid_refs:
         limitations.insert(0, "Evidence references could not be verified. Derived results are withheld.")
     limitations.append("Hashes check retained bytes and available metadata. Source accuracy requires independent review.")

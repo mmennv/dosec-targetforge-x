@@ -271,6 +271,21 @@ class Interaction(TFModel):
         })
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
+    def supported_by(self, investigation_id: str, evidence: dict[str, EvidenceRecord]) -> bool:
+        """An edge belongs to one run, with retrieval time from its first supporting page."""
+        signature = self.support_ref()
+        first = None
+        for ref in self.evidence_ids:
+            record = evidence.get(ref)
+            if (not record or record.evidence_id != ref or record.investigation_id != investigation_id
+                    or not record.page or signature not in record.page.edge_refs):
+                return False
+            if first is not None and record.page.run_id != first.page.run_id:
+                return False
+            if first is None or record.page.index < first.page.index:
+                first = record
+        return first is not None and first.retrieved_at == self.retrieved_at
+
 
 class PageTrace(TFModel):
     """Ordinal zero is the profile. Cursor fingerprints are never replay tokens."""

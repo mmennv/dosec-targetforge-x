@@ -142,23 +142,9 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
     def verify_evidence(investigation_id: str, request: Request) -> dict[str, Any]:
         application = _app(request)
         _require_investigation(request, investigation_id)
-        checks = application.verify_evidence(investigation_id)
-        if not checks:
-            return {
-                "investigation_id": investigation_id,
-                "status": "NOT_APPLICABLE_NO_EVIDENCE",
-                "all_valid": None,
-                "evidence_count": 0,
-                "checks": [],
-            }
-        all_valid = all(item.valid for item in checks)
-        return {
-            "investigation_id": investigation_id,
-            "status": "VERIFIED" if all_valid else "FAILED",
-            "all_valid": all_valid,
-            "evidence_count": len(checks),
-            "checks": [item.model_dump(mode="json") for item in checks],
-        }
+        # Include provenance failures even when each file still hashes correctly.
+        integrity = application.report(investigation_id)["evidence_integrity"]
+        return {"investigation_id": investigation_id, **integrity}
 
     @app.post("/api/v1/investigations/{investigation_id}/collect")
     def collect_existing(
