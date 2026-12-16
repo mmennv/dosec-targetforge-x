@@ -62,9 +62,11 @@ class ProviderRouter:
         capability_name: Optional[CapabilityName] = None,
         provider_id: Optional[str] = None,
         required: Iterable[CapabilityName] = (),
+        prefer: CapabilityName | None = None,
     ) -> list[XProvider]:
         candidates = [self.get(provider_id)] if provider_id else list(self._providers.values())
         selected: list[XProvider] = []
+        fallback: list[XProvider] = []
         needed = set(required)
         if capability_name:
             needed.add(capability_name)
@@ -80,8 +82,12 @@ class ProviderRouter:
                 if cap.supported and cap.permitted and cap.documented and cap.zero_cost
             }
             if allowed and needed <= allowed:
-                selected.append(provider)
-        return selected
+                # Preserve registration order within each eligible group.
+                if prefer is None or prefer in allowed:
+                    selected.append(provider)
+                else:
+                    fallback.append(provider)
+        return selected + fallback
 
     def run(
         self,

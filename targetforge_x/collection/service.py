@@ -44,6 +44,7 @@ from .normalizer import (
     account_node_id,
     derive_interactions,
     enrich_post,
+    matches_profile_author,
     materialize_organizations,
     post_node_id,
     organization_node_id,
@@ -139,7 +140,7 @@ class CollectionService:
 
         try:
             candidates = self.router.available_permitted(
-                provider_id=provider_id, required=(CapabilityName.PROFILE,)
+                provider_id=provider_id, required=(CapabilityName.PROFILE,), prefer=CapabilityName.POSTS,
             )
         except ProviderError as exc:
             candidates = []
@@ -442,6 +443,15 @@ class CollectionService:
                 distinct.setdefault(item.post_id, item)
                 observed.append(item)
         posts = list(distinct.values())
+        # Preserve the captured page and each actual author. A timeline can also
+        # contain context from other accounts, which cannot prove target activity.
+        if any(not matches_profile_author(account, post) for post in posts):
+            collection.partial = True
+            collection.error_code = collection.error_code or "post_author_unconfirmed"
+            collection.limitations.append(
+                "Some retained posts have missing or conflicting outer-author identifiers. "
+                "The timeline cannot be attributed in full to the target profile."
+            )
         if pages and ((pages[-1].partial and not expected)
                       or (expected and len(posts) < investigation.requested_limit)):
             collection.partial = True

@@ -76,6 +76,17 @@ def unique_strings(values: Iterable[Optional[str]]) -> list[str]:
     return result
 
 
+def matches_profile_author(account: Account, post: Post) -> bool:
+    """Require a shared outer-author identifier and no contradictory identifier."""
+    has_id = bool(account.account_id and post.author_account_id)
+    has_handle = bool(account.username and post.author_username)
+    if has_id and post.author_account_id != account.account_id:
+        return False
+    if has_handle and post.author_username.casefold() != account.username.casefold():
+        return False
+    return has_id or has_handle
+
+
 def enrich_post(post: Post) -> Post:
     urls = unique_strings(post.urls)
     domains = unique_strings([*post.domains, *extract_domains(urls)])

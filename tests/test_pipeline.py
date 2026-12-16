@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
 from targetforge_x.application import Application
 from targetforge_x.graph import edge_has_required_metadata
@@ -193,6 +194,7 @@ def test_tampering_with_evidence_breaks_integrity_and_completion(tmp_path):
     report = app.report(inv_id)
     assert report["evidence_integrity"]["status"] == "FAILED"
     assert report["report_status"] == "EVIDENCE_INTEGRITY_FAILED"
+    assert report["coverage"]["latest_target_authored_posts"] is None
     assert report["is_complete"] is False
     assert any("failed SHA-256" in item for item in report["limitations"])
 
@@ -216,3 +218,54 @@ def test_limit_bounds_posts_from_provider(tmp_path):
     report = app.report(outcome.investigation.investigation_id)
     assert [post["post_id"] for post in report["posts"]] == ["9001", "9002"]
     assert report["is_complete"] is True
+
+
+def test_username_route_prefers_one_provider_with_both_capabilities(tmp_path):
+    app = Application.build(data_dir=tmp_path / "data", reports_dir=tmp_path / "reports",
+                            extra_providers=[ProfileOnlyProvider(), FixtureProvider()])
+    result = app.investigate("example_org", limit=2)
+    assert result.run.provider == FixtureProvider.provider_id
+    assert result.run.posts_collected == 2
+    pinned = app.investigate("example_org", provider_id=ProfileOnlyProvider.provider_id)
+    assert pinned.run.provider == ProfileOnlyProvider.provider_id and not pinned.run.posts_collected
+
+
+@pytest.mark.parametrize(("author_id", "handle"), [
+    ("other", "example_org"), ("1001", "different"), (None, None), ("other", "different"),
+])
+def test_outer_author_mismatch_cannot_complete_collection(tmp_path, monkeypatch, author_id, handle):
+    from targetforge_x.models import PostReference
+
+    provider = FixtureProvider()
+    app = _app(tmp_path, provider)
+    first, second = provider.posts()[:2]
+    second.author_account_id, second.author_username = author_id, handle
+    second.references = [PostReference(kind="quote", post_id=second.quoted_post_id, author_account_id="1001")]
+    monkeypatch.setattr(provider, "posts", lambda: [first, second])
+    result = app.investigate("example_org", limit=2)
+    assert result.investigation.status == InvestigationStatus.PARTIAL_LIVE_SUCCESS
+    assert result.run.error_code == "post_author_unconfirmed"
+    inv = result.investigation.investigation_id
+    report = app.report(inv)
+    assert report["validation_context"] == "ISOLATED_SOFTWARE_TEST"
+    assert report["evidence_integrity"]["all_valid"] and not report["is_complete"]
+    assert report["coverage"]["latest_target_authored_posts"] == 1
+    assert report["coverage"]["latest_unconfirmed_author_posts"] == 1
+
+    # Earlier releases could store a completed status. Recheck attribution at read time.
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE investigations SET status='FULL_LIVE_SUCCESS' WHERE investigation_id=?", (inv,))
+        conn.execute("UPDATE collection_runs SET status='FULL_LIVE_SUCCESS' WHERE investigation_id=?", (inv,))
+    assert not app.report(inv)["is_complete"]
+
+
+def test_stable_id_or_case_insensitive_handle_matches_outer_author(tmp_path, monkeypatch):
+    provider = FixtureProvider()
+    app = _app(tmp_path, provider)
+    first, second = provider.posts()[:2]
+    first.author_username = None
+    second.author_account_id, second.author_username = None, "Example_ORG"
+    monkeypatch.setattr(provider, "posts", lambda: [first, second])
+    result = app.investigate("example_org", limit=2)
+    report = app.report(result.investigation.investigation_id)
+    assert report["is_complete"] and report["coverage"]["latest_target_authored_posts"] == 2

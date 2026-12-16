@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from ..analysis import analyze_content
 from ..collection.normalizer import (
-    account_node_id, derive_interactions, media_node_id, organization_node_id,
+    account_node_id, derive_interactions, matches_profile_author, media_node_id, organization_node_id,
 )
 from ..config import APP_VERSION, SCHEMA_VERSION
 from ..evidence.manager import EvidenceManager
@@ -199,6 +199,14 @@ def build_report(
     latest_records = [r for r in evidence if r.page and latest_run and r.page.run_id == latest_run.run_id]
     latest_ids = {r.evidence_id for r in latest_records}
     latest_posts = {key for page in latest_pages for key in page.post_ids}
+    # Re-evaluate saved statuses, including those from before the attribution check.
+    latest_account = next((a for a in accounts if a.evidence_id in latest_ids and a.username
+                           and a.username.casefold() == investigation.target_username.casefold()), None)
+    target_posts = {
+        post.post_id for post in posts if post.evidence_id in latest_ids
+        and latest_account and matches_profile_author(latest_account, post)
+    }
+    unconfirmed = latest_posts - target_posts
     source_limits = _unique([
         "Parsed serialization retained without original network bytes."
         if r.representation == "parsed_serialization" else
@@ -214,7 +222,7 @@ def build_report(
         and latest_run is not None and latest_run.status.value == "FULL_LIVE_SUCCESS"
         and bool(latest_pages) and latest_pages[-1].stop_reason in {"exhausted", "requested_limit"}
         and all(r.representation == "original_bytes" and not r.page.error_code for r in latest_records)
-        and any(a.evidence_id in latest_ids for a in accounts)
+        and latest_account is not None and not unconfirmed
         and len(latest_posts) == latest_run.posts_collected >= 2
         and latest_posts == {p.post_id for p in posts if p.evidence_id in latest_ids}
         and any(i.source_post_id and latest_ids.intersection(i.evidence_ids) for i in interactions)
@@ -237,6 +245,11 @@ def build_report(
         report_status = "PARTIAL_LIVE_SUCCESS" if (has_live_profile or has_live_posts) else "FAILED"
 
     limitations: list[str] = list(source_limits)
+    if unconfirmed and all_valid:
+        limitations.append(
+            f"Outer-author identity could not be confirmed for {len(unconfirmed)} latest-run posts. "
+            "Content summaries include all retained posts, including context from the timeline."
+        )
     for run in runs:
         limitations.extend(run.limitations)
     for report in capability_matrix:
@@ -356,6 +369,8 @@ def build_report(
             ],
             "pages_with_errors": sum(bool(p.error_code) for p in latest_pages),
             "available_distinct_posts": len(latest_posts),
+            "latest_target_authored_posts": len(target_posts) if not invalid_refs else None,
+            "latest_unconfirmed_author_posts": len(unconfirmed) if not invalid_refs else None,
             "post_occurrences": sum(len(p.post_ids) for p in latest_pages),
             "pages_with_normalized_hashes": sum("normalized_sha256_v1" in r.request_metadata
                                                 for r in latest_records),
