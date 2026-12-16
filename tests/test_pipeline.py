@@ -149,12 +149,14 @@ def test_full_pipeline_persists_normalizes_graph_and_findings(tmp_path):
     assert "external.example" in external[0]["description"]
     assert "not proof" in external[0]["description"].lower()
 
-    # Deduplication: re-running collection must not duplicate records or evidence.
+    # A new run retains its own response occurrences, without duplicating entities.
     second = app.collection.recollect(outcome.investigation.investigation_id)
     assert second.run.status.value == "FULL_LIVE_SUCCESS"
-    assert second.counts == outcome.counts
+    assert second.counts == {**outcome.counts, "evidence": 4}
+    assert second.run.evidence_collected == 2
     with app.repository.transaction() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 4
+        assert conn.execute("SELECT COUNT(DISTINCT run_id) FROM evidence").fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM interactions").fetchone()[0] == 20
         assert conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0] == 5
 

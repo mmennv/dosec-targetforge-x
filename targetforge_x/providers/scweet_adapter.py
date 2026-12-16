@@ -26,6 +26,8 @@ from ..models import (
 )
 from .base import (
     NormalizedBundle,
+    PostsFetch,
+    ProviderError,
     ProviderCollection,
     ProviderMalformedResponse,
     ProviderAccessBlocked,
@@ -46,9 +48,13 @@ from .scweet_compat import (
     extract_user_batch,
     extract_user_result,
     parse_profile_payload,
+    parse_tweet_result,
+    parse_user_result,
     parser_metadata,
 )
 
+# Exactly one documented, page-bounded callback, never a combined client result.
+SCWEET_ROWS = "scweet-5.x-rows/utf-8-json"
 PARSER_NAME = "scweet_compat"
 PARSER_VERSION = parser_metadata()["version"]
 
@@ -62,7 +68,7 @@ _TIMELINE_KINDS = {
 }
 
 
-def decode_json_object(raw: RawResponse) -> dict[str, Any]:
+def _decode_json(raw: RawResponse) -> Any:
     """Decode a RawResponse JSON object with a stable provider error."""
 
     if not isinstance(raw, RawResponse):
@@ -73,9 +79,9 @@ def decode_json_object(raw: RawResponse) -> dict[str, Any]:
         raise ProviderAccessBlocked("Access denied by source")
     if raw.http_status == 404:
         raise ProviderNotFound("Source record unavailable")
-    if raw.http_status >= 500:
+    if raw.http_status is not None and raw.http_status >= 500:
         raise ProviderUpstreamDown("Source unavailable")
-    if not 200 <= raw.http_status < 300:
+    if raw.http_status is not None and not 200 <= raw.http_status < 300:
         raise ProviderMalformedResponse("Unexpected HTTP status")
     if not isinstance(raw.body, (bytes, bytearray)):
         raise ProviderMalformedResponse("RawResponse.body must be bytes")
@@ -83,11 +89,31 @@ def decode_json_object(raw: RawResponse) -> dict[str, Any]:
         payload = json.loads(bytes(raw.body).decode("utf-8"))
     except Exception as exc:
         raise ProviderMalformedResponse(f"Invalid JSON payload: {exc}") from exc
+    return payload
+
+
+def decode_json_object(raw: RawResponse) -> dict[str, Any]:
+    payload = _decode_json(raw)
     if not isinstance(payload, dict):
         raise ProviderMalformedResponse("JSON payload must be an object")
     if payload.get("errors"):
         raise ProviderMalformedResponse("Source returned errors, payload may be incomplete")
     return payload
+
+
+def _parsed_nodes(raw: RawResponse) -> list[dict[str, Any]]:
+    """Read the retained Scweet serialization, never treating row.raw as wire bytes.
+
+    Scweet defaults absent counters and flags to zero/false. Only the embedded
+    source nodes are used to establish observations and missing fields.
+    """
+    rows = _decode_json(raw)
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("raw"), dict) or not row["raw"]
+        for row in rows
+    ):
+        raise ProviderMalformedResponse("Expected page-bounded Scweet rows with source nodes")
+    return [row["raw"] for row in rows]
 
 
 def _unique(values: Iterable[Optional[str]]) -> list[str]:
@@ -108,9 +134,16 @@ class ScweetPayloadAdapter:
     # Parsing
     # ------------------------------------------------------------------
     def parse_profile_record(self, raw: RawResponse, *, fallback_username: str = "") -> ScweetUserRecord:
-        payload = decode_json_object(raw)
+        if not isinstance(raw, RawResponse):
+            raise ProviderMalformedResponse("Expected a RawResponse container")
         try:
-            record = parse_profile_payload(payload)
+            if raw.serialization == SCWEET_ROWS:
+                nodes = _parsed_nodes(raw)
+                if len(nodes) != 1:
+                    raise ValueError("Expected one profile source node")
+                record = parse_user_result(nodes[0])
+            else:
+                record = parse_profile_payload(decode_json_object(raw))
             if not record.user_id and not record.username:
                 raise ValueError("Profile has no source identity")
             return record
@@ -128,6 +161,13 @@ class ScweetPayloadAdapter:
             raise ProviderMalformedResponse(
                 f"Unsupported post payload kind {kind!r}; expected one of {sorted(_TIMELINE_KINDS)}"
             )
+        if not isinstance(raw, RawResponse):
+            raise ProviderMalformedResponse("Expected a RawResponse container")
+        if raw.serialization == SCWEET_ROWS:
+            records = [parse_tweet_result(node) for node in _parsed_nodes(raw)]
+            if any(not record.tweet_id for record in records):
+                raise ProviderMalformedResponse("Missing source post ID")
+            return ScweetTweetPage(records=records)
         payload = decode_json_object(raw)
         if kind in {"profile_timeline", "profile_media", "profile_replies"}:
             page = extract_profile_tweets(payload)
@@ -390,6 +430,43 @@ class ScweetPayloadAdapter:
             for record in records
         ]
 
+    def normalize_page(
+        self, raw: RawResponse, *, provider: str, limit: int, cursor: str | None = None,
+        continuation: str | None = None, account: Account | None = None,
+        kind: str = "profile_timeline", focal_tweet_id: str = "",
+    ) -> PostsFetch:
+        """Keep the source cursor even when a transport supplies its own continuation."""
+        try:
+            if type(limit) is not int or not 1 <= limit <= 100:
+                raise ProviderMalformedResponse("Invalid page limit")
+            page = self.parse_post_page(raw, kind=kind, focal_tweet_id=focal_tweet_id)
+            if continuation is not None and not isinstance(continuation, str):
+                raise ProviderMalformedResponse("Invalid continuation cursor")
+            token = continuation or page.cursor
+            stalled = bool(token and token == cursor)
+            posts = [
+                self.post_from_tweet(record, provider=provider, collected_at=raw.fetched_at,
+                                     account=account)
+                for record in page.records[:limit]
+            ]
+            raw.request_metadata["parser"] = self.parser_metadata()
+            return PostsFetch(
+                raw=raw, posts=posts, request_cursor=cursor, source_cursor=page.cursor,
+                next_cursor=None if stalled else token,
+                available_count=len(page.records),
+                error_code="cursor_stalled" if stalled else "incomplete_page" if page.incomplete else None,
+                partial=stalled or page.incomplete or bool(token and len(posts) < limit),
+            )
+        except (ValueError, TypeError, OverflowError) as exc:
+            error = ProviderMalformedResponse("Unusable source page")
+            if isinstance(raw, RawResponse):
+                error.response = raw
+            raise error from exc
+        except ProviderError as exc:
+            if isinstance(raw, RawResponse):
+                exc.response = raw
+            raise
+
     def build_collection(
         self,
         profile_raw: RawResponse,
@@ -406,19 +483,10 @@ class ScweetPayloadAdapter:
         _, account = self.normalize_profile(
             profile_raw, provider=provider, fallback_username=fallback_username
         )
-        page = self.parse_post_page(posts_raw, kind=kind, focal_tweet_id=focal_tweet_id)
         if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
             raise ValueError("limit must be between 1 and 100")
-        records = page.records[:limit if limit is not None else 100]
-        posts = [
-            self.post_from_tweet(
-                record,
-                provider=provider,
-                collected_at=posts_raw.fetched_at,
-                account=account,
-            )
-            for record in records
-        ]
+        page = self.normalize_page(posts_raw, provider=provider, limit=limit or 100,
+                                   account=account, kind=kind, focal_tweet_id=focal_tweet_id)
         base_limitations = [
             (
                 f"Parsed offline by {PARSER_NAME} {PARSER_VERSION} (Scweet-adapted); "
@@ -430,17 +498,20 @@ class ScweetPayloadAdapter:
             provider=provider,
             account=account,
             organizations=list(organizations),
-            posts=posts,
+            posts=page.posts,
+            pages=[page],
             profile_raw=profile_raw,
             posts_raw=posts_raw,
-            next_cursor=page.cursor,
-            partial=bool(page.cursor and len(records) < (limit or 100)),
+            next_cursor=page.next_cursor,
+            partial=page.partial or bool(profile_raw.serialization or posts_raw.serialization),
             limitations=_unique([*base_limitations, *limitations]),
         )
 
     def normalize_bundle(self, raw: RawResponse, *, provider: str) -> NormalizedBundle:
         """Map one raw payload in any supported shape (used by ``normalize``)."""
 
+        if raw.serialization == SCWEET_ROWS:
+            raise ProviderMalformedResponse("Specify profile or post page for parsed Scweet rows")
         payload = decode_json_object(raw)
         limitations = [
             (
@@ -540,11 +611,14 @@ class ScweetPayloadAdapter:
             fetched_at=raw.fetched_at,
             http_status=raw.http_status,
             content_type=raw.content_type,
+            representation=raw.representation,
+            serialization=raw.serialization,
             content_sha256=hashlib.sha256(bytes(raw.body)).hexdigest(),
             notes=_unique(
                 [
                     f"Offline provenance computed by {PARSER_NAME} {PARSER_VERSION}; "
-                    "hash covers unmodified provider bytes.",
+                    f"hash covers {raw.representation}.",
+                    "Original network bytes unavailable." if raw.serialization else None,
                     *notes,
                 ]
             ),

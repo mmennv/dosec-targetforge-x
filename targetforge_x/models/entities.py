@@ -7,6 +7,8 @@ collection service after raw provider responses have been hashed and stored.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -260,8 +262,40 @@ class Interaction(TFModel):
     def verified_at(self) -> Optional[datetime]:
         return self.analyst_verified_at
 
+    def support_ref(self) -> str:
+        """Bind the exact assertion, including event time, independently of retrieval."""
+        data = self.model_dump(mode="json", include={
+            "interaction_id", "source_entity", "target_entity", "relationship_type",
+            "source_post_id", "target_post_id", "source_published_at", "observed_at",
+            "verification_status",
+        })
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+class PageTrace(TFModel):
+    """Ordinal zero is the profile. Cursor fingerprints are never replay tokens."""
+
+    run_id: str = Field(min_length=1)
+    index: int = Field(ge=0)
+    cursor_in_sha256: Optional[str] = None
+    cursor_out_sha256: Optional[str] = None
+    source_cursor_sha256: Optional[str] = None
+    stop_reason: Optional[str] = None
+    error_code: Optional[str] = None
+    available_count: int | None = Field(default=None, ge=0)
+    post_ids: list[str] = Field(default_factory=list)
+    edge_refs: list[str] = Field(default_factory=list)
+
+    @property
+    def page_id(self) -> str:
+        return f"{self.run_id}:{self.index}"
+
 
 class EvidenceRecord(TFModel):
+    page: Optional[PageTrace] = None
+    representation: Literal["legacy_unknown", "original_bytes", "parsed_serialization"] = "legacy_unknown"
+    serialization: Optional[str] = None
+    metadata_sha256: Optional[str] = None
     evidence_id: str
     investigation_id: str
     provider: str

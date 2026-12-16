@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Optional
 
 
-from ..models import EvidenceRecord, VerificationStatus, utc_now
-from ..models.entities import TFModel
+from ..models import EvidenceRecord, VerificationStatus
+from ..models.entities import PageTrace, TFModel
 from ..providers.base import RawResponse
 from ..storage.database import Repository
-from .hashing import evidence_id_for, sha256_bytes, sha256_file
+from .hashing import canonical_json_bytes, response_id, sha256_bytes, sha256_file
 
 
 class EvidenceIntegrityError(RuntimeError):
@@ -43,6 +43,20 @@ def _extension_for(content_type: Optional[str]) -> str:
     if lowered.startswith("text/"):
         return ".txt"
     return ".bin"
+
+
+def metadata_digest(record: EvidenceRecord) -> str:
+    return sha256_bytes(canonical_json_bytes(
+        record.model_dump(mode="json", exclude={"metadata_sha256"})
+    ))
+
+
+def metadata_valid(record: EvidenceRecord) -> bool:
+    if record.representation == "legacy_unknown":
+        return record.page is None and record.metadata_sha256 is None
+    if record.page and record.evidence_id != response_id(record.investigation_id, record.page.page_id):
+        return False
+    return record.metadata_sha256 == metadata_digest(record)
 
 
 class EvidenceManager:
@@ -80,33 +94,33 @@ class EvidenceManager:
         verification_status: VerificationStatus = VerificationStatus.OBSERVED,
         notes: Optional[list[str]] = None,
         endpoint: Optional[str] = None,
+        page: PageTrace | None = None,
         persist: bool = True,
     ) -> EvidenceRecord:
         if not isinstance(raw.body, (bytes, bytearray)):
             raise TypeError("RawResponse.body must be bytes")
         body = bytes(raw.body)
         content_sha = sha256_bytes(body)
-        evidence_id = evidence_id_for(investigation_id, raw.source_url, content_sha)
+        evidence_id = response_id(investigation_id, page.page_id if page else raw.capture_id)
         existing = self.repo.get_evidence(investigation_id, evidence_id)
         if existing is not None:
+            if page or existing.content_sha256 != content_sha:
+                raise EvidenceIntegrityError("Duplicate response ordinal")
             if not self.verify(existing).valid:
                 raise EvidenceIntegrityError("Retained evidence failed verification")
             return existing
 
-        extension = _extension_for(raw.content_type)
+        if not (raw.source_url or raw.endpoint):
+            raise ValueError("A source URL or operation is required")
+        if raw.serialization:
+            verification_status = VerificationStatus.UNVERIFIED
+            notes = [*(notes or []), "Only serialized parsed data retained. Original network bytes unavailable."]
+        if page and page.error_code:
+            verification_status = VerificationStatus.UNVERIFIED
+        extension = _extension_for(raw.serialization or raw.content_type)
         rel_path = self._safe_relative_path(investigation_id, evidence_id, extension)
         target = self._checked_path(investigation_id, evidence_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-
-        if target.exists():
-            if sha256_file(target) != content_sha:
-                raise EvidenceIntegrityError(
-                    f"Existing evidence file {rel_path} does not match the new payload hash"
-                )
-        else:
-            with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-                tmp.write(body)
-            Path(tmp.name).replace(target)
 
         record = EvidenceRecord(
             evidence_id=evidence_id,
@@ -114,13 +128,16 @@ class EvidenceManager:
             provider=provider,
             source_url=raw.source_url,
             endpoint=endpoint or raw.endpoint,
-            retrieved_at=raw.fetched_at or utc_now(),
+            retrieved_at=raw.fetched_at,
+            representation=raw.representation,
+            serialization=raw.serialization,
+            page=page,
             http_status=raw.http_status,
             content_type=raw.content_type,
             content_sha256=content_sha,
             byte_size=len(body),
             stored_path=rel_path,
-            entity_refs=entity_refs or list(raw.entity_refs),
+            entity_refs=list(raw.entity_refs) if entity_refs is None else entity_refs,
             missing_fields=missing_fields or [],
             verification_status=verification_status,
             request_metadata={
@@ -129,13 +146,23 @@ class EvidenceManager:
             },
             notes=notes or [],
         )
+        record.metadata_sha256 = metadata_digest(record)
+        if target.exists():
+            raise EvidenceIntegrityError("Refusing to overwrite an existing evidence file")
+        with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            tmp.write(body)
+        Path(tmp.name).replace(target)
         if persist:
-            self.repo.save_evidence(record)
+            try:
+                self.repo.save_evidence(record)
+            except Exception:
+                target.unlink(missing_ok=True)
+                raise
         return record
 
     def read_bytes(self, record: EvidenceRecord) -> bytes:
         data = self.resolve_path(record).read_bytes()
-        if len(data) != record.byte_size or sha256_bytes(data) != record.content_sha256:
+        if not metadata_valid(record) or len(data) != record.byte_size or sha256_bytes(data) != record.content_sha256:
             raise EvidenceIntegrityError("Evidence integrity check failed")
         return data
 
@@ -154,6 +181,13 @@ class EvidenceManager:
                 actual_size=None,
                 valid=False,
                 reason="Stored evidence file is missing, unreadable or outside its permitted path",
+            )
+        if not metadata_valid(record):
+            return EvidenceVerification(
+                evidence_id=record.evidence_id, stored_path=record.stored_path,
+                expected_sha256=record.content_sha256, actual_sha256=actual_sha,
+                expected_size=record.byte_size, actual_size=actual_size,
+                valid=False, reason="Response metadata SHA-256 mismatch",
             )
         if actual_sha != record.content_sha256:
             return EvidenceVerification(

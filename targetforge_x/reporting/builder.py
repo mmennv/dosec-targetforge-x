@@ -7,6 +7,9 @@ from datetime import datetime
 from typing import Any, Optional
 
 from ..analysis import analyze_content
+from ..collection.normalizer import (
+    account_node_id, derive_interactions, media_node_id, organization_node_id,
+)
 from ..config import APP_VERSION, SCHEMA_VERSION
 from ..evidence.manager import EvidenceManager
 from ..graph import build_graph
@@ -15,6 +18,7 @@ from ..models import (
     InvestigationStatus,
     utc_now,
 )
+from ..models.entities import PageTrace
 from ..providers.routing import ProviderRouter
 from ..storage.database import Repository
 
@@ -29,6 +33,23 @@ def _unique(values) -> list[str]:
 
 def _dump(model: Any) -> dict[str, Any]:
     return model.model_dump(mode="json")
+
+
+def continuous_pages(pages: list[PageTrace]) -> bool:
+    """A missing response or a discontinuous cursor chain invalidates attribution."""
+    for i, page in enumerate(pages):
+        if page.index != i or page.run_id != pages[0].run_id:
+            return False
+        if i <= 1 and page.cursor_in_sha256 is not None:
+            return False
+        if i > 1 and (not page.cursor_in_sha256 or
+                      page.cursor_in_sha256 != pages[i - 1].cursor_out_sha256):
+            return False
+        if page.error_code and i < len(pages) - 1:
+            return False
+        if bool(page.stop_reason) != (i == len(pages) - 1):
+            return False
+    return True
 
 
 def build_report(
@@ -50,7 +71,7 @@ def build_report(
     evidence = repository.list_evidence(investigation_id)
     findings = repository.list_findings(investigation_id)
     runs = repository.list_collection_runs(investigation_id)
-    verification = evidence_manager.verify_all(investigation_id)
+    verification = [evidence_manager.verify(record) for record in evidence]
     valid_ids = {item.evidence_id for item in verification if item.valid}
     referenced = {item.evidence_id for item in [*accounts, *posts]}
     referenced.update(media.evidence_id for post in posts for media in post.media)
@@ -70,10 +91,67 @@ def build_report(
         edge.source_post_id and post_refs.get(edge.source_post_id) not in edge.evidence_ids
         for edge in interactions
     )
-    # Quarantine derived results if their chain of evidence cannot be verified.
+    verified = {r.evidence_id: r for r in evidence if r.evidence_id in valid_ids}
+    run_pages: dict[str, list[PageTrace]] = {}
+    for record in evidence:
+        if record.page:
+            run_pages.setdefault(record.page.run_id, []).append(record.page)
+    invalid_refs |= any(
+        not continuous_pages(group) or
+        not any(run.run_id == key and run.evidence_collected == len(group) for run in runs)
+        for key, group in run_pages.items()
+    )
+    for item in [*accounts, *posts]:
+        source = verified.get(item.evidence_id)
+        if (not source or not source.page or source.provider != item.provider
+                or source.retrieved_at != item.collected_at):
+            invalid_refs = True
+        elif hasattr(item, "post_id"):
+            if not source.page.index or item.post_id not in source.page.post_ids:
+                invalid_refs = True
+        elif source.page.index != 0:
+            invalid_refs = True
+    invalid_refs |= any(
+        account_node_id(a.account_id, a.username) not in by_id.get(a.evidence_id, set())
+        or any(aff.evidence_ids != [a.evidence_id] for aff in a.affiliations)
+        for a in accounts
+    )
+    invalid_refs |= any(
+        m.evidence_id != p.evidence_id or media_node_id(m.media_key) not in by_id.get(m.evidence_id, set())
+        for p in posts for m in p.media
+    )
+    invalid_refs |= any(
+        organization_node_id(org.organization_id) not in by_id.get(ref, set())
+        for org in organizations for ref in org.evidence_ids
+    )
+    # Re-derive only explicit assertions and require every supporting page to agree.
+    expected = {edge.support_ref(): edge for edge in derive_interactions(accounts, posts)}
+    for edge in interactions:
+        ref = edge.support_ref()
+        primary = expected.get(ref)
+        if (not primary or primary.retrieved_at != edge.retrieved_at or
+                not set(primary.evidence_ids) <= set(edge.evidence_ids)):
+            invalid_refs = True
+        supporting_runs = set()
+        for eid in edge.evidence_ids:
+            record = verified.get(eid)
+            if not record or not record.page or ref not in record.page.edge_refs:
+                invalid_refs = True
+            else:
+                supporting_runs.add(record.page.run_id)
+        if len(supporting_runs) != 1:
+            invalid_refs = True
+    if len(verified) != len(evidence):
+        invalid_refs = True
     if invalid_refs:
         interactions, findings = [], []
-    graph = build_graph(accounts, posts, interactions, organizations) if not invalid_refs else build_graph([], [], [], [])
+    findings = [item for item in findings if
+                item.classification != FindingClassification.CONFIRMED_FINDING or
+                (item.verified_at and all(verified[eid].representation == "original_bytes"
+                                          for eid in item.evidence_ids))]
+    graph = (build_graph(accounts, posts, interactions, organizations,
+                         investigation_id=investigation_id, verified_evidence=verified)
+             if not invalid_refs else build_graph([], [], [], []))
     content_analysis = analyze_content(accounts, posts) if not invalid_refs else analyze_content([], [])
     verification_dicts = [_dump(item) for item in verification]
     all_valid = bool(verification) and not invalid_refs and all(item.valid for item in verification)
@@ -88,13 +166,28 @@ def build_report(
     latest_run = runs[-1] if runs else None
     counts = repository.counts(investigation_id)
 
+    latest_pages = run_pages.get(latest_run.run_id, []) if latest_run else []
+    latest_records = [r for r in evidence if r.page and latest_run and r.page.run_id == latest_run.run_id]
+    latest_ids = {r.evidence_id for r in latest_records}
+    latest_posts = {key for page in latest_pages for key in page.post_ids}
+    source_limits = _unique([
+        "Parsed serialization retained without original network bytes."
+        if r.representation == "parsed_serialization" else
+        "Legacy response lacks page provenance." if not r.page else None
+        for r in evidence
+    ])
     has_live_profile = bool(accounts)
     has_live_posts = bool(posts)
     is_complete = (
         investigation.status == InvestigationStatus.FULL_LIVE_SUCCESS
         and has_live_profile
-        and len(posts) >= 2
-        and any(i.source_post_id for i in interactions)
+        and latest_run is not None and latest_run.status.value == "FULL_LIVE_SUCCESS"
+        and bool(latest_pages) and latest_pages[-1].stop_reason in {"exhausted", "requested_limit"}
+        and all(r.representation == "original_bytes" and not r.page.error_code for r in latest_records)
+        and any(a.evidence_id in latest_ids for a in accounts)
+        and len(latest_posts) == latest_run.posts_collected >= 2
+        and latest_posts == {p.post_id for p in posts if p.evidence_id in latest_ids}
+        and any(i.source_post_id and latest_ids.intersection(i.evidence_ids) for i in interactions)
         and all_valid
     )
 
@@ -113,7 +206,7 @@ def build_report(
     else:
         report_status = "PARTIAL_LIVE_SUCCESS" if (has_live_profile or has_live_posts) else "FAILED"
 
-    limitations: list[str] = []
+    limitations: list[str] = list(source_limits)
     for run in runs:
         limitations.extend(run.limitations)
     for report in capability_matrix:
@@ -130,10 +223,10 @@ def build_report(
             "No live profile or posts were collected for this investigation; content analysis, graph edges, and exposure findings are unavailable.",
         )
     if any(not check.valid for check in verification):
-        limitations.insert(0, "At least one stored evidence file failed SHA-256 or byte-size verification.")
+        limitations.insert(0, "At least one response failed byte or metadata verification.")
     if invalid_refs:
         limitations.insert(0, "Evidence references could not be verified. Derived results are withheld.")
-    limitations.append("SHA-256 checks retained bytes only. Source accuracy requires independent review.")
+    limitations.append("Hashes check retained bytes and available metadata. Source accuracy requires independent review.")
     limitations = _unique(limitations)
 
     exposure_counts = {kind.value: 0 for kind in FindingClassification}
@@ -204,6 +297,26 @@ def build_report(
         "coverage": {
             "requested_limit": investigation.requested_limit,
             "posts_retained": len(posts),
+            "latest_run_id": latest_run.run_id if latest_run else None,
+            "retrieved_pages": len(latest_pages),
+            "post_pages": max(0, len(latest_pages) - 1),
+            "page_ids": [page.page_id for page in latest_pages],
+            "response_pages": [
+                {"page_id": r.page.page_id, "role": "profile" if r.page.index == 0 else "posts",
+                 "evidence_id": r.evidence_id, "available_posts": r.page.available_count,
+                 "retained_posts": len(r.page.post_ids), "error_code": r.page.error_code}
+                for r in latest_records
+            ],
+            "pages_with_errors": sum(bool(p.error_code) for p in latest_pages),
+            "available_distinct_posts": len(latest_posts),
+            "post_occurrences": sum(len(p.post_ids) for p in latest_pages),
+            "pagination_stop": latest_pages[-1].stop_reason if latest_pages else None,
+            "latest_error": latest_run.error_code if latest_run else None,
+            "partial": report_status == "PARTIAL_LIVE_SUCCESS",
+            "latest_run_status": latest_run.status.value if latest_run else None,
+            "missing_source_fields": sorted({field for r in latest_records for field in r.missing_fields}),
+            "evidence_integrity": integrity_status,
+            "unverified_source_limitations": source_limits,
             "posts_with_publication_time": sum(post.published_at is not None for post in posts),
             "posts_with_missing_fields": sum(bool(post.missing_fields) for post in posts),
             "edges_with_event_time": graph["metadata"]["edges_with_observation_timestamp"],
@@ -211,7 +324,11 @@ def build_report(
         },
         "primary_account": primary_account,
         "accounts": [_dump(account) for account in accounts],
-        "posts": [_dump(post) for post in posts],
+        "posts": [
+            {**_dump(post), "observed_in": [
+                r.evidence_id for r in evidence if r.page and post.post_id in r.page.post_ids
+            ]} for post in posts
+        ],
         "media": [
             {
                 "post_id": post.post_id,

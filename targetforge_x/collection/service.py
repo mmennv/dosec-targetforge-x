@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
+from contextlib import ExitStack
 from typing import Optional
 
 from .identity import normalize_target_url
@@ -11,9 +13,10 @@ from pydantic import Field
 
 from ..analysis.exposure import analyze_exposure
 from ..config import Settings
-from ..evidence.manager import EvidenceManager
+from ..evidence.hashing import cursor_hash, response_id
+from ..evidence.manager import EvidenceIntegrityError, EvidenceManager
 from ..models import (
-    Affiliation,
+    Post,
     CapabilityName,
     CollectionRun,
     CollectionStatus,
@@ -24,8 +27,9 @@ from ..models import (
     VerificationStatus,
     utc_now,
 )
-from ..models.entities import TFModel
+from ..models.entities import PageTrace, TFModel
 from ..providers.base import (
+    PostsFetch,
     ProviderCollection,
     ProviderError,
     ProviderMalformedResponse,
@@ -42,6 +46,8 @@ from .normalizer import (
     enrich_post,
     materialize_organizations,
     post_node_id,
+    organization_node_id,
+    media_node_id,
     unique_strings,
     validate_limit,
     validate_username,
@@ -152,7 +158,15 @@ class CollectionService:
                 collection = provider.collect_username(
                     investigation.target_username, limit=investigation.requested_limit
                 )
-                counts = self._persist_collection(investigation, provider, collection)
+                with ExitStack() as rollback:
+                    with self.repo.transaction() as conn:
+                        counts = self._persist_collection(
+                            investigation, provider, collection, run.run_id, conn, rollback
+                        )
+                        investigation, run = self._finalize_run(
+                            investigation, provider, collection, run, counts, conn
+                        )
+                    rollback.pop_all()
             except ProviderError as exc:
                 causes[provider.provider_id] = exc
                 if exc.code in {"rate_limited", "access_blocked"}:
@@ -161,69 +175,6 @@ class CollectionService:
             except Exception as exc:  # defensive: never present unexpected failures as success
                 return self._finish_unexpected_failure(investigation, run, provider.provider_id, exc)
 
-            has_account = counts.get("accounts", 0) > 0
-            has_posts = counts.get("posts", 0) > 0
-            if collection.partial and collection.posts_raw is not None:
-                collection.limitations.append("Page coverage incomplete or continuation stalled.")
-            if has_account and counts["posts"] >= 2 and counts["post_edges"] and not collection.partial:
-                status = CollectionStatus.FULL_LIVE_SUCCESS
-                investigation_status = InvestigationStatus.FULL_LIVE_SUCCESS
-                error_code = None
-                error_message = None
-            elif has_account or has_posts:
-                status = CollectionStatus.PARTIAL_LIVE_SUCCESS
-                investigation_status = InvestigationStatus.PARTIAL_LIVE_SUCCESS
-                error_code = "partial_collection"
-                error_message = (
-                    "Only part of the required live dataset was retrieved (a profile and multiple distinct posts are required "
-                    "for FULL_LIVE_SUCCESS)."
-                )
-            else:
-                status = CollectionStatus.FAILED
-                investigation_status = InvestigationStatus.FAILED
-                error_code = "empty_collection"
-                error_message = "Provider returned no profile or posts; no records were persisted."
-
-            finished = utc_now()
-            limitations = unique_strings(
-                [
-                    error_message,
-                    *collection.limitations,
-                    *provider.capabilities().limitations,
-                ]
-            )
-            run = run.model_copy(
-                update={
-                    "provider": provider.provider_id,
-                    "status": status,
-                    "error_code": error_code,
-                    "error_message": error_message,
-                    "finished_at": finished,
-                    "accounts_collected": counts.get("accounts", 0),
-                    "posts_collected": counts.get("posts", 0),
-                    "interactions_collected": counts.get("interactions", 0),
-                    "evidence_collected": counts.get("evidence", 0),
-                    "limitations": limitations,
-                }
-            )
-            self.repo.save_collection_run(run)
-            investigation = investigation.model_copy(
-                update={
-                    "status": investigation_status,
-                    "provider": provider.provider_id,
-                    "completed_at": finished,
-                    "notes": unique_strings(
-                        [*investigation.notes, f"Collection run {run.run_id}: {status.value}"]
-                    ),
-                }
-            )
-            self.repo.update_investigation(
-                investigation.investigation_id,
-                status=investigation_status,
-                provider=provider.provider_id,
-                completed_at=finished,
-                notes=investigation.notes,
-            )
             return InvestigationOutcome(
                 investigation=investigation,
                 run=run,
@@ -278,103 +229,122 @@ class CollectionService:
     # ------------------------------------------------------------------
     # Persistence of a successful collection
     # ------------------------------------------------------------------
+    def _finalize_run(
+        self, investigation: Investigation, provider: XProvider, collection: ProviderCollection,
+        run: CollectionRun, counts: dict[str, int], conn: sqlite3.Connection,
+    ) -> tuple[Investigation, CollectionRun]:
+        has_account = counts.get("accounts", 0) > 0
+        has_posts = counts.get("posts", 0) > 0
+        if collection.partial and collection.stop_reason:
+            collection.limitations.append(f"Collection stopped at {collection.stop_reason}.")
+        if has_account and counts["posts"] >= 2 and counts["post_edges"] and not collection.partial:
+            status = CollectionStatus.FULL_LIVE_SUCCESS
+            investigation_status = InvestigationStatus.FULL_LIVE_SUCCESS
+            error_code = None
+            error_message = None
+        elif has_account or has_posts:
+            status = CollectionStatus.PARTIAL_LIVE_SUCCESS
+            investigation_status = InvestigationStatus.PARTIAL_LIVE_SUCCESS
+            error_code = collection.error_code or "partial_collection"
+            error_message = (
+                f"Partial coverage. Retained {counts['posts']} distinct posts and "
+                f"{counts['evidence']} responses. See source and pagination limitations."
+            )
+        else:
+            status = CollectionStatus.FAILED
+            investigation_status = InvestigationStatus.FAILED
+            error_code = "empty_collection"
+            error_message = "Provider returned no profile or posts; no records were persisted."
+
+        finished = utc_now()
+        limitations = unique_strings(
+            [
+                error_message,
+                *collection.limitations,
+                *provider.capabilities().limitations,
+            ]
+        )
+        run = run.model_copy(
+            update={
+                "provider": provider.provider_id,
+                "status": status,
+                "error_code": error_code,
+                "error_message": error_message,
+                "finished_at": finished,
+                "accounts_collected": counts.get("accounts", 0),
+                "posts_collected": counts.get("posts", 0),
+                "interactions_collected": counts.get("interactions", 0),
+                "evidence_collected": counts.get("evidence", 0),
+                "limitations": limitations,
+            }
+        )
+        self.repo.save_collection_run(run, conn=conn)
+        investigation = investigation.model_copy(
+            update={
+                "status": investigation_status,
+                "provider": provider.provider_id,
+                "completed_at": finished,
+                "notes": unique_strings(
+                    [*investigation.notes, f"Collection run {run.run_id}: {status.value}"]
+                ),
+            }
+        )
+        self.repo.update_investigation(
+            investigation.investigation_id,
+            status=investigation_status,
+            provider=provider.provider_id,
+            completed_at=finished,
+            notes=investigation.notes, conn=conn,
+        )
+        return investigation, run
+
     def _persist_collection(
-        self, investigation: Investigation, provider: XProvider, collection: ProviderCollection
+        self, investigation: Investigation, provider: XProvider, collection: ProviderCollection,
+        run_id: str, conn: sqlite3.Connection, rollback: ExitStack,
     ) -> dict[str, int]:
         inv_id = investigation.investigation_id
         profile_raw = collection.profile_raw
-        posts_raw = collection.posts_raw
-        if posts_raw is None and not collection.posts and collection.partial:
-            # Profile-only providers have one source. Never request an unsupported timeline.
-            posts_raw = profile_raw
-        if not isinstance(profile_raw, RawResponse) or not isinstance(posts_raw, RawResponse):
-            raise ProviderUnavailable("Provider returned non-RawResponse evidence containers")
-
-        if collection.account.protected:
-            raise ProviderAccessBlocked("Protected accounts are outside scope.")
-        if (collection.account.username or "").casefold() != investigation.target_username.casefold():
-            raise ProviderMalformedResponse("Profile identity mismatch")
-        for raw in (profile_raw, posts_raw):
-            if not raw.body or not raw.source_url or not 200 <= raw.http_status < 300:
-                raise ProviderMalformedResponse("Missing or invalid source evidence")
-        distinct = {}
-        for post in collection.posts:
-            if not post.post_id.strip():
-                raise ProviderMalformedResponse("Post ID missing")
-            distinct.setdefault(post.post_id, post)
-            if len(distinct) == investigation.requested_limit:
-                break
-        posts_limited = [enrich_post(post) for post in distinct.values()]
-        if collection.next_cursor and len(posts_limited) < investigation.requested_limit:
-            collection.partial = True
-
         account = collection.account.model_copy(deep=True)
-        account_node = account_node_id(account.account_id, account.username) or (
-            f"account:x:{investigation.target_username.casefold()}"
-        )
-        profile_evidence = self.evidence.record_response(
-            investigation_id=inv_id,
-            provider=provider.provider_id,
-            raw=profile_raw, persist=False,
-            entity_refs=[account_node],
-            missing_fields=account.missing_fields,
-        )
-        account_source_url = account.source_url or profile_raw.source_url
-        affiliations: list[Affiliation] = []
-        for affiliation in account.affiliations:
-            affiliations.append(
-                affiliation.model_copy(
-                    update={
-                        "evidence_ids": unique_strings(
-                            [*affiliation.evidence_ids, profile_evidence.evidence_id]
-                        ),
-                        "source_url": affiliation.source_url or account_source_url,
-                    }
-                )
-            )
-        account = account.model_copy(
-            update={
-                "provider": provider.provider_id,
-                "evidence_id": profile_evidence.evidence_id,
-                "source_url": account_source_url,
-                "collected_at": profile_raw.fetched_at,
-                "affiliations": affiliations,
-            }
-        )
+        if account.protected:
+            raise ProviderAccessBlocked("Protected accounts are outside scope.")
+        if (collection.provider != provider.provider_id or
+                (account.username or "").casefold() != investigation.target_username.casefold()):
+            raise ProviderMalformedResponse("Profile identity mismatch")
+        account_node = account_node_id(account.account_id, account.username)
+        for previous in self.repo.list_accounts(inv_id):
+            if previous.account_id and account.account_id and previous.account_id != account.account_id:
+                raise ProviderMalformedResponse("Account ID changed across runs")
 
-        posts_missing = unique_strings(
-            [field for post in posts_limited for field in post.missing_fields]
-        )
-        posts_evidence = profile_evidence if posts_raw is profile_raw else self.evidence.record_response(
-            investigation_id=inv_id,
-            provider=provider.provider_id,
-            raw=posts_raw, persist=False,
-            entity_refs=[post_node_id(post.post_id) for post in posts_limited],
-            missing_fields=posts_missing,
-        )
-        posts = []
-        for post in posts_limited:
-            post_source_url = post.source_url or post.canonical_url or posts_raw.source_url
-            media = [
-                media.model_copy(
-                    update={
-                        "evidence_id": posts_evidence.evidence_id,
-                        "source_url": media.source_url or post_source_url,
-                    }
-                )
-                for media in post.media
-            ]
-            posts.append(
-                post.model_copy(
-                    update={
-                        "provider": provider.provider_id,
-                        "evidence_id": posts_evidence.evidence_id,
-                        "source_url": post_source_url,
-                        "collected_at": posts_raw.fetched_at,
-                        "media": media,
-                    }
-                )
-            )
+        pages = list(collection.pages)
+        if not pages and collection.posts_raw is not None:
+            pages.append(PostsFetch(raw=collection.posts_raw, posts=collection.posts,
+                                    next_cursor=collection.next_cursor, partial=collection.partial))
+        if collection.posts and not pages:
+            raise ProviderMalformedResponse("Posts without source pages")
+        responses = [profile_raw, *(p.raw for p in pages)]
+        if len({raw.capture_id for raw in responses}) != len(responses):
+            raise ProviderMalformedResponse("A response cannot be reused as an extra page")
+        for index, raw in enumerate(responses):
+            if not isinstance(raw, RawResponse) or not (raw.source_url or raw.endpoint):
+                raise ProviderMalformedResponse("Missing source attribution")
+            failed = index and pages[index - 1].error_code and not pages[index - 1].posts
+            if not failed and (not raw.body or (raw.http_status is not None and
+                                               not 200 <= raw.http_status < 300)):
+                raise ProviderMalformedResponse("Invalid source response")
+            if raw.serialization:
+                collection.partial = True
+                collection.limitations.append("Parsed serialization only. Original bytes unavailable.")
+        if not pages:
+            collection.partial = True
+            collection.stop_reason = collection.stop_reason or "profile_only"
+        profile = PageTrace(run_id=run_id, index=0)
+        account.provider = provider.provider_id
+        account.evidence_id = response_id(inv_id, profile.page_id)
+        account.source_url = account.source_url or profile_raw.source_url
+        account.collected_at = profile_raw.fetched_at
+        for affiliation in account.affiliations:
+            affiliation.evidence_ids = [account.evidence_id]
+            affiliation.source_url = affiliation.source_url or account.source_url
 
         # Organizations come only from explicit affiliations or provider-declared records.
         organizations_by_id: dict[str, Organization] = {
@@ -385,11 +355,8 @@ class CollectionService:
             if existing is None:
                 merged = org.model_copy(
                     update={
-                        "evidence_ids": unique_strings([*org.evidence_ids, profile_evidence.evidence_id])
-                        if not org.evidence_ids
-                        else unique_strings(org.evidence_ids),
-                        "source_urls": unique_strings(org.source_urls)
-                        or [account_source_url],
+                        "evidence_ids": [account.evidence_id],
+                        "source_urls": unique_strings(org.source_urls) or unique_strings([account.source_url]),
                     }
                 )
                 organizations_by_id[org.organization_id] = merged
@@ -405,39 +372,129 @@ class CollectionService:
                     update={
                         "domains": unique_strings([*existing.domains, *org.domains]),
                         "account_ids": unique_strings([*existing.account_ids, *org.account_ids]),
-                        "evidence_ids": unique_strings([*existing.evidence_ids, *org.evidence_ids]),
+                        "evidence_ids": [account.evidence_id],
                         "source_urls": unique_strings([*existing.source_urls, *org.source_urls]),
                         "verification_status": status_value,
                     }
                 )
 
         organizations = list(organizations_by_id.values())
+        # Preserve each observation. The earliest occurrence supplies the canonical row.
+        distinct: dict[str, Post] = {}
+        traces = [profile]
+        observations = [[]]
+        expected = None
+        seen = set()
+        for index, page in enumerate(pages, 1):
+            if page.request_cursor != expected or (index > 1 and not expected):
+                raise ProviderMalformedResponse("Discontinuous response sequence")
+            token = page.request_cursor if page.error_code == "cursor_stalled" else page.next_cursor
+            if token and token in seen:
+                collection.error_code = page.error_code or "cursor_cycle"
+                collection.partial = True
+                if index < len(pages):
+                    raise ProviderMalformedResponse("Response after cursor cycle")
+            if token:
+                seen.add(token)
+            expected = token
+            trace = PageTrace(
+                run_id=run_id, index=index, cursor_in_sha256=cursor_hash(page.request_cursor),
+                cursor_out_sha256=cursor_hash(token), source_cursor_sha256=cursor_hash(page.source_cursor),
+                error_code=page.error_code,
+                available_count=(page.available_count if page.available_count is not None
+                                 else None if page.error_code else len(page.posts)),
+            )
+            traces.append(trace)
+            observed = []
+            observations.append(observed)
+            if page.error_code:
+                collection.partial = True
+                collection.error_code = page.error_code
+            for post in page.posts:
+                if not post.post_id.strip():
+                    raise ProviderMalformedResponse("Post ID missing")
+                if post.post_id not in distinct and len(distinct) >= investigation.requested_limit:
+                    continue
+                if post.post_id in trace.post_ids:
+                    continue
+                trace.post_ids.append(post.post_id)
+                item = enrich_post(post).model_copy(deep=True)
+                item.provider = provider.provider_id
+                item.collected_at = page.raw.fetched_at
+                item.evidence_id = response_id(inv_id, trace.page_id)
+                item.source_url = post.source_url or post.canonical_url or page.raw.source_url
+                for media in item.media:
+                    media.evidence_id = item.evidence_id
+                    media.source_url = media.source_url or item.source_url
+                first = distinct.setdefault(item.post_id, item)
+                if (first.author_account_id and item.author_account_id and
+                        first.author_account_id != item.author_account_id):
+                    collection.partial = True
+                    collection.limitations.append("Conflicting post author IDs. First observation retained.")
+                    continue
+                observed.append(item)
+        posts = list(distinct.values())
+        if pages and ((pages[-1].partial and not expected)
+                      or (expected and len(posts) < investigation.requested_limit)):
+            collection.partial = True
+        if collection.error_code or collection.stop_reason in {"page_error", "page_limit", "cursor_cycle"}:
+            collection.partial = True
+        traces[-1].stop_reason = collection.stop_reason or (
+            "incomplete_page" if collection.partial else "requested_limit" if expected else "exhausted"
+        )
         interactions = derive_interactions([account], posts)
+        by_ref = {edge.support_ref(): edge for edge in interactions}
+        records = []
+        for raw, trace, items in zip(responses, traces, observations, strict=True):
+            eid = response_id(inv_id, trace.page_id)
+            refs = ([account_node, *(organization_node_id(org.organization_id) for org in organizations)]
+                    if trace.index == 0 else [post_node_id(key) for key in trace.post_ids])
+            refs.extend(media_node_id(m.media_key) for item in items for m in item.media)
+            missing = (account.missing_fields if trace.index == 0 else
+                       unique_strings(field for item in items for field in item.missing_fields))
+            for edge in derive_interactions([account], items):
+                if eid not in edge.evidence_ids:
+                    continue
+                ref = edge.support_ref()
+                trace.edge_refs.append(ref)
+                refs.extend([edge.source_entity, edge.target_entity])
+                # A duplicate ID alone never corroborates a different relationship or event time.
+                if ref in by_ref:
+                    primary = by_ref[ref]
+                    primary.evidence_ids = unique_strings([*primary.evidence_ids, eid])
+                    primary.source_urls = unique_strings([*primary.source_urls, *edge.source_urls])
+            record = self.evidence.record_response(
+                investigation_id=inv_id, provider=provider.provider_id, raw=raw, page=trace,
+                persist=False, entity_refs=unique_strings(refs), missing_fields=missing,
+            )
+            rollback.callback(self.evidence.resolve_path(record).unlink, missing_ok=True)
+            if not self.evidence.verify(record).valid:
+                raise EvidenceIntegrityError("Response verification failed")
+            records.append(record)
         findings = analyze_exposure(inv_id, [account], posts, organizations)
 
-        with self.repo.transaction() as conn:
-            for record in {r.evidence_id: r for r in (profile_evidence, posts_evidence)}.values():
-                self.repo.save_evidence(record, conn=conn)
-            # Refresh observable relationships when a retained source changes.
-            for post in posts:
-                conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_post_id=?",
-                             (inv_id, post.post_id))
-            conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_entity=? "
-                         "AND relationship_type IN ('verified_affiliation','declared_organization')",
-                         (inv_id, account_node))
-            self.repo.save_account(inv_id, account, conn=conn)
-            for org in organizations:
-                self.repo.save_organization(inv_id, org, conn=conn)
-            for post in posts:
-                self.repo.save_post(inv_id, post, conn=conn)
-            for interaction in interactions:
-                self.repo.save_interaction(inv_id, interaction, conn=conn)
-            self.repo.replace_findings(inv_id, findings, conn=conn)
+        for record in records:
+            self.repo.save_evidence(record, conn=conn)
+        # Refresh observable relationships when a retained source changes.
+        for post in posts:
+            conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_post_id=?",
+                         (inv_id, post.post_id))
+        conn.execute("DELETE FROM interactions WHERE investigation_id=? AND source_entity=? "
+                     "AND relationship_type IN ('verified_affiliation','declared_organization')",
+                     (inv_id, account_node))
+        self.repo.save_account(inv_id, account, conn=conn)
+        for org in organizations:
+            self.repo.save_organization(inv_id, org, conn=conn)
+        for post in posts:
+            self.repo.save_post(inv_id, post, conn=conn)
+        for interaction in interactions:
+            self.repo.save_interaction(inv_id, interaction, conn=conn)
+        self.repo.replace_findings(inv_id, findings, conn=conn)
 
         # Run counts describe this response, not cumulative investigation history.
         return {"accounts": 1, "posts": len(posts), "interactions": len(interactions),
                 "post_edges": sum(bool(edge.source_post_id) for edge in interactions),
-                "evidence": len({profile_evidence.evidence_id, posts_evidence.evidence_id})}
+                "evidence": len(records)}
 
     # ------------------------------------------------------------------
     # Blocked / failure helpers

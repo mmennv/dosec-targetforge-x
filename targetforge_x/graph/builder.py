@@ -16,7 +16,7 @@ from ..collection.normalizer import (
     post_node_id,
     url_node_id,
 )
-from ..models import Account, Interaction, Organization, Post
+from ..models import Account, EvidenceRecord, Interaction, Organization, Post
 
 NODE_TYPE_ORDER = ["account", "post", "organization", "domain", "url", "media"]
 EDGE_CATEGORY = {
@@ -84,12 +84,31 @@ def build_graph(
     posts: Iterable[Post],
     interactions: Iterable[Interaction],
     organizations: Iterable[Organization],
+    *,
+    investigation_id: str | None = None,
+    verified_evidence: dict[str, EvidenceRecord] | None = None,
 ) -> dict[str, Any]:
     """Build a directed evidence-backed graph with node/edge metadata."""
 
     accounts = list(accounts)
     posts = list(posts)
-    interactions = list(interactions)
+    reconciled: dict[str, Interaction] = {}
+    for edge in interactions:
+        if not edge.evidence_ids or not edge.source_urls:
+            continue
+        if not investigation_id or verified_evidence is None:
+            raise ValueError("Graph edges require verified investigation evidence")
+        for ref in edge.evidence_ids:
+            record = verified_evidence.get(ref)
+            if (not record or record.evidence_id != ref or record.investigation_id != investigation_id
+                    or not record.page or edge.support_ref() not in record.page.edge_refs):
+                raise ValueError("Unsupported graph edge")
+        existing = reconciled.setdefault(edge.interaction_id, edge.model_copy(deep=True))
+        if existing.support_ref() != edge.support_ref():
+            raise ValueError("Conflicting interaction evidence")
+        existing.evidence_ids = _unique([*existing.evidence_ids, *edge.evidence_ids])
+        existing.source_urls = _unique([*existing.source_urls, *edge.source_urls])
+    interactions = list(reconciled.values())
     organizations = list(organizations)
 
     nodes: dict[str, dict[str, Any]] = {}
@@ -286,6 +305,13 @@ def build_graph(
             "evidence_ids": list(interaction.evidence_ids),
             "source_urls": list(interaction.source_urls),
             "properties": {
+                "supporting_responses": [
+                    {"page_id": record.page.page_id, "evidence_id": ref,
+                     "sha256": record.content_sha256, "representation": record.representation,
+                     "retrieved_at": _iso(record.retrieved_at)}
+                    for ref in interaction.evidence_ids
+                    if (record := (verified_evidence or {}).get(ref)) and record.page
+                ],
                 "interaction_id": interaction.interaction_id,
                 "source_post_id": interaction.source_post_id,
                 "target_post_id": interaction.target_post_id,

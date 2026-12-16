@@ -19,8 +19,8 @@ from targetforge_x.collection.normalizer import (
     validate_username,
 )
 from targetforge_x.evidence import EvidenceIntegrityError, EvidenceManager
-from targetforge_x.evidence.hashing import evidence_id_for, sha256_bytes
-from targetforge_x.graph import build_graph, edge_has_required_metadata
+from targetforge_x.evidence.hashing import response_id, sha256_bytes
+from targetforge_x.graph import build_graph
 from targetforge_x.models import (
     Account,
     Affiliation,
@@ -191,8 +191,8 @@ def test_evidence_hashing_and_manager_dedup_and_verification(tmp_path):
     second = manager.record_response(investigation_id="inv_1", provider="test", raw=raw)
     assert first.evidence_id == second.evidence_id
     assert first.content_sha256 == sha256_bytes(raw.body)
-    assert first.evidence_id == evidence_id_for("inv_1", raw.source_url, first.content_sha256)
-    assert evidence_id_for("inv_2", raw.source_url, first.content_sha256) != first.evidence_id
+    assert first.evidence_id == response_id("inv_1", raw.capture_id)
+    assert response_id("inv_2", raw.capture_id) != first.evidence_id
     assert len(repo.list_evidence("inv_1")) == 1
     path = manager.resolve_path(first)
     assert path.exists()
@@ -229,14 +229,9 @@ def test_graph_empty_and_placeholder_rules():
         evidence_ids=["ev_1"],
         source_urls=["https://x.com/user/status/1"],
     )
-    graph = build_graph([], [], [interaction], [])
-    assert graph["metadata"]["node_counts"] == {"post": 2}
-    assert all(node["placeholder"] is True for node in graph["nodes"])
-    edge = graph["edges"][0]
-    assert edge["category"] == "observed_interaction"
-    assert edge["verification_status"] == "OBSERVED"
-    assert edge_has_required_metadata(edge)
-    assert edge_has_required_metadata({**edge, "evidence_ids": []}) is False
+    # A free-standing ID must never create observed placeholder edges.
+    with pytest.raises(ValueError, match="verified investigation evidence"):
+        build_graph([], [], [interaction], [])
     placeholder = Interaction(
         interaction_id="ix_org",
         source_entity="account:x:1",
@@ -246,12 +241,8 @@ def test_graph_empty_and_placeholder_rules():
         source_urls=["https://x.com/user"],
         verification_status=VerificationStatus.VERIFIED,
     )
-    graph2 = build_graph([], [], [placeholder], [])
-    edge2 = graph2["edges"][0]
-    assert edge2["category"] == "verified_affiliation"
-    assert edge2["observed_interaction"] is False
-    assert edge2["verified_affiliation"] is True
-    assert graph2["metadata"]["edge_category_counts"] == {"verified_affiliation": 1}
+    with pytest.raises(ValueError, match="Unsupported graph edge"):
+        build_graph([], [], [placeholder], [], investigation_id="scope", verified_evidence={})
 
 
 def test_analysis_handles_empty_input_without_fabrication():

@@ -31,3 +31,12 @@ def evidence_id_for(investigation_id: str, source_url: str, content_sha256: str)
 
     seed = f"{investigation_id}\n{source_url}\n{content_sha256}".encode("utf-8")
     return "ev_" + hashlib.sha256(seed).hexdigest()[:16]
+
+
+def cursor_hash(cursor: str | None) -> str | None:
+    return sha256_bytes(cursor.encode("utf-8")) if cursor else None
+
+
+def response_id(investigation_id: str, page_id: str) -> str:
+    """Two occurrences of identical bytes are distinct evidence."""
+    return "ev_" + sha256_bytes(canonical_json_bytes([investigation_id, page_id]))[:32]

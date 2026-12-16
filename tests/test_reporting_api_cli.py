@@ -223,7 +223,8 @@ def test_api_fixture_flow_evidence_download_and_recollect(tmp_path):
     assert recollect.status_code == 200
     assert recollect.json()["investigation"]["status"] == "FULL_LIVE_SUCCESS"
     assert recollect.json()["counts"]["posts"] == 4
-    assert recollect.json()["counts"]["evidence"] == 2
+    assert recollect.json()["counts"]["evidence"] == 4
+    assert recollect.json()["run"]["evidence_collected"] == 2
 
 
 def test_cli_commands_with_blocked_provider(tmp_path, capsys):

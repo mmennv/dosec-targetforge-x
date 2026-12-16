@@ -9,10 +9,14 @@ backend/transport from that project is used. See THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 import hashlib
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar, Literal, Optional
+
+from httpx import TransportError
+from pydantic import Field
 
 from ..models.entities import TFModel
 from ..models import (
@@ -27,7 +31,6 @@ from ..models import (
     ProviderStatus,
     utc_now,
 )
-from pydantic import Field
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +46,8 @@ class ProviderError(Exception):
         if code is not None:
             self.code = code
         self.message = message or self.code
+
+    response: RawResponse | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"code": self.code, "message": self.message}
@@ -111,16 +116,28 @@ class AllProvidersFailed(ProviderError):
 # ---------------------------------------------------------------------------
 @dataclass
 class RawResponse:
-    """Unmodified bytes returned by a provider transport."""
+    """Exact captured bytes. Parsed input must name its actual serialization."""
 
     source_url: str
     endpoint: str
     body: bytes
     fetched_at: datetime = field(default_factory=utc_now)
-    content_type: str = "application/json"
-    http_status: int = 200
+    content_type: str | None = None
+    http_status: int | None = None
     request_metadata: dict[str, Any] = field(default_factory=dict)
     entity_refs: list[str] = field(default_factory=list)
+
+    representation: Literal["original_bytes", "parsed_serialization"] = "original_bytes"
+    serialization: str | None = None
+
+    capture_id: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.representation == "parsed_serialization":
+            if not (self.serialization or "").strip():
+                raise ValueError("Parsed bytes require the actual serialization format")
+        elif self.representation != "original_bytes" or self.serialization is not None:
+            raise ValueError("Invalid response representation")
 
     @property
     def sha256(self) -> str:
@@ -128,6 +145,8 @@ class RawResponse:
 
 
 class Provenance(TFModel):
+    representation: str = "original_bytes"
+    serialization: str | None = None
     provider: str
     source_url: str
     endpoint: str
@@ -139,15 +158,19 @@ class Provenance(TFModel):
 
 
 class ProfileFetch(TFModel):
-    raw: Any
+    raw: RawResponse
     account: Account
     organizations: list[Organization] = Field(default_factory=list)
 
 
 class PostsFetch(TFModel):
-    raw: Any
+    raw: RawResponse
+    request_cursor: str | None = Field(default=None, exclude=True, repr=False)
+    source_cursor: str | None = Field(default=None, exclude=True, repr=False)
+    error_code: str | None = None
+    available_count: int | None = Field(default=None, ge=0)
     posts: list[Post] = Field(default_factory=list)
-    next_cursor: Optional[str] = None
+    next_cursor: Optional[str] = Field(default=None, exclude=True, repr=False)
     partial: bool = False
 
 
@@ -171,9 +194,12 @@ class ProviderCollection(TFModel):
     account: Account
     organizations: list[Organization] = Field(default_factory=list)
     posts: list[Post] = Field(default_factory=list)
-    profile_raw: Any
-    posts_raw: Any
-    next_cursor: Optional[str] = None
+    profile_raw: RawResponse
+    posts_raw: RawResponse | None = None  # single-page compatibility
+    pages: list[PostsFetch] = Field(default_factory=list)
+    stop_reason: str | None = None
+    error_code: str | None = None
+    next_cursor: Optional[str] = Field(default=None, exclude=True, repr=False)
     partial: bool = False
     supported_interactions: list[InteractionType] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
@@ -182,6 +208,35 @@ class ProviderCollection(TFModel):
 # ---------------------------------------------------------------------------
 # Provider contract
 # ---------------------------------------------------------------------------
+@dataclass
+class Pagination:
+    """Track unique IDs separately from response count, including empty pages."""
+
+    limit: int
+    ids: set[str] = field(default_factory=set)
+    cursors: set[str] = field(default_factory=set)
+    count: int = 0
+    max_pages: int = 100
+
+    def accept(self, ids: list[str], cursor: str | None, partial: bool = False) -> str | None:
+        self.count += 1
+        for key in ids:
+            if len(self.ids) < self.limit:
+                self.ids.add(key)
+        if cursor and cursor in self.cursors:
+            return "cursor_cycle"
+        if not cursor and partial:
+            return "incomplete_page"
+        if len(self.ids) >= self.limit:
+            return "requested_limit"
+        if not cursor:
+            return "exhausted"
+        if self.count >= self.max_pages:
+            return "page_limit"
+        self.cursors.add(cursor)
+        return None
+
+
 class XProvider(ABC):
     """Interface every X OSINT data provider must implement.
 
@@ -227,6 +282,8 @@ class XProvider(ABC):
     def collect_username(self, username: str, limit: int = 10) -> ProviderCollection:
         """Default orchestration for providers that support profile + posts."""
 
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
         health = self.health()
         if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
             raise ProviderAccessBlocked(health.blocked_reason or health.detail)
@@ -245,11 +302,43 @@ class XProvider(ABC):
                 profile_raw=profile.raw, posts_raw=None, partial=True,
                 limitations=["Post collection is unavailable for this provider."],
             )
-        posts = self.get_posts(username, limit=limit)
-        subject = posts.posts[0].post_id if posts.posts else None
+        state = Pagination(limit)
+        pages: list[PostsFetch] = []
+        distinct: dict[str, Post] = {}
+        captures = {profile.raw.capture_id}
+        cursor = stop = failure = None
+        while not stop:
+            try:
+                # Overlapping pages may start with already-seen IDs. Apply the unique
+                # limit after deduplication, without cutting a source page to the remainder.
+                page = self.get_posts(username, limit=limit, cursor=cursor)
+            except (ProviderError, OSError, TransportError) as exc:
+                failure = exc.code if isinstance(exc, ProviderError) else "transport_error"
+                stop = "page_error"
+                if (isinstance(exc, ProviderError) and isinstance(exc.response, RawResponse)
+                        and exc.response.capture_id not in captures):
+                    pages.append(PostsFetch(raw=exc.response, request_cursor=cursor,
+                                            error_code=failure, partial=True))
+                break
+            if page.raw.capture_id in captures:
+                failure, stop = "reused_response", "page_error"
+                break
+            captures.add(page.raw.capture_id)
+            page.request_cursor = cursor
+            pages.append(page)
+            cursor = page.next_cursor
+            stop = state.accept([p.post_id for p in page.posts], cursor, page.partial)
+            for post in page.posts:
+                if post.post_id in state.ids:
+                    distinct.setdefault(post.post_id, post)
+            if page.error_code:
+                failure, stop = page.error_code, "page_error"
+            elif stop in {"cursor_cycle", "incomplete_page", "page_limit"}:
+                failure = stop
+        subject = next(iter(distinct), None)
         supported: list[InteractionType] = []
         try:
-            if subject and CapabilityName.INTERACTIONS in allowed:
+            if subject and not failure and CapabilityName.INTERACTIONS in allowed:
                 supported = self.get_supported_interactions(subject)
         except ProviderError:
             supported = []
@@ -257,11 +346,15 @@ class XProvider(ABC):
             provider=self.provider_id,
             account=profile.account,
             organizations=profile.organizations,
-            posts=posts.posts,
+            posts=list(distinct.values()),
             profile_raw=profile.raw,
-            posts_raw=posts.raw,
-            next_cursor=posts.next_cursor,
-            partial=posts.partial or bool(posts.next_cursor and len(posts.posts) < limit),
+            posts_raw=pages[0].raw if pages else None,
+            pages=pages,
+            next_cursor=cursor if stop == "requested_limit" else None,
+            stop_reason=stop,
+            error_code=failure,
+            partial=(stop not in {"requested_limit", "exhausted"} or
+                     bool(profile.raw.serialization) or any(p.raw.serialization for p in pages)),
             supported_interactions=supported,
         )
 

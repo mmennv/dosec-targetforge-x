@@ -222,6 +222,14 @@ def _dt(value: Optional[str]) -> Optional[datetime]:
 # Columns added after the initial Phase 1 schema. ``initialize`` applies these
 # idempotently with ALTER TABLE so an existing local database keeps its rows.
 _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
+    "evidence": {
+        "run_id": "TEXT REFERENCES collection_runs(run_id)",
+        "page_index": "INTEGER CHECK(page_index >= 0)",
+        "page_json": "TEXT",
+        "representation": "TEXT NOT NULL DEFAULT 'legacy_unknown'",
+        "serialization": "TEXT",
+        "metadata_sha256": "TEXT",
+    },
     "accounts": {
         "blue_verified": "INTEGER",
         "protected": "INTEGER",
@@ -290,7 +298,6 @@ class Repository:
             names = {row[1] for row in conn.execute("PRAGMA table_info(interactions)")}
             if "observed_at" in names and "legacy_observed_at" not in names:
                 conn.execute("ALTER TABLE interactions RENAME COLUMN observed_at TO legacy_observed_at")
-            conn.execute("PRAGMA user_version = 3")
         for table, columns in _COLUMN_MIGRATIONS.items():
             existing = {
                 row[1] for row in conn.execute(f"PRAGMA table_xinfo({table})").fetchall()
@@ -298,6 +305,11 @@ class Repository:
             for column, definition in columns.items():
                 if column not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_response_order "
+                     "ON evidence(run_id, page_index) WHERE run_id IS NOT NULL")
+        if version < 4:
+            conn.execute("PRAGMA user_version = 4")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -460,20 +472,29 @@ class Repository:
     # ------------------------------------------------------------------
     def save_evidence(self, record: EvidenceRecord, *, conn: Optional[sqlite3.Connection] = None) -> EvidenceRecord:
         def _do(c: sqlite3.Connection) -> None:
+            page = record.page
+            if page and not c.execute(
+                "SELECT 1 FROM collection_runs WHERE run_id=? AND investigation_id=?",
+                (page.run_id, record.investigation_id),
+            ).fetchone():
+                raise ValueError("Evidence run outside investigation")
             c.execute(
                 """INSERT INTO evidence
                    (evidence_id, investigation_id, provider, source_url, endpoint, retrieved_at,
                     http_status, content_type, content_sha256, byte_size, stored_path,
                     entity_refs_json, missing_fields_json, verification_status,
-                    request_metadata_json, notes_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(evidence_id) DO NOTHING""",
+                    request_metadata_json, notes_json, run_id, page_index, page_json,
+                    representation, serialization, metadata_sha256)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     record.evidence_id, record.investigation_id, record.provider, record.source_url,
                     record.endpoint, _iso(record.retrieved_at), record.http_status, record.content_type,
                     record.content_sha256, record.byte_size, record.stored_path,
                     _json(record.entity_refs), _json(record.missing_fields),
                     record.verification_status.value, _json(record.request_metadata), _json(record.notes),
+                    page.run_id if page else None, page.index if page else None,
+                    page.model_dump_json(exclude={"run_id", "index"}) if page else None,
+                    record.representation, record.serialization, record.metadata_sha256,
                 ),
             )
 
@@ -495,7 +516,9 @@ class Repository:
     def list_evidence(self, investigation_id: str) -> list[EvidenceRecord]:
         with self.transaction() as conn:
             rows = conn.execute(
-                "SELECT * FROM evidence WHERE investigation_id = ? ORDER BY retrieved_at ASC, evidence_id ASC",
+                """SELECT e.* FROM evidence e LEFT JOIN collection_runs r ON e.run_id=r.run_id
+                   WHERE e.investigation_id = ?
+                   ORDER BY COALESCE(r.started_at,e.retrieved_at), e.run_id, e.page_index, e.evidence_id""",
                 (investigation_id,),
             ).fetchall()
         return [self._evidence(row) for row in rows]
@@ -505,6 +528,11 @@ class Repository:
         from ..models import VerificationStatus
 
         return EvidenceRecord(
+            page=({**_loads(row["page_json"], {}), "run_id": row["run_id"], "index": row["page_index"]}
+                  if row["run_id"] is not None else None),
+            representation=row["representation"],
+            serialization=row["serialization"],
+            metadata_sha256=row["metadata_sha256"],
             evidence_id=row["evidence_id"],
             investigation_id=row["investigation_id"],
             provider=row["provider"],
@@ -817,11 +845,15 @@ class Repository:
             if not interaction.source_urls or not interaction.evidence_ids:
                 raise ValueError("Interaction requires evidence and a source URL")
             for ref in interaction.evidence_ids:
-                if not c.execute(
-                    "SELECT 1 FROM evidence WHERE investigation_id=? AND evidence_id=?",
+                row = c.execute(
+                    "SELECT * FROM evidence WHERE investigation_id=? AND evidence_id=?",
                     (investigation_id, ref),
-                ).fetchone():
+                ).fetchone()
+                if not row:
                     raise ValueError("Interaction evidence outside investigation")
+                record = self._evidence(row)
+                if record.page and interaction.support_ref() not in record.page.edge_refs:
+                    raise ValueError("Response does not support this interaction")
             c.execute(
                 """INSERT INTO interactions
                    (investigation_id, interaction_id, source_entity, target_entity, relationship_type,

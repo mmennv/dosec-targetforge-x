@@ -118,6 +118,9 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         p(f"Provider {provider.get('provider_id')}: {provider.get('status')} | {provider.get('display_name')}", small)
 
     coverage = report.get("coverage", {})
+    p(f"Latest run | responses {coverage.get('retrieved_pages')} | post pages {coverage.get('post_pages')} | "
+      f"distinct posts {coverage.get('available_distinct_posts')} | partial {coverage.get('partial')} | "
+      f"stop {coverage.get('pagination_stop')} | integrity {coverage.get('evidence_integrity')}", small)
     p(f"Posts with publication time: {coverage.get('posts_with_publication_time')} | "
       f"Posts with missing fields: {coverage.get('posts_with_missing_fields')} | "
       f"Edges with an event time: {coverage.get('edges_with_event_time')}", small)
@@ -273,6 +276,7 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         for item in evidence_items:
             p(
                 f"Evidence {item.get('evidence_id')}: {item.get('provider')} | {item.get('source_url')} | "
+                f"{item.get('representation')} | page {(item.get('page') or {}).get('index')} | "
                 f"SHA-256 {item.get('content_sha256')} | bytes={item.get('byte_size')} | path={item.get('stored_path')}",
                 small,
             )

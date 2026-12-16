@@ -66,7 +66,7 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
             "investigation_id", "evidence_id", "provider", "source_url", "endpoint", "retrieved_at",
             "http_status", "content_type", "content_sha256", "byte_size", "stored_path",
             "entity_refs_json", "missing_fields_json", "verification_status", "request_metadata_json",
-            "notes_json",
+            "notes_json", "page_json", "representation", "serialization", "metadata_sha256",
         ],
         "evidence",
     ),
@@ -198,6 +198,7 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
             "missing_fields_json": _json_text(row.get("missing_fields", [])),
             "request_metadata_json": _json_text(row.get("request_metadata", {})),
             "notes_json": _json_text(row.get("notes", [])),
+            "page_json": _json_text(row.get("page")),
         }
         for row in dumped(report.get("evidence", []))
     ]
@@ -306,6 +307,8 @@ def write_zip(report: dict[str, Any], evidence_manager: EvidenceManager, out_zip
     evidence_entries: list[dict[str, Any]] = []
     for item in report.get("evidence", []):
         record = EvidenceRecord.model_validate(item)
+        if record.investigation_id != investigation["investigation_id"]:
+            raise EvidenceIntegrityError("Cannot bundle evidence from another investigation")
         verification = evidence_manager.verify(record)
         if not verification.valid:
             raise EvidenceIntegrityError(
@@ -319,6 +322,10 @@ def write_zip(report: dict[str, Any], evidence_manager: EvidenceManager, out_zip
             {
                 "evidence_id": record.evidence_id,
                 "zip_path": zip_path,
+                "page_id": record.page.page_id if record.page else None,
+                "metadata_sha256": record.metadata_sha256,
+                "representation": record.representation,
+                "serialization": record.serialization,
                 "stored_path": record.stored_path,
                 "content_sha256": record.content_sha256,
                 "byte_size": record.byte_size,
@@ -336,7 +343,7 @@ def write_zip(report: dict[str, Any], evidence_manager: EvidenceManager, out_zip
         "- report.json: versioned integration report\n"
         "- graph.json: evidence-linked relationship graph\n"
         "- csv/*.csv: tabular exports (headers only when no live records exist)\n"
-        "- evidence/*: unmodified raw provider responses (only when live collection succeeded)\n"
+        "- evidence/*: retained bytes as labelled in manifest.json. Parsed data lacks original network bytes\n"
         "- ids.json: entity and evidence identifiers\n"
         "- manifest.json: SHA-256 and byte size for every bundled file\n\n"
         "If report_status is BLOCKED, no live records or raw evidence exist and no findings are claimed.\n"

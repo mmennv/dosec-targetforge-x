@@ -51,7 +51,14 @@ class TransportAuthorisation:
 
 
 class ScweetPayloadTransport(Protocol):
-    """Minimal future transport contract (no implementation is bundled)."""
+    """One permitted source response per call, including its retrieval time.
+
+    For parsed Scweet rows supply the actual UTF-8 JSON bytes, mark them
+    parsed_serialization and use the adapter's SCWEET_ROWS format. Only a
+    callback with known response boundaries qualifies. Never split a combined
+    get_profile_tweets() result into invented pages. Propagate typed errors
+    and attach a retained error response only when permitted.
+    """
 
     def authorisation(self) -> TransportAuthorisation: ...
 
@@ -273,22 +280,8 @@ class ScweetCompatibleProvider(XProvider):
             raw, next_cursor = result
         else:
             raw, next_cursor = result, None
-        page = self.adapter.parse_post_page(raw, kind="profile_timeline")
-        records = page.records[:limit]
-        posts = [
-            self.adapter.post_from_tweet(
-                record, provider=self.provider_id, collected_at=raw.fetched_at
-            )
-            for record in records
-        ]
-        continuation = next_cursor or page.cursor
-        if continuation and not isinstance(continuation, str):
-            raise ProviderMalformedResponse("Invalid continuation cursor")
-        stalled = bool(cursor and cursor == continuation)
-        raw.request_metadata["parser"] = self.adapter.parser_metadata()
-        return PostsFetch(
-            raw=raw, posts=posts, next_cursor=None if stalled else continuation,
-            partial=stalled or bool(continuation and len(posts) < limit),
+        return self.adapter.normalize_page(
+            raw, provider=self.provider_id, cursor=cursor, continuation=next_cursor, limit=limit,
         )
 
     def get_post(self, post_id: str) -> PostFetch:

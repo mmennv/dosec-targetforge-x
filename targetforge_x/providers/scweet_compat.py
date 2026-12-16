@@ -144,6 +144,7 @@ class ScweetUserRecord(ScweetModel):
 
 
 class ScweetTweetPage(ScweetModel):
+    incomplete: bool = False
     records: list[ScweetTweetRecord] = Field(default_factory=list)
     cursor: Optional[str] = None
 
@@ -481,16 +482,16 @@ def _tweet_result_to_record(
     screen_name = _first_non_empty_str(user_legacy.get("screen_name"), user_core.get("screen_name"))
     user_name = _first_non_empty_str(user_legacy.get("name"), user_core.get("name"))
     author_user_id = _first_non_empty_str(
-        user_result.get("rest_id"), user_result.get("id"), user_legacy.get("id_str")
+        user_result.get("rest_id"), user_legacy.get("id_str"), legacy.get("user_id_str"),
+        user_result.get("id")
     )
 
     tweet_id = _first_non_empty_str(
         legacy.get("id_str"), tweet_result.get("rest_id"), entry_id[6:] if entry_id.startswith("tweet-") and entry_id[6:].isdigit() else None
     ) or ""
 
-    note_text = _first_non_empty_str(
-        _nested_dict(tweet_result, "note_tweet", "note_tweet_results", "result").get("text")
-    )
+    note = _nested_dict(tweet_result, "note_tweet", "note_tweet_results", "result")
+    note_text = _first_non_empty_str(note.get("text"))
     text = note_text or _first_non_empty_str(legacy.get("full_text"), legacy.get("text"))
     timestamp = _first_non_empty_str(legacy.get("created_at"))
     created_at = parse_x_timestamp(timestamp)
@@ -513,6 +514,9 @@ def _tweet_result_to_record(
         )
 
     entities = _dict(legacy.get("entities"))
+    if note_text:
+        # Note entities describe the full text, including explicit mentions beyond the preview.
+        entities = {**entities, **_dict(note.get("entity_set"))}
     hashtags = [
         str(row.get("text"))
         for row in _list(entities.get("hashtags"))
@@ -620,6 +624,9 @@ def _tweet_result_to_record(
         missing.append("text")
     if record.lang is None:
         missing.append("lang")
+    for metric in ("likes", "comments", "retweets", "quotes", "bookmarks", "views"):
+        if getattr(record, metric) is None:
+            missing.append(metric)
     return record.model_copy(update={"missing_fields": missing})
 
 
@@ -690,6 +697,7 @@ def dedupe_tweets(records: Iterable[ScweetTweetRecord]) -> list[ScweetTweetRecor
 
 def _extract_tweets_from_instructions(instructions: Iterable[Any]) -> ScweetTweetPage:
     records: list[ScweetTweetRecord] = []
+    incomplete = False
     bottom_cursor: Optional[str] = None
     fallback_cursor: Optional[str] = None
     for entry in _iter_instruction_entries(instructions):
@@ -698,6 +706,8 @@ def _extract_tweets_from_instructions(instructions: Iterable[Any]) -> ScweetTwee
         bottom, generic = _cursor_from_entry(entry)
         if bottom:
             bottom_cursor = bottom
+        elif entry_id.startswith("cursor-bottom-") or str(content.get("cursorType")).lower() == "bottom":
+            incomplete = True
         if generic and fallback_cursor is None:
             fallback_cursor = generic
 
@@ -714,7 +724,10 @@ def _extract_tweets_from_instructions(instructions: Iterable[Any]) -> ScweetTwee
             continue
         records.append(parse_tweet_result(tweet_result, entry_id=entry_id))
 
-    return ScweetTweetPage(records=dedupe_tweets(records), cursor=bottom_cursor or fallback_cursor)
+    return ScweetTweetPage(
+        records=dedupe_tweets(records), cursor=bottom_cursor or fallback_cursor,
+        incomplete=incomplete or any(not record.tweet_id for record in records),
+    )
 
 
 def _profile_instructions(payload: dict[str, Any]) -> list[Any]:
@@ -885,7 +898,7 @@ def parser_metadata() -> dict[str, str]:
 
     return {
         "name": "scweet_compat",
-        "version": "5.9.0-adapted.2",
+        "version": "5.9.0-adapted.3",
         "adapted_from": "Scweet v5.9.0 (MIT, Copyright (c) 2020 Altimis Teams)",
         "scope": "pure response-shape parsing only; no network, cookies, auth or GraphQL transport",
         "source_modules": "Scweet/models.py; Scweet/api_engine.py (pure parsing helpers)",
