@@ -200,24 +200,26 @@ def test_quote_mapping():
 
 def test_profile_fetch_uses_exact_bytes():
     provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1")
-    responses = [FakeResponse(200, {"data": USER_PAYLOAD, "meta": {"request_id": "req_1", "credits": {"charged": 1, "remaining": 999}}})]
+    responses = [FakeResponse(200, {"data": {"user": USER_PAYLOAD, "recent_tweets": [TWEET_PAYLOAD]}, "meta": {"request_id": "req_1", "credits": {"charged": 21, "remaining": 979}}})]
     provider._request = lambda path, params=None: _serve(provider, path, params, responses)
     fetch = provider.get_profile("xfetch")
-    assert fetch.raw.body == json.dumps({"data": USER_PAYLOAD, "meta": {"request_id": "req_1", "credits": {"charged": 1, "remaining": 999}}}).encode()
-    assert fetch.raw.source_url == "https://api.xfetch.io/v1/users/by-username/xfetch"
-    assert fetch.raw.endpoint == "/users/by-username/xfetch"
+    assert fetch.raw.body == json.dumps({"data": {"user": USER_PAYLOAD, "recent_tweets": [TWEET_PAYLOAD]}, "meta": {"request_id": "req_1", "credits": {"charged": 21, "remaining": 979}}}).encode()
+    assert fetch.raw.source_url == "https://api.xfetch.io/v1/profiles/by-username/xfetch"
+    assert fetch.raw.endpoint == "/profiles/by-username/xfetch"
     assert fetch.raw.http_status == 200
     assert fetch.raw.content_type == "application/json"
     assert fetch.raw.fetched_at is not None
     assert fetch.raw.request_metadata["request_id"] == "req_1"
+    assert fetch.raw.request_metadata["credits_charged"] == 21
+    assert fetch.raw.request_metadata["credits_remaining"] == 979
     assert fetch.account.username == "xfetch"
 
 
 def test_posts_fetch_pagination_and_prerequisite_lookup():
     provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1")
     responses = [
-        # 1) username -> id resolution (get_posts called standalone)
-        FakeResponse(200, {"data": USER_PAYLOAD, "meta": {"request_id": "req_0"}}),
+        # 1) username -> id resolution via the verified aggregate endpoint
+        FakeResponse(200, {"data": {"user": USER_PAYLOAD}, "meta": {"request_id": "req_0"}}),
         # 2) first timeline page
         FakeResponse(
             200,
@@ -243,6 +245,29 @@ def test_posts_fetch_pagination_and_prerequisite_lookup():
     assert page2.raw.source_url == "https://api.xfetch.io/v1/users/783214/tweets?next_token=tok_2"
     assert page2.next_cursor is None
     assert page2.partial is False
+
+
+def test_posts_fallback_to_aggregate_when_timeline_unavailable():
+    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1")
+    responses = [
+        # id resolution (aggregate)
+        FakeResponse(200, {"data": {"user": USER_PAYLOAD}, "meta": {"request_id": "req_0"}}),
+        # timeline endpoint not available for this key
+        FakeResponse(404, {"code": "endpoint_not_found", "message": "gone"}),
+        # fallback aggregate page with 2 recent tweets
+        FakeResponse(
+            200,
+            {"data": {"user": USER_PAYLOAD, "recent_tweets": [TWEET_PAYLOAD, dict(QUOTE_PAYLOAD)]},
+             "meta": {"request_id": "req_2"}},
+        ),
+    ]
+    provider._request = lambda path, params=None: _serve(provider, path, params, responses)
+    page = provider.get_posts("xfetch", limit=10)
+    assert len(page.posts) == 2
+    assert page.next_cursor is None
+    assert page.partial is False
+    assert page.raw.request_metadata["aggregate_fallback"] is True
+    assert page.raw.source_url == "https://api.xfetch.io/v1/profiles/by-username/xfetch"
 
 
 def test_error_mapping():
@@ -337,7 +362,11 @@ def test_end_to_end_pipeline_with_live_shaped_provider(tmp_path):
     timeline_tweet = dict(TWEET_PAYLOAD)
     timeline_tweet["referenced_tweets"] = []  # a plain authored post
     responses = [
-        FakeResponse(200, {"data": USER_PAYLOAD, "meta": {"request_id": "req_0"}}),
+        FakeResponse(
+            200,
+            {"data": {"user": USER_PAYLOAD, "recent_tweets": []},
+             "meta": {"request_id": "req_0", "credits": {"charged": 21, "remaining": 979}}},
+        ),
         FakeResponse(
             200,
             {"data": [timeline_tweet, dict(QUOTE_PAYLOAD)], "meta": {"request_id": "req_1"}},
@@ -388,8 +417,15 @@ def _serve(provider, path, params, responses):
         from targetforge_x.providers.xfetch_provider import _error_for
 
         raise _error_for(raw, body)
-    if isinstance(body, dict) and isinstance(body.get("meta"), dict) and body["meta"].get("request_id"):
-        raw.request_metadata["request_id"] = str(body["meta"]["request_id"])
+    if isinstance(body, dict) and isinstance(body.get("meta"), dict):
+        if body["meta"].get("request_id"):
+            raw.request_metadata["request_id"] = str(body["meta"]["request_id"])
+        credits = body["meta"].get("credits")
+        if isinstance(credits, dict):
+            if credits.get("charged") is not None:
+                raw.request_metadata["credits_charged"] = credits["charged"]
+            if credits.get("remaining") is not None:
+                raw.request_metadata["credits_remaining"] = credits["remaining"]
     return raw
 
 

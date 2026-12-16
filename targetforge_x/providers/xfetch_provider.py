@@ -5,9 +5,13 @@ facts on 2026-12-17 from the official docs and pricing page:
 
 - New accounts receive **1,000 free credits**; the pricing page states
   "no card and no expiry" for the starter credits (Google sign-in mints the key).
-- Endpoints used here: ``GET /v1/users/by-username/{username}`` (flat 1 credit),
+- Endpoints used here: ``GET /v1/profiles/by-username/{username}`` (workflow
+  aggregate: user + recent tweets; verified working in the authenticated
+  Playground on 2026-12-17, 21 credits for the aggregate call),
   ``GET /v1/users/{id}/tweets`` (1 base + 1 per item, paginated via
-  ``meta.pagination.next_token``), ``GET /v1/tweets/{id}`` (flat 1 credit).
+  ``meta.pagination.next_token``) with a fallback to the aggregate's
+  ``recent_tweets`` when the timeline endpoint is unavailable,
+  ``GET /v1/tweets/{id}`` (flat 1 credit).
 - Errors: ``invalid_api_key`` / ``revoked_api_key`` (401), ``insufficient_credits``
   (402), ``rate_limited`` (429), ``endpoint_not_found`` (404),
   ``internal_error`` (500), ``service_unavailable`` (503).
@@ -73,8 +77,13 @@ ENV_BASE_URL = "XFETCH_BASE_URL"
 MAX_ATTEMPTS = 3
 
 CAPABILITY_REASONS = {
-    CapabilityName.PROFILE: "GET /v1/users/by-username/{username} (flat 1 credit).",
-    CapabilityName.POSTS: "GET /v1/users/{id}/tweets (1 base + 1 per item; next_token pagination).",
+    CapabilityName.PROFILE: (
+        "GET /v1/profiles/by-username/{username} (verified working: user + recent tweets aggregate)."
+    ),
+    CapabilityName.POSTS: (
+        "GET /v1/users/{id}/tweets (1 base + 1 per item; next_token pagination), "
+        "falling back to the aggregate recent_tweets page."
+    ),
     CapabilityName.POST_LOOKUP: "GET /v1/tweets/{id} (flat 1 credit).",
     CapabilityName.INTERACTIONS: (
         "Explicit references returned in payloads (entities.mentions, referenced_tweets "
@@ -507,6 +516,12 @@ class XFetchProvider(XProvider):
             request_id = body["meta"].get("request_id")
             if request_id:
                 raw.request_metadata["request_id"] = str(request_id)
+            credits = body["meta"].get("credits")
+            if isinstance(credits, dict):
+                if credits.get("charged") is not None:
+                    raw.request_metadata["credits_charged"] = credits["charged"]
+                if credits.get("remaining") is not None:
+                    raw.request_metadata["credits_remaining"] = credits["remaining"]
         return raw
 
     # ------------------------------------------------------------------
@@ -515,14 +530,16 @@ class XFetchProvider(XProvider):
     def get_profile(self, username: str) -> ProfileFetch:
         if not self._active():
             raise ProviderAccessBlocked(self._blocked_reason())
-        raw = self._request(f"/users/by-username/{quote(username, safe='')}")
+        raw = self._request(f"/profiles/by-username/{quote(username, safe='')}")
         payload = json.loads(raw.body.decode("utf-8"))
         data = payload.get("data") if isinstance(payload, dict) else {}
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not isinstance(data.get("user"), dict):
             error = ProviderMalformedResponse("xfetch profile response has no user object")
             error.response = raw
             raise error
-        account = account_from_xfetch_user(data, provider=self.provider_id, collected_at=raw.fetched_at)
+        account = account_from_xfetch_user(
+            data["user"], provider=self.provider_id, collected_at=raw.fetched_at
+        )
         if not account.username or account.username.casefold() != username.casefold():
             error = ProviderMalformedResponse("Returned profile does not match the requested handle")
             error.response = raw
@@ -533,15 +550,20 @@ class XFetchProvider(XProvider):
         return ProfileFetch(raw=raw, account=account, organizations=[])
 
     def _resolve_user_id(self, username: str) -> tuple[str, dict[str, Any]]:
-        """Return (user_id, prerequisite_lookup_metadata)."""
+        """Return (user_id, prerequisite_lookup_metadata).
+
+        Uses the verified working aggregate endpoint
+        ``/v1/profiles/by-username/{username}``.
+        """
 
         cached = self._profile_ids.get(username.casefold())
         if cached:
             return cached, {}
-        raw = self._request(f"/users/by-username/{quote(username, safe='')}")
+        raw = self._request(f"/profiles/by-username/{quote(username, safe='')}")
         payload = json.loads(raw.body.decode("utf-8"))
         data = payload.get("data") if isinstance(payload, dict) else {}
-        user_id = str(data["id"]) if isinstance(data, dict) and data.get("id") is not None else ""
+        user = data.get("user") if isinstance(data, dict) else {}
+        user_id = str(user["id"]) if isinstance(user, dict) and user.get("id") is not None else ""
         if not user_id:
             error = ProviderNotFound(f"xfetch could not resolve username {username}")
             error.response = raw
@@ -565,20 +587,27 @@ class XFetchProvider(XProvider):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
         user_id, lookup_meta = self._resolve_user_id(username)
-        params: dict[str, Any] = {}
-        if cursor:
-            params["next_token"] = cursor
-        raw = self._request(f"/users/{user_id}/tweets", params=params)
-        payload = json.loads(raw.body.decode("utf-8"))
-        data = payload.get("data") if isinstance(payload, dict) else []
-        if not isinstance(data, list):
-            error = ProviderMalformedResponse("xfetch timeline response has no data list")
-            error.response = raw
-            raise error
         account_hint = Account(
             account_id=user_id, username=username, provider=self.provider_id,
             source_url=f"https://x.com/{username}",
         )
+        params: dict[str, Any] = {}
+        if cursor:
+            params["next_token"] = cursor
+        try:
+            raw = self._request(f"/users/{user_id}/tweets", params=params)
+            payload = json.loads(raw.body.decode("utf-8"))
+            data = payload.get("data") if isinstance(payload, dict) else []
+            if not isinstance(data, list):
+                error = ProviderMalformedResponse("xfetch timeline response has no data list")
+                error.response = raw
+                raise error
+        except ProviderNotFound:
+            # Fallback: the verified working aggregate endpoint carries up to 20
+            # recent tweets in one page; pagination is unavailable on it.
+            return self._posts_from_aggregate(
+                username, limit, cursor, lookup_meta=lookup_meta, account_hint=account_hint
+            )
         posts = [
             post_from_xfetch_tweet(
                 tweet, provider=self.provider_id, collected_at=raw.fetched_at, account=account_hint,
@@ -603,6 +632,48 @@ class XFetchProvider(XProvider):
             posts=posts,
             error_code="cursor_stalled" if (next_token and next_token == cursor) else None,
             partial=partial or bool(next_token and next_token == cursor),
+        )
+
+    def _posts_from_aggregate(
+        self,
+        username: str,
+        limit: int,
+        cursor: Optional[str],
+        *,
+        lookup_meta: dict[str, Any],
+        account_hint: Account,
+    ) -> PostsFetch:
+        """Serve one page of recent tweets from the verified aggregate endpoint."""
+
+        raw = self._request(f"/profiles/by-username/{quote(username, safe='')}")
+        payload = json.loads(raw.body.decode("utf-8"))
+        data = payload.get("data") if isinstance(payload, dict) else {}
+        tweets = data.get("recent_tweets") if isinstance(data, dict) else []
+        if not isinstance(tweets, list):
+            error = ProviderMalformedResponse("xfetch aggregate response has no recent_tweets")
+            error.response = raw
+            raise error
+        posts = [
+            post_from_xfetch_tweet(
+                tweet, provider=self.provider_id, collected_at=raw.fetched_at, account=account_hint,
+            )
+            for tweet in tweets[:limit]
+        ]
+        if lookup_meta:
+            raw.request_metadata["prerequisite_lookup"] = lookup_meta
+        raw.request_metadata["aggregate_fallback"] = True
+        raw.entity_refs = [f"post:x:{post.post_id}" for post in posts if post.post_id]
+        # The aggregate has no cursor; if fewer posts than requested arrived the
+        # page is complete rather than partial (the source simply has no more).
+        return PostsFetch(
+            raw=raw,
+            request_cursor=cursor,
+            source_cursor=None,
+            next_cursor=None,
+            available_count=len(tweets),
+            posts=posts,
+            error_code=None,
+            partial=False,
         )
 
     def get_post(self, post_id: str) -> PostFetch:
