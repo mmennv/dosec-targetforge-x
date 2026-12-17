@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 APP_NAME = "DoSec TargetForge — X OSINT Module"
 APP_VERSION = "0.1.0"
@@ -19,13 +20,37 @@ def _env_path(name: str, default: Path) -> Path:
     return Path(raw).expanduser().resolve() if raw else default
 
 
+def _env_int(
+    name: str,
+    default: Optional[int],
+    *,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> Optional[int]:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    if minimum is not None:
+        value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
-    """Runtime paths. Nothing is seeded into these directories."""
+    """Runtime paths and local live-collection guard rails. Nothing is seeded."""
 
     data_dir: Path
     db_path: Path
     reports_dir: Path
+    live_credit_budget: Optional[int] = None
+    live_max_requests: int = 2
+    live_cooldown_seconds: int = 5
 
     @property
     def evidence_dir(self) -> Path:
@@ -61,4 +86,12 @@ def get_settings(
         if reports_dir is not None
         else _env_path("TARGETFORGE_REPORTS_DIR", PROJECT_ROOT / "reports")
     )
-    return Settings(data_dir=resolved_data, db_path=resolved_db, reports_dir=resolved_reports)
+    cooldown = _env_int("TARGETFORGE_LIVE_COOLDOWN_SECONDS", 5, minimum=0, maximum=3600)
+    return Settings(
+        data_dir=resolved_data,
+        db_path=resolved_db,
+        reports_dir=resolved_reports,
+        live_credit_budget=_env_int("TARGETFORGE_CREDIT_BUDGET", None, minimum=0),
+        live_max_requests=_env_int("TARGETFORGE_MAX_REQUESTS", 2, minimum=1, maximum=20) or 2,
+        live_cooldown_seconds=5 if cooldown is None else cooldown,
+    )

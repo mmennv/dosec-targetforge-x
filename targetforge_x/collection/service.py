@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import uuid
 from contextlib import ExitStack
-from typing import Optional
+from datetime import timedelta
+from typing import Any, Callable, Optional
 
 from .identity import normalize_target_url
 
@@ -13,6 +15,7 @@ from pydantic import Field
 
 from ..analysis.exposure import analyze_exposure
 from ..config import Settings
+from ..credits import estimate_collection_cost, evaluate_live_limits
 from ..evidence.hashing import cursor_hash, normalized_digest, response_id
 from ..evidence.manager import EvidenceIntegrityError, EvidenceManager
 from ..models import (
@@ -55,6 +58,17 @@ from .normalizer import (
 )
 
 
+class LiveGuardError(ValueError):
+    """A deliberate live start was blocked by local duplicate/credit guards.
+
+    No provider request has been made when this is raised.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class InvestigationOutcome(TFModel):
     investigation: Investigation
     run: CollectionRun
@@ -76,6 +90,9 @@ class CollectionService:
         self.repo = repository
         self.evidence = evidence
         self.router = router
+        # Set by Application so live guard preflight can read the recorded
+        # credit ledger. It performs no network access.
+        self.ledger_provider: Optional[Callable[[], dict[str, Any]]] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -88,6 +105,7 @@ class CollectionService:
         target_url: Optional[str] = None,
         scope: Optional[str] = None,
         provider_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> InvestigationOutcome:
         username = validate_username(target_username)
         limit = validate_limit(limit)
@@ -97,6 +115,9 @@ class CollectionService:
             except ProviderError as exc:
                 raise ValueError(str(exc)) from exc
 
+        max_requests, action_key = self._live_guard(
+            username, limit, provider_id, idempotency_key
+        )
         investigation = Investigation(
             target_username=username,
             target_url=normalize_target_url(target_url, username) or f"https://x.com/{username}",
@@ -104,21 +125,159 @@ class CollectionService:
             scope=scope,
         )
         self.repo.create_investigation(investigation)
-        return self._run_collection(investigation, provider_id=provider_id)
+        if action_key:
+            self._record_live_action(action_key, investigation.investigation_id, username, provider_id)
+        return self._run_collection(
+            investigation, provider_id=provider_id, max_requests=max_requests
+        )
 
-    def recollect(self, investigation_id: str, provider_id: Optional[str] = None) -> InvestigationOutcome:
+    def recollect(
+        self,
+        investigation_id: str,
+        provider_id: Optional[str] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+    ) -> InvestigationOutcome:
         """Retry collection for an existing investigation, preserving prior records."""
 
         investigation = self.repo.get_investigation(investigation_id)
         if investigation is None:
             raise KeyError(investigation_id)
-        return self._run_collection(investigation, provider_id=provider_id)
+        max_requests, action_key = self._live_guard(
+            investigation.target_username,
+            investigation.requested_limit,
+            provider_id,
+            idempotency_key,
+        )
+        if action_key:
+            self._record_live_action(
+                action_key, investigation.investigation_id,
+                investigation.target_username, provider_id,
+            )
+        return self._run_collection(
+            investigation, provider_id=provider_id, max_requests=max_requests
+        )
+
+    # ------------------------------------------------------------------
+    # Live-start guards (local only; no network and no credentials)
+    # ------------------------------------------------------------------
+    def _live_guard(
+        self,
+        username: str,
+        limit: int,
+        provider_id: Optional[str],
+        idempotency_key: Optional[str],
+    ) -> tuple[Optional[int], Optional[str]]:
+        """Preflight a potential live start before any network request.
+
+        Returns ``(max_requests, action_key)``. Blocked selections and the
+        isolated test fixture provider return ``(None, None)`` so existing
+        status-only requests and offline software tests are unchanged. For a
+        live provider, the idempotency key and cooldown are checked, the
+        request limit and credit budget are evaluated, and the key is reserved
+        in the local guard table before the provider can be called.
+        """
+
+        try:
+            candidates = self.router.available_permitted(
+                provider_id=provider_id,
+                required=(CapabilityName.PROFILE,),
+                prefer=CapabilityName.POSTS,
+            )
+        except ProviderError:
+            candidates = []
+        live = [
+            provider for provider in candidates
+            if provider.capabilities().source_kind != "test_fixture_only"
+        ]
+        if not live:
+            return None, None
+
+        provider = live[0]
+        capability = provider.capabilities()
+        ledger = self.ledger_provider() if self.ledger_provider else {}
+        estimate = estimate_collection_cost(
+            provider.provider_id,
+            limit=limit,
+            provider_status=capability.status.value,
+            eligible=True,
+            source_kind=capability.source_kind,
+            ledger=ledger,
+        )
+        limits = evaluate_live_limits(
+            budget_credits=self.settings.live_credit_budget,
+            max_requests=self.settings.live_max_requests,
+            estimate=estimate,
+            ledger=ledger,
+        )
+        if not limits["allowed"]:
+            raise LiveGuardError(
+                "live_limits_rejected",
+                "Live collection blocked by local credit/request limits: "
+                + "; ".join(limits["errors"]),
+            )
+
+        now = utc_now()
+        key = (str(idempotency_key).strip()[:200] if idempotency_key else "") or None
+        if key and self.repo.get_live_action(key):
+            raise LiveGuardError(
+                "duplicate_live_request",
+                "This live request submission was already processed (duplicate idempotency key). "
+                "Open the stored investigation instead of submitting it again.",
+            )
+        reserved = key or f"live_{now.strftime('%Y%m%dT%H%M%S%f')}_{uuid.uuid4().hex[:10]}"
+        cooldown = self.settings.live_cooldown_seconds
+        if cooldown and cooldown > 0:
+            since = (now - timedelta(seconds=cooldown)).isoformat()
+            recent = self.repo.latest_live_action_for_username(
+                username, since=since, exclude_key=key
+            )
+            if recent:
+                raise LiveGuardError(
+                    "live_cooldown_active",
+                    f"A live collection for @{username} was started at {recent['created_at']}. "
+                    f"Duplicate live requests within {cooldown}s are blocked; open the stored "
+                    "investigation or wait before starting another live request.",
+                )
+        try:
+            self.repo.save_live_action(
+                reserved, None, username, provider.provider_id, now.isoformat()
+            )
+        except sqlite3.IntegrityError as exc:
+            raise LiveGuardError(
+                "duplicate_live_request",
+                "Duplicate live request detected; no provider call was made.",
+            ) from exc
+        return max(1, int(limits["effective_max_requests"])), reserved
+
+    def _record_live_action(
+        self,
+        key: str,
+        investigation_id: str,
+        username: str,
+        provider_id: Optional[str],
+    ) -> None:
+        # The row is already reserved before the network call; attach the new
+        # investigation ID when available. No response data is stored here.
+        try:
+            with self.repo.transaction() as conn:
+                conn.execute(
+                    "UPDATE live_action_log SET investigation_id = ?, provider = COALESCE(provider, ?) "
+                    "WHERE idempotency_key = ?",
+                    (investigation_id, provider_id, key),
+                )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning("live_action_update_failed", extra={"key": key})
 
     # ------------------------------------------------------------------
     # Collection run
     # ------------------------------------------------------------------
     def _run_collection(
-        self, investigation: Investigation, *, provider_id: Optional[str] = None
+        self,
+        investigation: Investigation,
+        *,
+        provider_id: Optional[str] = None,
+        max_requests: Optional[int] = None,
     ) -> InvestigationOutcome:
         started = utc_now()
         run = CollectionRun(
@@ -156,8 +315,9 @@ class CollectionService:
         causes: dict[str, ProviderError] = {}
         for provider in candidates:
             try:
+                collect_kwargs = {"max_requests": max_requests} if max_requests is not None else {}
                 collection = provider.collect_username(
-                    investigation.target_username, limit=investigation.requested_limit
+                    investigation.target_username, limit=investigation.requested_limit, **collect_kwargs
                 )
                 with ExitStack() as rollback:
                     with self.repo.transaction() as conn:

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from ..application import Application
+from ..collection.service import LiveGuardError
 from ..config import APP_NAME, APP_VERSION, SCHEMA_VERSION
 from ..models.entities import TFModel
 from ..reporting import export_formats
@@ -22,10 +23,15 @@ class InvestigationCreate(TFModel):
     target_url: Optional[str] = Field(default=None, max_length=2048)
     scope: Optional[str] = Field(default=None, max_length=2000)
     provider_id: Optional[str] = Field(default=None, max_length=128)
+    idempotency_key: Optional[str] = Field(
+        default=None, max_length=200,
+        description="Optional client key; a repeated live submission is rejected with 409.",
+    )
 
 
 class CollectRequest(TFModel):
     provider_id: Optional[str] = Field(default=None, max_length=128)
+    idempotency_key: Optional[str] = Field(default=None, max_length=200)
 
 
 def _app(request: Request) -> Application:
@@ -80,7 +86,12 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
                 target_url=payload.target_url,
                 scope=payload.scope,
                 provider_id=payload.provider_id,
+                idempotency_key=payload.idempotency_key,
             )
+        except LiveGuardError as exc:
+            raise HTTPException(
+                status_code=409, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         data = outcome.model_dump(mode="json")
@@ -90,12 +101,38 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
     @app.get("/api/v1/investigations")
     def list_investigations(request: Request) -> dict[str, Any]:
         application = _app(request)
-        investigations = []
-        for investigation in application.repository.list_investigations():
-            item = investigation.model_dump(mode="json")
-            item["records_collected"] = application.repository.counts(investigation.investigation_id)
-            investigations.append(item)
-        return {"schema_version": SCHEMA_VERSION, "investigations": investigations}
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "investigations": application.investigation_summaries(),
+        }
+
+    # ------------------------------------------------------------------
+    # Read-only preflight and credit endpoints (never call a provider).
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/preflight")
+    def preflight(
+        request: Request,
+        username: str = Query(..., min_length=1, max_length=2048),
+        limit: int = Query(default=10, ge=1, le=100),
+        provider_id: Optional[str] = Query(default=None, max_length=128),
+    ) -> dict[str, Any]:
+        application = _app(request)
+        try:
+            return application.credit_preflight(
+                username, limit=limit, provider_id=provider_id
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/v1/credits")
+    def credits(request: Request) -> dict[str, Any]:
+        return _app(request).credit_ledger()
+
+    @app.get("/api/v1/investigations/{investigation_id}/credits")
+    def investigation_credits(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return application.recorded_credits(investigation_id)
 
     @app.get("/api/v1/investigations/{investigation_id}")
     def get_investigation(investigation_id: str, request: Request) -> dict[str, Any]:
@@ -107,22 +144,55 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
     def get_report(investigation_id: str, request: Request) -> dict[str, Any]:
         return get_investigation(investigation_id, request)
 
-    @app.get("/api/v1/investigations/{investigation_id}/graph")
-    def get_graph(investigation_id: str, request: Request) -> dict[str, Any]:
+    @app.get("/api/v1/investigations/{investigation_id}/profiles")
+    def get_profiles(investigation_id: str, request: Request) -> dict[str, Any]:
         application = _app(request)
         _require_investigation(request, investigation_id)
-        return application.report(investigation_id)["graph"]
+        return application.profiles(investigation_id)
+
+    @app.get("/api/v1/investigations/{investigation_id}/posts")
+    def get_posts(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return application.posts(investigation_id)
+
+    @app.get("/api/v1/investigations/{investigation_id}/analysis")
+    def get_analysis(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return application.analysis_bundle(investigation_id)
+
+    @app.get("/api/v1/investigations/{investigation_id}/findings")
+    def get_findings(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return application.findings_bundle(investigation_id)
+
+    @app.get("/api/v1/investigations/{investigation_id}/graph")
+    def get_graph(
+        investigation_id: str,
+        request: Request,
+        mode: Literal["corrected", "original", "comparison"] = Query(default="corrected"),
+    ) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        bundle = application.graph_bundle(investigation_id, mode=mode)
+        if mode == "comparison":
+            return {
+                "investigation_id": investigation_id,
+                "mode": mode,
+                "corrected": bundle["corrected"],
+                "original": bundle["original"],
+                "corrections_applied": bundle["corrections_applied"],
+                "corrections": bundle["corrections"],
+            }
+        return bundle["graph"]
 
     @app.get("/api/v1/investigations/{investigation_id}/evidence")
     def list_evidence(investigation_id: str, request: Request) -> dict[str, Any]:
         application = _app(request)
         _require_investigation(request, investigation_id)
-        report = application.report(investigation_id)
-        return {
-            "investigation_id": investigation_id,
-            "evidence": report["evidence"],
-            "integrity": report["evidence_integrity"],
-        }
+        return application.evidence_bundle(investigation_id)
 
     @app.get("/api/v1/investigations/{investigation_id}/evidence/{evidence_id}")
     def get_evidence_file(investigation_id: str, evidence_id: str, request: Request) -> FileResponse:
@@ -154,13 +224,53 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         _require_investigation(request, investigation_id)
         try:
             outcome = application.collection.recollect(
-                investigation_id, provider_id=payload.provider_id if payload else None
+                investigation_id,
+                provider_id=payload.provider_id if payload else None,
+                idempotency_key=payload.idempotency_key if payload else None,
             )
+        except LiveGuardError as exc:
+            raise HTTPException(
+                status_code=409, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Investigation not found") from exc
         return outcome.model_dump(mode="json")
+
+    @app.get("/api/v1/investigations/{investigation_id}/reports")
+    def list_generated_reports(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "investigation_id": investigation_id,
+            "regenerated": False,
+            "artifacts": application.report_artifacts(investigation_id),
+        }
+
+    @app.get("/api/v1/investigations/{investigation_id}/reports/{artifact_path:path}")
+    def download_generated_report(
+        investigation_id: str, artifact_path: str, request: Request
+    ) -> FileResponse:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        try:
+            path = application.report_artifact_path(investigation_id, artifact_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Generated report artifact not found") from exc
+        lowered = path.name.lower()
+        if lowered.endswith(".pdf"):
+            media_type = "application/pdf"
+        elif lowered.endswith(".json"):
+            media_type = "application/json"
+        elif lowered.endswith(".zip"):
+            media_type = "application/zip"
+        else:
+            media_type = "application/octet-stream"
+        return FileResponse(path, media_type=media_type, filename=path.name)
 
     @app.get("/api/v1/investigations/{investigation_id}/export")
     def export_investigation(

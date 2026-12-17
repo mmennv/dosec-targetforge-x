@@ -279,11 +279,23 @@ class XProvider(ABC):
     def provenance(self, raw: RawResponse) -> Provenance:
         """Describe the source, retrieval time and hash of a raw payload."""
 
-    def collect_username(self, username: str, limit: int = 10) -> ProviderCollection:
-        """Default orchestration for providers that support profile + posts."""
+    def collect_username(
+        self, username: str, limit: int = 10, *, max_requests: int | None = None
+    ) -> ProviderCollection:
+        """Default orchestration for providers that support profile + posts.
+
+        ``max_requests`` optionally bounds the number of provider HTTP requests
+        (profile counts as one; each timeline page counts as one). When the
+        limit is reached the collection is marked partial rather than issuing
+        more potentially billable requests.
+        """
 
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
+        if max_requests is not None and (
+            type(max_requests) is not int or not 1 <= max_requests <= 100
+        ):
+            raise ValueError("max_requests must be between 1 and 100")
         health = self.health()
         if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
             raise ProviderAccessBlocked(health.blocked_reason or health.detail)
@@ -302,7 +314,19 @@ class XProvider(ABC):
                 profile_raw=profile.raw, posts_raw=None, partial=True,
                 limitations=["Post collection is unavailable for this provider."],
             )
+        if max_requests is not None and max_requests < 2:
+            return ProviderCollection(
+                provider=self.provider_id, account=profile.account, organizations=profile.organizations,
+                profile_raw=profile.raw, posts_raw=None, partial=True, stop_reason="page_limit",
+                limitations=[
+                    f"Request limit of {max_requests} allowed the profile response only; "
+                    "no timeline request was issued."
+                ],
+            )
         state = Pagination(limit)
+        if max_requests is not None:
+            # One request is consumed by the profile response.
+            state.max_pages = max(1, max_requests - 1)
         pages: list[PostsFetch] = []
         distinct: dict[str, Post] = {}
         captures = {profile.raw.capture_id}

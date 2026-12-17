@@ -199,6 +199,19 @@ CREATE TABLE IF NOT EXISTS findings (
     created_at TEXT NOT NULL,
     PRIMARY KEY (investigation_id, finding_id)
 );
+
+-- Local guard log for deliberate live starts: prevents accidental repeat
+-- submissions with the same idempotency key and supports a short cooldown.
+-- Contains no credentials and no provider response data.
+CREATE TABLE IF NOT EXISTS live_action_log (
+    idempotency_key TEXT PRIMARY KEY,
+    investigation_id TEXT,
+    target_username TEXT NOT NULL,
+    provider TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_live_action_username
+    ON live_action_log(target_username, created_at);
 """
 
 
@@ -1065,3 +1078,56 @@ class Repository:
                     "SELECT COUNT(*) FROM evidence WHERE investigation_id = ?", (investigation_id,)
                 ).fetchone()[0],
             }
+
+    # ------------------------------------------------------------------
+    # Live-start guard log (local only; no credentials or payloads)
+    # ------------------------------------------------------------------
+    def get_live_action(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM live_action_log WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_live_action(
+        self,
+        idempotency_key: str,
+        investigation_id: Optional[str],
+        target_username: str,
+        provider: Optional[str],
+        created_at: str,
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO live_action_log
+                   (idempotency_key, investigation_id, target_username, provider, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (
+                    idempotency_key,
+                    investigation_id,
+                    target_username.casefold(),
+                    provider,
+                    created_at,
+                ),
+            )
+
+    def latest_live_action_for_username(
+        self,
+        target_username: str,
+        *,
+        since: Optional[str] = None,
+        exclude_key: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        sql = "SELECT * FROM live_action_log WHERE target_username = ?"
+        params: list[Any] = [target_username.casefold()]
+        if since is not None:
+            sql += " AND created_at >= ?"
+            params.append(since)
+        if exclude_key:
+            sql += " AND idempotency_key != ?"
+            params.append(exclude_key)
+        sql += " ORDER BY created_at DESC LIMIT 1"
+        with self.transaction() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return dict(row) if row else None

@@ -8,22 +8,35 @@ MIT-licensed pure parsing/model/identity code from Scweet v5.9.0 (see
 `THIRD_PARTY_NOTICES.md`); no Scweet transport, cookie/session or GraphQL
 client is included.
 
-> **Live X collection status: `BLOCKED`.**
-> No free, permitted live X data source is configured in this build.
-> The official X API is pay-per-use, the public embed timelines are disallowed by
-> `robots.txt`, and scraping/unofficial transports are rejected. Every built-in
-> investigation therefore records `BLOCKED` with zero accounts, posts, evidence,
-> graph nodes or findings. The software pipeline has been tested
-> with a **test-only fixture provider**; it can use a genuinely live provider only
-> after documented, permitted, zero-cost access is approved and injected through
-> `Application.build(extra_providers=[...])`.
+> **Default live provider without configuration: `BLOCKED` (`x-live-blocked`).**
+> No provider is called unless a permitted provider is configured and the user
+> explicitly starts collection. When `XFETCH_API_KEY` is present in the
+> environment (never committed; never logged or persisted), the registered
+> `xfetch-api-v1` relay becomes the live source for public profile + recent
+> posts; otherwise investigations record an honest `BLOCKED` result with zero
+> accounts, posts, evidence, graph nodes or findings. Scraping, private-account
+> access, unofficial mirrors and cookie-authenticated transports are rejected.
 >
-> Phase-2 `ScweetCompatibleProvider` (`providers/scweet_provider.py`) is a gated,
-> **unregistered** boundary around Scweet-adapted pure parsers. Without an
+> Phase-2 `ScweetCompatibleProvider` (`providers/scweet_provider.py`) remains a
+> gated, **unregistered** boundary around Scweet-adapted pure parsers. Without an
 > injected transport attesting `permitted=True`, `verified=True`,
 > `zero_cost=True`, it advertises zero capabilities and raises
-> `ProviderAccessBlocked`. No live-data test has been or can be run with this
-> build; parser tests use inline payloads only.
+> `ProviderAccessBlocked`. Parser tests use inline payloads only.
+>
+> Independent X-platform authorization for retained xfetch-derived data remains
+> an open limitation, separate from xfetch API access (see
+> [limitations](docs/limitations.md)).
+
+## Phase 13
+
+See [Unified OSINT Dashboard & End-to-End Integration](docs/phase13.md) and the
+[FastAPI read/write contract](docs/api.md#phase-13-current--readwrite-contract).
+The Streamlit workspace has 9 pages: Overview, New Investigation, Investigation
+Details, Profile & Posts, Relationship Graph, Content Intelligence, Findings &
+Exposure, Evidence & Provenance, Reports & Export. Read paths never contact a
+provider; only the confirmed form submission on New Investigation starts live
+collection, with idempotency-key, cooldown, request-limit and credit-budget
+guards. Reopening stored results spends 0 credits.
 
 ## Phase 3
 
@@ -56,7 +69,7 @@ cd "/Users/menamohamed/Documents/Default Project/dosec-targetforge-x"
 
 # 5. Run the interfaces
 .venv/bin/python -m targetforge_x.cli serve-api --port 18672        # FastAPI (docs at /docs)
-.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard
+.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard (9 pages)
 
 # 6. Run the test suite (fixture data stays in temporary dirs only)
 .venv/bin/python -m pytest
@@ -64,7 +77,11 @@ cd "/Users/menamohamed/Documents/Default Project/dosec-targetforge-x"
 
 Runtime paths default to `./data` (SQLite DB + raw evidence files) and
 `./reports` (generated exports). Override with `--data-dir`, `--db`,
-`--reports-dir` or the environment variables in `.env.example`.
+`--reports-dir` or the environment variables in `.env.example`. Optional
+live-start guards: `TARGETFORGE_MAX_REQUESTS` (default 2),
+`TARGETFORGE_CREDIT_BUDGET` (optional), `TARGETFORGE_LIVE_COOLDOWN_SECONDS`
+(default 5). Credit balances are read from retained evidence only and are never
+refreshed online.
 
 ## What works vs. what is blocked
 
@@ -73,14 +90,15 @@ Runtime paths default to `./data` (SQLite DB + raw evidence files) and
 | Provider contract, routing, capability matrix | Working | `targetforge_x/providers/`; default router has only `x-live-blocked`; `ScweetCompatibleProvider` is gated and never registered by default |
 | Scweet-adapted pure parsing / identity / offline mapping | Working (offline parser-tested only) | `collection/identity.py`, `providers/scweet_compat.py`, `providers/scweet_adapter.py`; no network transport; live-unverified |
 | Phase-2 profile/media/timestamp fields | Working | `blue_verified`, `protected`, `identity_verified`, `pinned_post_ids`, `bio_urls`, media `alt_text`, edge `observed_at` persisted, graphed, exported (nullable when absent) |
-| Live X profile / posts / post lookup / interactions / media / public metrics / replies / search | **BLOCKED** | No permitted zero-cost transport; see `docs/provider-assessment.md` |
+| Live X profile / posts collection | **BLOCKED by default; xfetch when `XFETCH_API_KEY` is set** | Public profile + recent posts via configured `xfetch-api-v1`; explicit guarded action only; third-party relay, see `docs/phase13.md` |
+| Live X search / replies / interactions / media collection | **BLOCKED** | Not supported by the configured provider contract |
 | Investigation pipeline behind the provider contract | Working (tested with a test-only fixture provider) | Normalization, SQLite persistence, deduplication, evidence hashing, graph, analysis, reports |
 | Evidence integrity (SHA-256, tamper/missing detection) | Working | `verify-evidence`, API endpoint, dashboard page |
 | Relationship graph (6 node types, 9 edge types, evidence metadata) | Working | Empty for blocked runs; interactive vis-network explorer for populated runs |
 | Content + exposure analysis | Working | `OBSERVATION`, `POTENTIAL_EXPOSURE`, `CONFIRMED_FINDING`; analyst review required |
 | JSON / CSV / evidence ZIP / PDF reporting | Working | Blocked runs produce honest `BLOCKED` exports with header-only CSV tables |
 | FastAPI service | Working | No seeded data; 404/422 handled |
-| Streamlit dashboard (8 pages) | Working | Honest empty/blocked states everywhere |
+| Streamlit dashboard (9 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested; no browser visual inspection claimed |
 | CLI | Working | `providers`, `investigate`, `list`, `show`, `report`, `verify-evidence`, `serve-api`, `serve-dashboard` |
 
 ## Deliverables map (17 items)
@@ -97,7 +115,7 @@ Runtime paths default to `./data` (SQLite DB + raw evidence files) and
 10. **Exposure analysis & finding classification** — `targetforge_x/analysis/exposure.py` (no scores, rankings or speculative private relationship inference).
 11. **Report builder & exporters (JSON, CSV, evidence ZIP, PDF)** — `targetforge_x/reporting/`.
 12. **FastAPI API** — `targetforge_x/api/app.py`.
-13. **Streamlit dashboard (8 pages) + interactive graph** — `dashboard/app.py`, `dashboard/components/graph_view.py`.
+13. **Streamlit dashboard (9 pages) + interactive graph** — `dashboard/app.py`, `dashboard/components/graph_view.py`.
 14. **CLI** — `targetforge_x/cli.py`.
 15. **Automated tests** — `tests/` (isolated tests; test-only fixture provider is never registered in production).
 16. **Documentation, notices & dependencies** — `README.md`, `docs/`, `THIRD_PARTY_NOTICES.md` (full Scweet MIT text and exact adapted files/functions), `requirements.txt`, `pyproject.toml`, `.env.example`, `.gitignore`.
@@ -122,7 +140,7 @@ dosec-targetforge-x/
 │   ├── reporting/            # report builder, JSON/CSV/ZIP/PDF exporters
 │   └── api/                  # FastAPI app factory
 ├── dashboard/
-│   ├── app.py                # Streamlit dashboard, 8 pages
+│   ├── app.py                # Streamlit dashboard, 9 pages
 │   ├── components/graph_view.py
 │   └── static/vis-network.min.js (+ license)
 ├── docs/                     # architecture, provider assessment, schema, tool reuse, API, limitations
@@ -156,5 +174,7 @@ Reports use `schema_version = "targetforge.x.integration.v1"` with
 
 This module is for defensive, academic, evidence-based OSINT. It never bypasses
 login walls, CAPTCHAs, anti-bot controls, rate limits or platform restrictions,
-and it does not use paid APIs, paid credits, paid proxies, cloud brokers or
-authenticated scraping. See `docs/limitations.md`.
+and it does not use paid proxies, cloud brokers or authenticated scraping. The
+optional xfetch relay uses account credits and requires an explicit user action;
+Phase 13 offline validation made zero provider requests and spent no credits.
+See `docs/limitations.md`.

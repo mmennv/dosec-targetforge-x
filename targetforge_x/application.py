@@ -2,18 +2,44 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
+from .collection.normalizer import validate_limit, validate_username
 from .collection.service import CollectionService, InvestigationOutcome
-from .config import Settings, get_settings
+from .config import SCHEMA_VERSION, Settings, get_settings
+from .credits import (
+    build_credit_ledger,
+    estimate_collection_cost,
+    evaluate_live_limits,
+)
 from .evidence.manager import EvidenceManager, EvidenceVerification
-from .providers.base import XProvider
+from .models import CapabilityName
+from .providers.base import ProviderError, XProvider
 from .providers.registry import build_default_router
 from .providers.routing import ProviderRouter
 from .reporting import build_report, export_formats
 from .storage.database import Repository
+
+_REPORT_ID_RE = re.compile(r"(rep_[0-9a-f]{6,})", re.IGNORECASE)
+
+
+def _artifact_format(name: str) -> str:
+    lowered = name.lower()
+    if lowered.endswith(".bundle.zip"):
+        return "bundle_zip"
+    if lowered.endswith(".bundle"):
+        return "bundle"
+    if lowered.endswith(".csv.zip"):
+        return "csv_zip"
+    if lowered.endswith(".report.json") or lowered.endswith(".json"):
+        return "json"
+    if lowered.endswith(".report.pdf") or lowered.endswith(".pdf"):
+        return "pdf"
+    return Path(lowered).suffix.lstrip(".") or "file"
 
 
 @dataclass
@@ -44,13 +70,17 @@ class Application:
         evidence = EvidenceManager(settings.evidence_dir, repository)
         router = build_default_router(extra_providers)
         collection = CollectionService(settings, repository, evidence, router)
-        return cls(
+        application = cls(
             settings=settings,
             repository=repository,
             evidence=evidence,
             router=router,
             collection=collection,
         )
+        # Local guard preflight reads the recorded credit ledger. It performs
+        # no provider call and never refreshes a balance online.
+        collection.ledger_provider = application.credit_ledger
+        return application
 
     def investigate(
         self,
@@ -60,6 +90,7 @@ class Application:
         target_url: Optional[str] = None,
         scope: Optional[str] = None,
         provider_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> InvestigationOutcome:
         return self.collection.investigate(
             username,
@@ -67,12 +98,348 @@ class Application:
             target_url=target_url,
             scope=scope,
             provider_id=provider_id,
+            idempotency_key=idempotency_key,
         )
 
     def report(self, investigation_id: str) -> dict:
         return build_report(
             self.repository, self.evidence, self.router, investigation_id
         )
+
+    # ------------------------------------------------------------------
+    # Read-only application services shared by API and dashboard.
+    # None of these methods trigger collection or refresh credits online.
+    # ------------------------------------------------------------------
+    def investigation_summaries(self) -> list[dict[str, Any]]:
+        summaries: list[dict[str, Any]] = []
+        for investigation in self.repository.list_investigations():
+            report = self.report(investigation.investigation_id)
+            usage = report["collection"]["credit_usage"]
+            summaries.append(
+                {
+                    **investigation.model_dump(mode="json"),
+                    "records_collected": report["collection"]["records_collected"],
+                    "report_status": report["report_status"],
+                    "is_complete": report["is_complete"],
+                    "evidence_integrity": report["evidence_integrity"]["status"],
+                    "latest_run": report["collection"].get("latest_run"),
+                    "credits": {
+                        "total_charged": usage.get("total_charged"),
+                        "latest_remaining": usage.get("latest_remaining"),
+                    },
+                }
+            )
+        return summaries
+
+    def credit_ledger(self) -> dict[str, Any]:
+        reports = [
+            self.report(investigation.investigation_id)
+            for investigation in self.repository.list_investigations()
+        ]
+        ledger = build_credit_ledger(reports)
+        return {"schema_version": SCHEMA_VERSION, **ledger}
+
+    def recorded_credits(self, investigation_id: str) -> dict[str, Any]:
+        report = self.report(investigation_id)
+        usage = report["collection"]["credit_usage"]
+        integrity = report["evidence_integrity"]["status"]
+        verified = integrity == "VERIFIED"
+        ledger = build_credit_ledger([report])
+        return {
+            "investigation_id": investigation_id,
+            "report_status": report["report_status"],
+            "evidence_integrity": integrity,
+            "provider": report["investigation"].get("provider"),
+            "credit_usage": usage,
+            "verified_total_charged": usage.get("total_charged") if verified else None,
+            "latest_remaining": usage.get("latest_remaining") if verified else None,
+            "last_observation": ledger.get("last_observation"),
+            "balance_refreshed_by_network": False,
+            "basis": usage.get("basis"),
+            "uncertainty": (
+                "Credits are recorded from retained evidence request metadata or response meta. "
+                "No provider call is made to refresh the balance; a newer balance may differ."
+            ),
+        }
+
+    def credit_preflight(
+        self,
+        username: str,
+        *,
+        limit: int = 10,
+        provider_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Pure local preflight for the New Investigation page (no network)."""
+
+        normalized = validate_username(username)
+        limit = validate_limit(limit)
+        if provider_id:
+            try:
+                self.router.get(provider_id)
+            except ProviderError as exc:
+                raise ValueError(str(exc)) from exc
+
+        ledger = self.credit_ledger()
+        capabilities = self.router.capability_matrix()
+        health_by_id = {item.provider_id: item for item in self.router.health_matrix()}
+        candidates = self.router.available_permitted(
+            required=(CapabilityName.PROFILE,), prefer=CapabilityName.POSTS
+        )
+        candidate_ids = [provider.provider_id for provider in candidates]
+
+        selected_cap = None
+        if provider_id:
+            selected_cap = next((c for c in capabilities if c.provider_id == provider_id), None)
+        elif candidate_ids:
+            selected_cap = next((c for c in capabilities if c.provider_id == candidate_ids[0]), None)
+        elif capabilities:
+            selected_cap = capabilities[0]
+
+        selected_id = selected_cap.provider_id if selected_cap else provider_id
+        eligible = bool(selected_id and selected_id in candidate_ids)
+        estimate = estimate_collection_cost(
+            selected_id,
+            limit=limit,
+            provider_status=selected_cap.status.value if selected_cap else None,
+            eligible=eligible,
+            source_kind=selected_cap.source_kind if selected_cap else None,
+            ledger=ledger,
+        )
+        limits = evaluate_live_limits(
+            budget_credits=self.settings.live_credit_budget,
+            max_requests=self.settings.live_max_requests,
+            estimate=estimate,
+            ledger=ledger,
+        )
+        existing = [
+            inv for inv in self.repository.list_investigations()
+            if inv.target_username.casefold() == normalized.casefold()
+        ]
+        existing_items = []
+        for inv in existing:
+            existing_items.append(
+                {
+                    **inv.model_dump(mode="json"),
+                    "records_collected": self.repository.counts(inv.investigation_id),
+                }
+            )
+        last = ledger.get("last_observation")
+        provider_options = []
+        for cap in capabilities:
+            health = health_by_id.get(cap.provider_id)
+            provider_options.append(
+                {
+                    "provider_id": cap.provider_id,
+                    "display_name": cap.display_name,
+                    "status": cap.status.value,
+                    "health_status": health.status.value if health else None,
+                    "source_kind": cap.source_kind,
+                    "eligible_for_live": cap.provider_id in candidate_ids,
+                    "blocked_reason": (health.blocked_reason if health else None),
+                    "notes": cap.notes,
+                    "limitations": cap.limitations,
+                }
+            )
+        live_possible = eligible and bool(limits["allowed"])
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "normalization": {
+                "input": username,
+                "normalized_username": normalized,
+                "canonical_profile_url": f"https://x.com/{normalized}",
+            },
+            "target_username": normalized,
+            "requested_limit": limit,
+            "providers": provider_options,
+            "provider_id": selected_id,
+            "provider_status": selected_cap.status.value if selected_cap else None,
+            "live_start_possible": live_possible,
+            "live_start_will_spend_credits": bool(
+                live_possible and (selected_cap.source_kind if selected_cap else None) != "test_fixture_only"
+            ),
+            "estimate": estimate,
+            "limits": limits,
+            "last_known_balance": (
+                {
+                    "credits_remaining": last.get("credits_remaining"),
+                    "observed_at": last.get("retrieved_at"),
+                    "provider": last.get("provider"),
+                    "endpoint": last.get("endpoint"),
+                    "investigation_id": last.get("investigation_id"),
+                    "evidence_id": last.get("evidence_id"),
+                    "verified": last.get("verified"),
+                }
+                if last
+                else None
+            ),
+            "verified_historical_consumption": ledger.get("total_verified_charged"),
+            "request_count_recorded": ledger.get("request_count", 0),
+            "balance_refreshed_by_network": False,
+            "existing_investigations": existing_items,
+            "same_username_reopen_available": bool(existing_items),
+            "permitted_scope": (
+                "Public X profile and recent public posts for the target handle only, through a "
+                "permitted provider (xfetch relay requires XFETCH_API_KEY). No private accounts, "
+                "no scraping/bypass, no unofficial mirrors, no paid operations. Data is collected "
+                "only after an explicit live-start action; reopening stored investigations never "
+                "calls a provider."
+            ),
+            "credit_warning": (
+                "Starting a live investigation can spend xfetch credits. The last recorded balance "
+                "is not refreshed online. When pricing depends on returned items the exact cost is "
+                "unknown before collection; the request limit and credit budget bound the request "
+                "count, not per-item charges. Duplicate live submissions are blocked by idempotency "
+                "key and cooldown."
+            ),
+        }
+
+    def profiles(self, investigation_id: str) -> dict[str, Any]:
+        report = self.report(investigation_id)
+        return {
+            "investigation_id": investigation_id,
+            "target_username": report["investigation"]["target_username"],
+            "report_status": report["report_status"],
+            "evidence_integrity": report["evidence_integrity"],
+            "primary_account": report["primary_account"],
+            "accounts": report["accounts"],
+            "organizations": report["organizations"],
+            "limitations": report["limitations"],
+        }
+
+    def posts(self, investigation_id: str) -> dict[str, Any]:
+        report = self.report(investigation_id)
+        corrections = report.get("analysis", {}).get("corrections") or {}
+        return {
+            "investigation_id": investigation_id,
+            "target_username": report["investigation"]["target_username"],
+            "report_status": report["report_status"],
+            "posts": report["posts"],
+            "media": report["media"],
+            "classification_summary": corrections.get("classification_summary"),
+            "post_classifications": corrections.get("post_classifications"),
+            "activity_summary": report["analysis"]["content"]["activity_summary"],
+            "evidence_integrity": report["evidence_integrity"],
+        }
+
+    def analysis_bundle(self, investigation_id: str) -> dict[str, Any]:
+        report = self.report(investigation_id)
+        return {
+            "investigation_id": investigation_id,
+            "report_status": report["report_status"],
+            "analysis": report["analysis"],
+            "findings": report["findings"],
+            "limitations": report["limitations"],
+            "analyst_review": report["analyst_review"],
+        }
+
+    def findings_bundle(self, investigation_id: str) -> dict[str, Any]:
+        report = self.report(investigation_id)
+        return {
+            "investigation_id": investigation_id,
+            "report_status": report["report_status"],
+            "classifications": report["analysis"]["exposure"]["classifications"],
+            "findings": report["findings"],
+            "analyst_review": report["analyst_review"],
+            "method": report["analysis"]["exposure"].get("method"),
+            "evidence_integrity": report["evidence_integrity"],
+        }
+
+    def graph_bundle(self, investigation_id: str, mode: str = "corrected") -> dict[str, Any]:
+        if mode not in {"corrected", "original", "comparison"}:
+            raise ValueError("graph mode must be corrected, original or comparison")
+        report = self.report(investigation_id)
+        corrected = report["graph"]
+        original = report.get("graph_original", corrected)
+        corrections = report.get("analysis", {}).get("corrections")
+        if mode == "original":
+            return {
+                "investigation_id": investigation_id,
+                "mode": "original",
+                "graph": original,
+                "corrections_applied": False,
+                "corrections": None,
+            }
+        if mode == "comparison":
+            return {
+                "investigation_id": investigation_id,
+                "mode": "comparison",
+                "corrected": corrected,
+                "original": original,
+                "corrections_applied": bool(corrections and corrections.get("applied")),
+                "corrections": corrections,
+            }
+        return {
+            "investigation_id": investigation_id,
+            "mode": "corrected" if corrections else "original",
+            "graph": corrected,
+            "corrections_applied": bool(corrections and corrections.get("applied")),
+            "corrections": corrections,
+        }
+
+    def evidence_bundle(self, investigation_id: str) -> dict[str, Any]:
+        report = self.report(investigation_id)
+        return {
+            "investigation_id": investigation_id,
+            "report_status": report["report_status"],
+            "evidence": report["evidence"],
+            "integrity": report["evidence_integrity"],
+            "coverage": report["coverage"],
+        }
+
+    def report_artifacts(self, investigation_id: str) -> list[dict[str, Any]]:
+        """List already generated local report artifacts. Never regenerates."""
+
+        if self.repository.get_investigation(investigation_id) is None:
+            raise KeyError(investigation_id)
+        base = (self.settings.reports_dir / investigation_id).resolve()
+        if not base.is_dir():
+            return []
+        items: list[dict[str, Any]] = []
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(base)
+            if any(part.startswith(".") for part in relative.parts):
+                continue
+            resolved = path.resolve()
+            if not resolved.is_relative_to(base):
+                continue
+            stat = resolved.stat()
+            display = relative.as_posix()
+            match = _REPORT_ID_RE.search(display)
+            fmt = _artifact_format(resolved.name)
+            extracted_bundle = ".bundle/" in display
+            items.append(
+                {
+                    "investigation_id": investigation_id,
+                    "relative_path": display,
+                    "file_name": resolved.name,
+                    "format": fmt,
+                    "deliverable": fmt in {"json", "pdf", "csv_zip", "bundle_zip"}
+                    and not extracted_bundle,
+                    "report_id": match.group(1) if match else None,
+                    "archived_under": relative.parts[0] if len(relative.parts) > 1 else None,
+                    "byte_size": stat.st_size,
+                    "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                }
+            )
+        return items
+
+    def report_artifact_path(self, investigation_id: str, relative_path: str) -> Path:
+        """Resolve an existing generated artifact safely (no traversal)."""
+
+        if self.repository.get_investigation(investigation_id) is None:
+            raise KeyError(investigation_id)
+        requested = (relative_path or "").strip().lstrip("/")
+        if not requested or "\x00" in requested or ".." in Path(requested).parts:
+            raise ValueError("Invalid report artifact path")
+        base = (self.settings.reports_dir / investigation_id).resolve()
+        candidate = (base / requested).resolve()
+        if not candidate.is_relative_to(base) or not candidate.is_file():
+            raise FileNotFoundError(relative_path)
+        if any(part.startswith(".") for part in candidate.relative_to(base).parts):
+            raise FileNotFoundError(relative_path)
+        return candidate
 
     def verify_evidence(self, investigation_id: str) -> list[EvidenceVerification]:
         if self.repository.get_investigation(investigation_id) is None:

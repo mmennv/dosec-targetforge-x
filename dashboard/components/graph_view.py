@@ -278,11 +278,15 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     const e = rawEdgeById[id];
     if (!e) return;
     const cls = e.category === "verified_affiliation" ? "ok" : (e.category === "declared_affiliation" ? "warn" : "");
+    const derived = graph.metadata && graph.metadata.edge_verification === "derived_interpretation";
+    const notes = (e.properties && Array.isArray(e.properties.attribution_notes)) ? e.properties.attribution_notes : [];
     document.getElementById("detailBody").innerHTML =
       '<div class="detail-title">' + esc(e.label || e.type) + '</div>' +
       '<div class="detail-sub">' + esc(e.source) + ' &rarr; ' + esc(e.target) + '</div>' +
       '<div><span class="pill ' + cls + '">' + esc(CATEGORY_LABELS[e.category] || e.category) + '</span>' +
-      '<span class="pill">' + esc(e.verification_status) + '</span></div>' +
+      '<span class="pill">' + esc(e.verification_status) + '</span>' +
+      (derived ? '<span class="pill warn">derived interpretation · not analyst verification</span>' : '') + '</div>' +
+      (notes.length ? '<div class="kv"><b>Attribution notes</b><div class="v">' + notes.map(function(n) { return '• ' + esc(n); }).join('<br/>') + '</div></div>' : '') +
       '<div class="kv"><b>Source published at</b><div class="v">' + esc(e.source_published_at || "not returned") + '</div></div>' +
       '<div class="kv"><b>Observed at</b><div class="v">' + esc(e.observed_at || "unknown") + '</div></div>' +
       '<div class="kv"><b>Retrieved at</b><div class="v">' + esc(e.retrieved_at || "not returned") + '</div></div>' +
