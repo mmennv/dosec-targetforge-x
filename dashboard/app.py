@@ -2081,7 +2081,9 @@ def page_graph(app: Application, report: Optional[dict[str, Any]], selected: Opt
                 "original": o_meta.get("every_edge_has_evidence"),
             }
         )
-        _dataframe(rows)
+        # Counts, verification labels and flags share each comparison column.
+        # Format the display copy consistently before Arrow infers its types.
+        _dataframe([{key: display_value(value) for key, value in row.items()} for row in rows])
         for note in corrections.get("notes") or []:
             st.caption(f"• {note}")
         return

@@ -627,6 +627,10 @@ def test_dashboard_all_pages_use_real_historical_data_and_reruns_never_hit_netwo
     graph_radio = next(r for r in at.radio if "Original stored derivation" in r.options)
     graph_radio.set_value("comparison").run()
     assert not at.exception
+    comparison = at.dataframe[0].value.set_index("metric")
+    assert comparison.loc["nodes", "corrected"] == "27"
+    assert comparison.loc["edge verification", "original"] == "persisted_evidence_assertions"
+    assert comparison.loc["every edge has evidence", "corrected"] == "true"
     graph_radio = next(r for r in at.radio if "Original stored derivation" in r.options)
     graph_radio.set_value("corrected").run()
     assert not at.exception
