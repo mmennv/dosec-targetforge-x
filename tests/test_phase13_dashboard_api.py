@@ -1016,3 +1016,59 @@ def test_credit_estimate_is_explicit_when_unknown_and_zero_when_blocked_or_fixtu
     assert unverified["total_verified_charged"] is None
     assert unverified["latest_remaining"] is None
     assert unverified["observations"][0]["verified"] is False
+
+
+def test_dashboard_fresh_confirmation_for_changed_request(historical: HistoricalEnv, monkeypatch):
+    monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
+    at = _dashboard(historical, monkeypatch)
+    at.session_state["page_selector"] = "New Investigation"
+    at.run()
+    at.text_input(key="new_username").set_value("https://x.com/jack").run()
+    assert any("<b>Input</b>" in m.value and ">https://x.com/jack</span>" in m.value
+               and ">@jack</span>" in m.value for m in at.markdown)
+    for widget_key, value in (("new_limit", 8), ("new_scope", "Review"), ("new_username", "jack2")):
+        at.checkbox(key="new_live_confirm").check().run()
+        assert not next(b for b in at.button if b.label.startswith("Start live investigation")).disabled
+        widget = next(w for w in [*at.number_input, *at.text_area, *at.text_input] if w.key == widget_key)
+        widget.set_value(value).run()
+        assert not at.exception
+        assert not at.checkbox(key="new_live_confirm").value
+        assert next(b for b in at.button if b.label.startswith("Start live investigation")).disabled
+    at.checkbox(key="new_live_confirm").check().run()
+    at.selectbox(key="new_provider").set_value("x-live-blocked").run()
+    assert not at.exception
+    assert not any(w.key == "new_live_confirm" for w in at.checkbox)
+    at.selectbox(key="new_provider").set_value("xfetch-api-v1").run()
+    assert not at.exception
+    assert not at.checkbox(key="new_live_confirm").value
+    assert historical.net_calls == []
+
+
+def test_dashboard_blocked_provider_and_invalid_input(historical: HistoricalEnv, monkeypatch):
+    monkeypatch.delenv("XFETCH_API_KEY", raising=False)
+    at = _dashboard(historical, monkeypatch)
+    at.session_state["page_selector"] = "New Investigation"
+    at.run()
+    at.text_input(key="new_username").set_value("https://x.com/jack").run()
+    assert not at.exception
+    assert at.selectbox(key="new_provider").value == "x-live-blocked"
+    assert not any(w.key == "new_live_confirm" for w in at.checkbox)
+    assert any("<b>Input</b>" in m.value and m.value.count("https://x.com/jack") == 2 for m in at.markdown)
+    assert any(b.label.startswith("Open stored (0 credits)") for b in at.button)
+    at.text_input(key="new_username").set_value("invalid handle").run()
+    assert not at.exception and at.error
+    assert not any(b.label.startswith(("Open stored", "Start live", "Record investigation")) for b in at.button)
+    assert historical.net_calls == []
+
+
+def test_dashboard_filters_use_corrected_post_kinds(historical: HistoricalEnv, monkeypatch):
+    at = _dashboard(historical, monkeypatch)
+    at.session_state["page_selector"] = "Profile & Posts"
+    at.run()
+    for kind, count in (("repost", 5), ("quote", 1), ("repost_of_quote", 4), ("All", 10)):
+        at.selectbox(key=f"post_kind_{HIST_ID}").set_value(kind).run()
+        assert not at.exception
+        assert any(f"Showing {count} of 10" in c.value for c in at.caption)
+    at.text_input(key=f"post_query_{HIST_ID}").set_value("no-matching-post-expected").run()
+    assert any("Showing 0 of 10" in c.value for c in at.caption)
+    assert historical.net_calls == []

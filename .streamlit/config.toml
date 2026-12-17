@@ -1,0 +1,14 @@
+# DoSec TargetForge dashboard theme — explicit light main canvas with a dark
+# sidebar styled in dashboard/app.py. Setting an explicit base prevents
+# Streamlit from inheriting a dark OS/browser preference (which previously
+# produced light text on our light main-content background).
+[theme]
+base = "light"
+primaryColor = "#1d4ed8"
+backgroundColor = "#f3f6fb"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#0f172a"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"

@@ -16,6 +16,7 @@ Reopening an existing investigation is always local and spends no credits.
 from __future__ import annotations
 
 import html
+import json
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -65,62 +66,547 @@ STATUS_META: dict[str, tuple[str, str, str]] = {
     "FAILED_INTEGRITY": ("danger", "Integrity check failed", "FAILED"),
 }
 
+# Semantic palette shared by Altair charts and HTML status elements. Values are
+# chosen for AA contrast on white chart/card surfaces.
+STATUS_LABELS = {
+    "FULL_LIVE_SUCCESS": "Full live success",
+    "PARTIAL_LIVE_SUCCESS": "Partial live success",
+    "BLOCKED": "Blocked",
+    "FAILED": "Failed",
+    "EVIDENCE_INTEGRITY_FAILED": "Evidence integrity failed",
+    "NO_LIVE_DATA": "No live data",
+    "RUNNING": "Running",
+}
+STATUS_COLORS = {
+    "FULL_LIVE_SUCCESS": "#15803d",
+    "PARTIAL_LIVE_SUCCESS": "#b45309",
+    "BLOCKED": "#b91c1c",
+    "FAILED": "#b91c1c",
+    "EVIDENCE_INTEGRITY_FAILED": "#b91c1c",
+    "NO_LIVE_DATA": "#475569",
+    "RUNNING": "#1d4ed8",
+}
+KIND_LABELS = {
+    "original": "Original",
+    "repost": "Repost",
+    "quote": "Quote",
+    "repost_of_quote": "Repost of quote",
+    "reply": "Reply",
+    "unclassified": "Unclassified",
+}
+KIND_COLORS = {
+    "original": "#2563eb",
+    "repost": "#0369a1",
+    "quote": "#7c3aed",
+    "repost_of_quote": "#b45309",
+    "reply": "#047857",
+    "unclassified": "#64748b",
+}
+CHART_AXIS = alt.Axis(
+    labelColor="#334155",
+    titleColor="#0f172a",
+    gridColor="#e2e8f0",
+    domainColor="#cbd5e1",
+    tickColor="#cbd5e1",
+    labelFontSize=11,
+    titleFontSize=11,
+    titleFontWeight="bold",
+    titlePadding=10,
+    labelPadding=4,
+)
+
+
+def _style_chart(chart: alt.TopLevelMixin) -> alt.TopLevelMixin:
+    """Apply the single light chart theme used by every dashboard page."""
+
+    return (
+        chart.properties(background="#ffffff")
+        .configure(background="#ffffff")
+        .configure_view(strokeOpacity=0)
+        .configure_axis(**CHART_AXIS.to_dict())
+        .configure_legend(
+            labelColor="#334155",
+            titleColor="#0f172a",
+            titleFontWeight="bold",
+            labelFontSize=11,
+            titleFontSize=11,
+            padding=8,
+        )
+        .configure_title(color="#0f172a", fontWeight="bold", anchor="start")
+    )
+
+
+def _show_chart(chart: alt.TopLevelMixin) -> None:
+    st.altair_chart(_style_chart(chart), width="stretch", theme=None)
+
+
+def _kind_scale(domain: list[str]) -> alt.Scale:
+    return alt.Scale(
+        domain=domain,
+        range=[KIND_COLORS.get(kind, "#64748b") for kind in domain],
+    )
+
+
+def _status_scale(domain: list[str]) -> alt.Scale:
+    return alt.Scale(
+        domain=domain,
+        range=[STATUS_COLORS.get(status, "#475569") for status in domain],
+    )
+
+
+def _compact_urls(urls: list[str], *, limit: int = 2) -> str:
+    """Render source links compactly while keeping the full URL accessible."""
+
+    if not urls:
+        return '<span class="tf-muted">None</span>'
+    shown = []
+    for index, url in enumerate(urls[:limit], start=1):
+        label = "Source" if len(urls) == 1 else f"Source {index}"
+        display = str(url)
+        if len(display) > 58:
+            display = display[:55] + "…"
+        shown.append(
+            f'<a class="tf-url" href="{_esc(url)}" target="_blank" rel="noopener noreferrer" '
+            f'title="{_esc(url)}">{_esc(label)} — {_esc(display)}</a>'
+        )
+    if len(urls) > limit:
+        shown.append(f'<span class="tf-muted">+{len(urls) - limit} more in Technical details</span>')
+    return "<br/>".join(shown)
+
+
 _CSS = """
 <style>
   :root {
     --tf-ink: #0f172a;
-    --tf-muted: #64748b;
-    --tf-border: #e2e8f0;
+    --tf-body: #1e293b;
+    --tf-muted: #475569;
+    --tf-subtle: #64748b;
+    --tf-border: #d8e0ea;
+    --tf-border-strong: #cbd5e1;
     --tf-card: #ffffff;
-    --tf-bg: #f6f8fb;
+    --tf-card-alt: #f8fafc;
+    --tf-bg: #f3f6fb;
     --tf-accent: #1d4ed8;
+    --tf-accent-soft: #eff6ff;
+    --tf-sidebar: #0b1220;
+    --tf-sidebar-card: #111c2f;
+    --tf-sidebar-ink: #e2e8f0;
+    --tf-sidebar-muted: #cbd5e1;
+    --tf-sidebar-border: #243247;
+    --tf-success-bg: #dcfce7;
+    --tf-success-ink: #14532d;
+    --tf-warning-bg: #fef3c7;
+    --tf-warning-ink: #78350f;
+    --tf-danger-bg: #fee2e2;
+    --tf-danger-ink: #7f1d1d;
+    --tf-info-bg: #dbeafe;
+    --tf-info-ink: #1e3a8a;
   }
-  .stApp { background: var(--tf-bg); }
-  .block-container { padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1420px; }
-  h1, h2, h3 { letter-spacing: -0.01em; }
+
+  /* Tell Streamlit which palette to use for native widgets and the main
+     scroll container. The same values live in .streamlit/config.toml. */
+  .stApp, [data-testid="stAppViewContainer"] {
+    background: var(--tf-bg) !important;
+    color: var(--tf-ink) !important;
+  }
+  [data-testid="stMain"] { background: transparent !important; color: var(--tf-ink) !important; }
+  [data-testid="stHeader"] { background: rgba(243, 246, 251, 0.92) !important; }
+  [data-testid="stToolbar"] { color: var(--tf-ink) !important; }
+  .block-container { padding-top: 4.5rem; padding-bottom: 3rem; max-width: 1440px; }
+
+  h1, h2, h3, h4, h5, h6 { letter-spacing: -0.01em; color: var(--tf-ink); }
+  [data-testid="stMarkdownContainer"] { color: var(--tf-body); }
+  [data-testid="stMarkdownContainer"] p,
+  [data-testid="stMarkdownContainer"] li,
+  [data-testid="stMarkdownContainer"] blockquote { color: var(--tf-body); }
+  [data-testid="stMarkdownContainer"] h1,
+  [data-testid="stMarkdownContainer"] h2,
+  [data-testid="stMarkdownContainer"] h3,
+  [data-testid="stMarkdownContainer"] h4 { color: var(--tf-ink); }
+  [data-testid="stMarkdownContainer"] strong { color: var(--tf-ink); }
+  [data-testid="stCaptionContainer"] { color: var(--tf-muted) !important; opacity: 1 !important; }
+  [data-testid="stCaptionContainer"] code { color: #1e40af; background: #e0eaff; }
+  [data-testid="stSidebar"] [data-testid="stCaptionContainer"] code {
+    color: #dbeafe; background: var(--tf-sidebar-border);
+  }
+  [data-testid="stSidebarCollapseButton"] button * { color: var(--tf-sidebar-ink) !important; }
+  [data-testid="stSidebar"] label:has(input:focus-visible) {
+    outline: 2px solid #93c5fd; outline-offset: 1px;
+  }
+  [data-testid="stCaptionContainer"] p { color: var(--tf-muted) !important; }
+  [data-testid="stSubheader"] { color: var(--tf-ink) !important; }
+
+  /* Widget labels, inputs, tabs, expanders, alerts and metrics: central fixes
+     so every Streamlit surface uses the deliberate foreground palette. */
+  [data-testid="stWidgetLabel"] label,
+  [data-testid="stWidgetLabel"] p,
+  label[data-testid="stWidgetLabel"] {
+    color: var(--tf-ink) !important;
+    font-weight: 600 !important;
+    opacity: 1 !important;
+  }
+  [data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="textarea"] {
+    background: #ffffff !important;
+    border-color: var(--tf-border-strong) !important;
+  }
+  [data-baseweb="input"] input,
+  [data-baseweb="base-input"] input,
+  [data-baseweb="textarea"] textarea {
+    color: var(--tf-ink) !important;
+    background: #ffffff !important;
+    caret-color: var(--tf-accent) !important;
+  }
+  [data-baseweb="input"] input::placeholder,
+  [data-baseweb="textarea"] textarea::placeholder { color: #64748b !important; opacity: 1 !important; }
+  [data-baseweb="select"] > div {
+    background: #ffffff !important;
+    border-color: var(--tf-border-strong) !important;
+    color: var(--tf-ink) !important;
+  }
+  [data-baseweb="select"] span, [data-baseweb="select"] div { color: var(--tf-ink); }
+  [data-baseweb="popover"] [role="listbox"] { background: #ffffff !important; }
+  [role="option"] { color: var(--tf-ink) !important; background: #ffffff !important; }
+  [role="option"]:hover, [role="option"][aria-selected="true"] { background: var(--tf-accent-soft) !important; }
+
+  button[data-baseweb="tab"] { color: var(--tf-muted) !important; background: transparent !important; }
+  button[data-baseweb="tab"] p { color: inherit !important; font-weight: 600; }
+  button[data-baseweb="tab"][aria-selected="true"] { color: var(--tf-accent) !important; }
+  button[data-baseweb="tab"]:hover { color: var(--tf-ink) !important; }
+  div[data-baseweb="tab-highlight"] { background-color: var(--tf-accent) !important; }
+  div[data-baseweb="tab-border"] { background-color: var(--tf-border) !important; }
+
+  [data-testid="stExpander"] {
+    background: var(--tf-card) !important;
+    border: 1px solid var(--tf-border) !important;
+    border-radius: 10px !important;
+    overflow: hidden;
+  }
+  [data-testid="stExpander"] summary,
+  [data-testid="stExpander"] details > summary {
+    background: var(--tf-card-alt) !important;
+    color: var(--tf-ink) !important;
+    padding: 0.65rem 0.85rem !important;
+  }
+  [data-testid="stExpander"] summary p,
+  [data-testid="stExpander"] summary span,
+  [data-testid="stExpander"] summary div { color: var(--tf-ink) !important; font-weight: 600; }
+  [data-testid="stExpander"] summary:hover { background: var(--tf-accent-soft) !important; }
+  [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+    background: var(--tf-card) !important;
+    color: var(--tf-body) !important;
+  }
+
+  [data-testid="stMetric"] { background: transparent !important; }
+  [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] p {
+    color: var(--tf-muted) !important;
+    font-weight: 600 !important;
+    opacity: 1 !important;
+  }
+  [data-testid="stMetricValue"] { color: var(--tf-ink) !important; }
+  [data-testid="stMetricDelta"] { color: var(--tf-muted) !important; }
+  [data-testid="stMetricLabel"] { overflow: visible !important; }
+  [data-testid="stMetricLabel"] .stMarkdownEllipsis,
+  [data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"] {
+    overflow: visible !important; text-overflow: clip !important; white-space: normal !important;
+  }
+  [data-testid="stMetricLabel"] p {
+    font-size: .8rem !important; line-height: 1.3 !important;
+    white-space: normal !important; overflow: visible !important; text-overflow: clip !important;
+  }
+  [data-testid="stMetricValue"] {
+    font-size: clamp(1.25rem, 2.2vw, 1.85rem) !important;
+    line-height: 1.2 !important; white-space: normal !important;
+    overflow: visible !important; text-overflow: clip !important;
+  }
+
+  [data-testid="stAlert"] { border-radius: 10px !important; }
+  [data-testid="stAlert"] [data-testid="stMarkdownContainer"] p,
+  [data-testid="stAlert"] p { color: #0f172a !important; }
+
+  .stButton > button, .stDownloadButton > button,
+  [data-testid="stBaseButton-secondary"] {
+    color: var(--tf-ink) !important;
+    background: #ffffff !important;
+    border: 1px solid var(--tf-border-strong) !important;
+    border-radius: 9px !important;
+    font-weight: 600 !important;
+  }
+  .stButton > button:hover, .stDownloadButton > button:hover,
+  [data-testid="stBaseButton-secondary"]:hover {
+    color: var(--tf-accent) !important;
+    background: var(--tf-accent-soft) !important;
+    border-color: #93c5fd !important;
+  }
+  .stButton > button[kind="primary"],
+  [data-testid="stBaseButton-primary"],
+  button[kind="primaryFormSubmit"] {
+    color: #ffffff !important;
+    background: var(--tf-accent) !important;
+    border-color: var(--tf-accent) !important;
+  }
+  .stButton > button[kind="primary"]:hover,
+  [data-testid="stBaseButton-primary"]:hover { background: #1e40af !important; border-color: #1e40af !important; }
+  /* Markdown nested in buttons otherwise inherits the body foreground. */
+  button [data-testid="stMarkdownContainer"], button [data-testid="stMarkdownContainer"] p {
+    color: inherit !important;
+  }
+  [class*="st-key-reopen_"] button {
+    color: var(--tf-success-ink) !important; background: var(--tf-success-bg) !important;
+    border-color: #15803d !important;
+  }
+  [class*="st-key-reopen_"] button:hover { background: #bbf7d0 !important; }
+  button[kind="primaryFormSubmit"]:disabled,
+  button[kind="secondaryFormSubmit"]:disabled,
+  .stButton > button:disabled, .stDownloadButton > button:disabled,
+  [data-testid="stBaseButton-secondary"]:disabled, [data-testid="stBaseButton-primary"]:disabled {
+    background: #e2e8f0 !important;
+    color: var(--tf-muted) !important;
+    border-color: #cbd5e1 !important;
+    opacity: 1 !important;
+    cursor: not-allowed !important;
+  }
+  button:focus-visible, [role="button"]:focus-visible, input:focus-visible,
+  textarea:focus-visible, [data-baseweb="select"]:focus-within,
+  summary:focus-visible, a:focus-visible {
+    outline: 2px solid #2563eb !important;
+    outline-offset: 2px !important;
+  }
+
+  [data-testid="stJson"] {
+    background: var(--tf-card-alt) !important;
+    color: var(--tf-ink) !important;
+    border: 1px solid var(--tf-border) !important;
+    border-radius: 8px !important;
+  }
+  [data-testid="stCode"], .stCode { background: #0f172a !important; border-radius: 8px !important; }
+  [data-testid="stCode"] code, [data-testid="stCode"] pre, .stCode code, .stCode pre {
+    color: #e2e8f0 !important;
+    background: transparent !important;
+  }
+  [data-testid="stMarkdownContainer"] code {
+    color: #0f172a;
+    background: #e8eef7;
+    padding: 0.1rem 0.32rem;
+    border-radius: 4px;
+    font-size: 0.84em;
+  }
+
+  /* Dark sidebar — cohesive with the light main canvas. Every interactive
+     label is explicitly light so Streamlit's light theme cannot wash it out. */
+  section[data-testid="stSidebar"] {
+    background: var(--tf-sidebar) !important;
+    border-right: 1px solid var(--tf-sidebar-border) !important;
+  }
+  section[data-testid="stSidebar"] > div,
+  section[data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+    background: var(--tf-sidebar) !important;
+    color: var(--tf-sidebar-ink) !important;
+  }
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] { color: var(--tf-sidebar-ink) !important; }
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li,
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] strong,
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h1,
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2,
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h3,
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h4 { color: var(--tf-sidebar-ink) !important; }
+  section[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+  section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p { color: var(--tf-sidebar-muted) !important; }
+  section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] label,
+  section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+  section[data-testid="stSidebar"] label[data-testid="stWidgetLabel"] { color: #cbd5e1 !important; }
+  section[data-testid="stSidebar"] [data-testid="stMetricValue"] { color: #f8fafc !important; }
+  section[data-testid="stSidebar"] [data-testid="stMetricLabel"] p { color: var(--tf-sidebar-muted) !important; }
+  section[data-testid="stSidebar"] [data-baseweb="select"] > div {
+    background: var(--tf-sidebar-card) !important;
+    border-color: #334155 !important;
+    color: #f1f5f9 !important;
+  }
+  section[data-testid="stSidebar"] [data-baseweb="select"] span,
+  section[data-testid="stSidebar"] [data-baseweb="select"] div { color: #f1f5f9 !important; }
+  section[data-testid="stSidebar"] [data-baseweb="select"] svg { fill: #cbd5e1 !important; }
+  section[data-testid="stSidebar"] [role="radiogroup"] { gap: 0.08rem; }
+  section[data-testid="stSidebar"] [role="radiogroup"] label,
+  section[data-testid="stSidebar"] [data-baseweb="radio"] {
+    border-radius: 8px;
+    padding: 0.25rem 0.4rem;
+    margin: 0;
+  }
+  section[data-testid="stSidebar"] [role="radiogroup"] label:hover { background: #16233a !important; }
+  section[data-testid="stSidebar"] [role="radiogroup"] label p { color: var(--tf-sidebar-ink) !important; }
+  section[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) { background: #1e3a8a !important; }
+  section[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p { color: #ffffff !important; }
+  section[data-testid="stSidebar"] hr { border-color: var(--tf-sidebar-border) !important; }
+  section[data-testid="stSidebar"] a { color: #93c5fd !important; }
+
+  /* Reusable dashboard components */
   .tf-hero {
-    padding: 1.15rem 1.35rem; border: 1px solid var(--tf-border); border-radius: 14px;
-    background: linear-gradient(135deg, #ffffff 0%, #eef4ff 100%); margin-bottom: 1rem;
+    padding: 1.1rem 1.3rem; border: 1px solid var(--tf-border); border-radius: 14px;
+    background: linear-gradient(135deg, #ffffff 0%, #edf3ff 100%);
+    margin-bottom: 1.05rem; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   }
-  .tf-hero h1 { margin: 0 0 .25rem 0; font-size: 1.65rem; line-height: 1.2; color: var(--tf-ink); }
-  .tf-hero p { margin: 0; color: var(--tf-muted); font-size: .95rem; line-height: 1.5; }
+  .tf-hero h1 { margin: 0 0 .28rem 0; font-size: 1.65rem; line-height: 1.2; color: var(--tf-ink); }
+  .tf-hero p { margin: 0; color: var(--tf-muted); font-size: .94rem; line-height: 1.55; }
   .tf-card {
     border: 1px solid var(--tf-border); border-radius: 12px; background: var(--tf-card);
     padding: 1rem 1.1rem; margin-bottom: .75rem;
   }
-  .tf-card h3 { margin: 0 0 .35rem 0; font-size: 1rem; }
-  .tf-muted { color: var(--tf-muted); font-size: .85rem; line-height: 1.5; }
+  .tf-card h3, .tf-card h4 { margin: 0 0 .35rem 0; color: var(--tf-ink); }
+  .tf-card p { color: var(--tf-body); }
+  .tf-muted { color: var(--tf-muted) !important; font-size: .86rem; line-height: 1.5; }
+  .tf-small { font-size: .82rem; color: var(--tf-muted); line-height: 1.5; }
+  .tf-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .78rem; color: var(--tf-ink);
+    overflow-wrap: anywhere; word-break: break-word;
+  }
+  .tf-break { overflow-wrap: anywhere; word-break: break-all; }
+  .tf-url {
+    display: inline-block; max-width: 100%; overflow-wrap: anywhere; word-break: break-all;
+    color: var(--tf-accent); text-decoration: none;
+  }
+  .tf-url:hover { text-decoration: underline; }
   .tf-pill {
     display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .62rem;
     border-radius: 999px; font-size: .76rem; font-weight: 700; letter-spacing: .02em;
     border: 1px solid transparent; line-height: 1.45; white-space: nowrap;
   }
-  .tf-pill--success { background: #dcfce7; color: #14532d; border-color: #86efac; }
-  .tf-pill--warning { background: #fef3c7; color: #78350f; border-color: #fcd34d; }
-  .tf-pill--danger { background: #fee2e2; color: #7f1d1d; border-color: #fca5a5; }
-  .tf-pill--info { background: #dbeafe; color: #1e3a8a; border-color: #93c5fd; }
+  .tf-pill--success { background: var(--tf-success-bg); color: var(--tf-success-ink); border-color: #86efac; }
+  .tf-pill--warning { background: var(--tf-warning-bg); color: var(--tf-warning-ink); border-color: #fcd34d; }
+  .tf-pill--danger { background: var(--tf-danger-bg); color: var(--tf-danger-ink); border-color: #fca5a5; }
+  .tf-pill--info { background: var(--tf-info-bg); color: var(--tf-info-ink); border-color: #93c5fd; }
   .tf-pill--neutral { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
   .tf-pill--purple { background: #ede9fe; color: #4c1d95; border-color: #c4b5fd; }
-  .tf-metric-label { color: var(--tf-muted); font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
-  .tf-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .65rem 1rem; margin: .4rem 0; }
-  .tf-kv div b { display: block; font-size: .72rem; color: var(--tf-muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: .15rem; }
-  .tf-kv div span { font-size: .88rem; color: var(--tf-ink); word-break: break-word; }
-  .tf-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; }
-  .tf-step { display: flex; gap: .6rem; align-items: flex-start; padding: .42rem 0; border-bottom: 1px dashed #e2e8f0; }
+  .tf-kv {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: .7rem 1rem; margin: .45rem 0;
+  }
+  .tf-kv div b {
+    display: block; font-size: .71rem; color: var(--tf-muted); text-transform: uppercase;
+    letter-spacing: .045em; margin-bottom: .16rem; font-weight: 700;
+  }
+  .tf-kv div span { font-size: .88rem; color: var(--tf-ink); overflow-wrap: anywhere; word-break: break-word; }
+  .tf-note {
+    border-left: 4px solid var(--tf-accent); background: var(--tf-card-alt);
+    border-radius: 0 8px 8px 0; padding: .65rem .85rem; margin: .55rem 0;
+    color: var(--tf-body); font-size: .88rem; line-height: 1.55;
+  }
+  .tf-note strong { color: var(--tf-ink); }
+  .tf-statusbar {
+    display: flex; flex-wrap: wrap; gap: .55rem; align-items: center;
+    padding: .65rem .85rem; border: 1px solid var(--tf-border); border-radius: 10px;
+    background: var(--tf-card-alt); margin-bottom: .8rem;
+  }
+  .tf-statusbar .tf-status-text { color: var(--tf-body); font-size: .86rem; }
+  .tf-step { display: flex; gap: .65rem; align-items: flex-start; padding: .48rem 0; border-bottom: 1px dashed var(--tf-border); }
   .tf-step:last-child { border-bottom: 0; }
-  .tf-step .tf-step-label { font-weight: 650; color: var(--tf-ink); font-size: .88rem; }
-  .tf-step .tf-step-detail { color: var(--tf-muted); font-size: .8rem; }
-  section[data-testid="stSidebar"] { border-right: 1px solid var(--tf-border); }
-  div[data-testid="stMetric"] { background: transparent; }
-  div[data-testid="stMetricValue"] { font-size: 1.45rem; color: var(--tf-ink); }
-  .stButton button, .stDownloadButton button { border-radius: 9px; font-weight: 600; }
+  .tf-step-label { font-weight: 650; color: var(--tf-ink); font-size: .88rem; }
+  .tf-step-detail { color: var(--tf-muted); font-size: .82rem; line-height: 1.45; }
+  .tf-timeline { margin: .3rem 0 .2rem 0; }
+  .tf-timeline-item { position: relative; display: flex; gap: .85rem; padding-bottom: 1rem; }
+  .tf-timeline-item:last-child { padding-bottom: 0; }
+  .tf-timeline-item::before {
+    content: ""; position: absolute; left: 12px; top: 26px; bottom: 0;
+    width: 2px; background: var(--tf-border);
+  }
+  .tf-timeline-item:last-child::before { display: none; }
+  .tf-timeline-dot {
+    width: 26px; height: 26px; min-width: 26px; border-radius: 50%;
+    background: var(--tf-accent); color: #ffffff; display: flex; align-items: center;
+    justify-content: center; font-size: .78rem; font-weight: 800; z-index: 1;
+  }
+  .tf-timeline-dot.done { background: #15803d; }
+  .tf-timeline-dot.warn { background: #b45309; }
+  .tf-timeline-dot.off { background: #64748b; }
+  .tf-timeline-body { flex: 1; min-width: 0; }
+  .tf-timeline-title { font-weight: 700; color: var(--tf-ink); font-size: .93rem; margin-bottom: .18rem; }
+  .tf-timeline-detail { color: var(--tf-muted); font-size: .84rem; line-height: 1.5; }
+  .tf-workflow {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: .6rem; margin: .2rem 0 .9rem 0;
+  }
+  .tf-workflow-step {
+    border: 1px solid var(--tf-border); border-radius: 10px; background: var(--tf-card);
+    padding: .65rem .75rem;
+  }
+  .tf-workflow-step .num {
+    display: inline-flex; width: 22px; height: 22px; border-radius: 50%;
+    background: var(--tf-info-bg); color: var(--tf-info-ink); align-items: center;
+    justify-content: center; font-size: .76rem; font-weight: 800; margin-bottom: .3rem;
+  }
+  .tf-workflow-step .label { display: block; color: var(--tf-ink); font-weight: 700; font-size: .84rem; }
+  .tf-workflow-step .detail { display: block; color: var(--tf-muted); font-size: .78rem; line-height: 1.4; margin-top: .15rem; }
+  .tf-post-card { border: 1px solid var(--tf-border); border-radius: 10px; padding: .8rem .9rem; margin-bottom: .65rem; background: var(--tf-card); }
+  .tf-post-head { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-bottom: .4rem; }
+  .tf-post-text { white-space: pre-wrap; color: var(--tf-body); font-size: .92rem; line-height: 1.55; margin: .35rem 0 .5rem 0; overflow-wrap: anywhere; }
+  .tf-post-meta { display: flex; flex-wrap: wrap; gap: .45rem .75rem; color: var(--tf-muted); font-size: .8rem; }
+  .tf-chip {
+    display: inline-block; border: 1px solid var(--tf-border); background: var(--tf-card-alt);
+    color: var(--tf-body); border-radius: 999px; padding: .12rem .5rem; font-size: .76rem;
+    line-height: 1.4; overflow-wrap: anywhere;
+  }
+  .tf-sha { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; overflow-wrap: anywhere; word-break: break-all; color: var(--tf-ink); }
+  .tf-empty { border: 1px dashed var(--tf-border-strong); border-radius: 10px; padding: .8rem; background: var(--tf-card-alt); color: var(--tf-muted); font-size: .88rem; }
+  .tf-report-title { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .3rem; }
+  .tf-report-title .name { color: var(--tf-ink); font-weight: 750; font-size: 1.02rem; }
+  .tf-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-top: .55rem; }
+  /* Sidebar helpers: never let the light-content component palette leak
+     into the dark sidebar. */
+  section[data-testid="stSidebar"] .tf-muted { color: var(--tf-sidebar-muted) !important; }
+  section[data-testid="stSidebar"] .tf-code { color: var(--tf-sidebar-ink) !important; }
+  section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] > div { color: var(--tf-sidebar-ink); }
+  section[data-testid="stSidebar"] .tf-side-brand {
+    padding: .1rem 0 .35rem 0; border-bottom: 1px solid var(--tf-sidebar-border);
+    margin-bottom: .35rem;
+  }
+  section[data-testid="stSidebar"] .tf-side-brand .name {
+    font-size: 1.12rem; font-weight: 800; letter-spacing: -.01em; color: #f8fafc;
+  }
+  section[data-testid="stSidebar"] .tf-side-brand .meta {
+    color: var(--tf-sidebar-muted); font-size: .78rem; line-height: 1.5; margin-top: .18rem;
+  }
+  section[data-testid="stSidebar"] [data-baseweb="radio"] p,
+  section[data-testid="stSidebar"] [role="radiogroup"] label p { font-size: .9rem; }
+  section[data-testid="stSidebar"] label[data-baseweb="radio"]:has(input:checked) p { color: #ffffff !important; font-weight: 700; }
+  section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button,
+  section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] svg,
+  section[data-testid="stSidebar"] [data-testid="collapsedControl"] svg { color: #cbd5e1 !important; fill: #cbd5e1 !important; }
+  [data-testid="stDataFrame"] { border: 1px solid var(--tf-border); border-radius: 10px; overflow: hidden; }
+  [data-testid="stExpander"] { margin-bottom: .45rem; }
+  details summary { cursor: pointer; }
+  details summary:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+
+  /* Readable post, finding and analyst-review cards */
+  .tf-post-actor { color: var(--tf-ink); font-weight: 650; font-size: .86rem; }
+  .tf-post-attribution {
+    color: var(--tf-body); background: var(--tf-card-alt); border: 1px solid var(--tf-border);
+    border-radius: 8px; padding: .4rem .55rem; font-size: .8rem; line-height: 1.5; margin: .4rem 0;
+  }
+  .tf-post-attribution strong { color: var(--tf-ink); }
+  .tf-finding-title { font-size: 1.05rem; font-weight: 750; color: var(--tf-ink); line-height: 1.35; }
+  .tf-finding-card .tf-note { margin: .55rem 0; }
+  .tf-list { margin: .3rem 0 .3rem 1.1rem; padding: 0; color: var(--tf-body); font-size: .86rem; line-height: 1.55; }
+  .tf-list li { margin: .18rem 0; }
+  .tf-review-card { border: 1px solid var(--tf-border); border-left: 4px solid var(--tf-accent); border-radius: 10px; background: var(--tf-card); padding: .85rem 1rem; margin-bottom: .7rem; }
+  .tf-review-card h4 { margin: 0 0 .35rem 0; color: var(--tf-ink); }
+  .tf-inline-label { font-size: .71rem; font-weight: 700; color: var(--tf-muted); text-transform: uppercase; letter-spacing: .045em; margin-right: .25rem; }
+  .tf-evidence-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; background: #eef2f7; border: 1px solid var(--tf-border); border-radius: 6px; padding: .1rem .38rem; color: var(--tf-ink); overflow-wrap: anywhere; display: inline-block; margin: 0 .25rem .25rem 0; }
+  .tf-workflow-step .num.done { background: var(--tf-success-bg); color: var(--tf-success-ink); }
+  .tf-workflow-step .num.warn { background: var(--tf-warning-bg); color: var(--tf-warning-ink); }
+  @media (max-width: 900px) {
+    .tf-workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   @media (max-width: 760px) {
-    .block-container { padding: 1rem .75rem 2rem .75rem; }
+    .block-container { padding: 4.5rem .75rem 2rem .75rem; }
     .tf-hero { padding: .9rem 1rem; }
     .tf-hero h1 { font-size: 1.35rem; }
+    .tf-workflow { grid-template-columns: 1fr; }
+    .tf-actions { grid-template-columns: 1fr; }
+    .tf-kv { grid-template-columns: 1fr; }
   }
 </style>
 """
+
 
 
 # ---------------------------------------------------------------------------
@@ -222,12 +708,30 @@ def _page_header(title: str, subtitle: str) -> None:
     )
 
 
-def _metric_row(items: list[tuple[str, Any, Optional[str]]]) -> None:
-    columns = st.columns(len(items))
-    for column, (label, value, help_text) in zip(columns, items):
-        with column:
-            with st.container(border=True):
-                st.metric(label, value, help=help_text)
+def _metric_row(
+    items: list[tuple[str, Any, Optional[str]]], *, per_row: Optional[int] = None
+) -> None:
+    """Render metric cards; longer rows or long unbroken labels wrap for narrow screens."""
+
+    if per_row:
+        rows = [items[index : index + per_row] for index in range(0, len(items), per_row)]
+    else:
+        longest_token = max(
+            (len(part) for label, _, _ in items for part in str(label).split()),
+            default=0,
+        )
+        if len(items) > 4:
+            rows = [items[index : index + 3] for index in range(0, len(items), 3)]
+        elif longest_token > 14 and len(items) > 1:
+            rows = [items[index : index + 2] for index in range(0, len(items), 2)]
+        else:
+            rows = [items]
+    for row in rows:
+        columns = st.columns(len(row))
+        for column, (label, value, help_text) in zip(columns, row):
+            with column:
+                with st.container(border=True):
+                    st.metric(label, value, help=help_text)
 
 
 def _dataframe(rows: list[dict[str, Any]], *, columns: Optional[list[str]] = None,
@@ -246,29 +750,37 @@ def _dataframe(rows: list[dict[str, Any]], *, columns: Optional[list[str]] = Non
 
 
 def _report_banner(report: dict[str, Any]) -> None:
+    """Compact, honest status strip instead of repeating large success banners."""
+
     status = report.get("report_status") or "UNKNOWN"
-    pill = status_pill(status)
+    integrity = (report.get("evidence_integrity") or {}).get("status") or "UNKNOWN"
     latest_run = (report.get("collection") or {}).get("latest_run") or {}
     message = latest_run.get("error_message") or ""
-    st.markdown(pill, unsafe_allow_html=True)
     if status == "FULL_LIVE_SUCCESS":
-        st.success("Full live collection for the permitted scope; retained evidence passed integrity checks.", icon="✅")
+        summary = "Stored run completed. The integrity badge reflects local checks of retained evidence."
     elif status == "PARTIAL_LIVE_SUCCESS":
-        st.warning(
-            "Partial live collection: only part of the requested dataset was retained. See coverage and limitations.",
-            icon="⚠️",
-        )
+        summary = "Partial live collection — only part of the requested dataset was retained. Review coverage and limitations."
     elif status == "BLOCKED":
-        st.warning("Live collection is blocked; no provider request was permitted and no records were fabricated.", icon="⛔")
+        summary = "Live collection is blocked — no provider request was permitted and no records were fabricated."
     elif status == "EVIDENCE_INTEGRITY_FAILED":
-        st.error(
-            "Evidence integrity verification failed. Derived graph, content and findings are withheld by the builder.",
-            icon="🚨",
-        )
+        summary = "Evidence integrity verification failed — derived graph, content and findings are withheld by the builder."
     elif status == "FAILED":
-        st.error(f"Collection failed: {message or 'see collection run details'}", icon="❌")
+        summary = f"Collection failed: {message or 'see collection run details'}"
     else:
-        st.info(f"Report status: {status}" + (f" — {message}" if message else ""), icon="ℹ️")
+        summary = f"Report status: {status}" + (f" — {message}" if message else "")
+    st.markdown(
+        f'<div class="tf-statusbar">{status_pill(status)}'
+        f'{status_pill("Integrity: " + integrity.replace("_", " "), tone="success" if integrity == "VERIFIED" else ("danger" if integrity == "FAILED" else "neutral"))}'
+        f'<span class="tf-status-text">{_esc(summary)}</span></div>',
+        unsafe_allow_html=True,
+    )
+    if status in {"BLOCKED", "FAILED", "EVIDENCE_INTEGRITY_FAILED"}:
+        if status == "EVIDENCE_INTEGRITY_FAILED":
+            st.error(summary, icon="🚨")
+        elif status == "FAILED":
+            st.error(summary, icon="❌")
+        else:
+            st.warning(summary, icon="⛔")
     if message and status not in {"FAILED", "BLOCKED"}:
         with st.expander("Latest collection message", expanded=False):
             st.write(message)
@@ -331,18 +843,20 @@ def _inject_css() -> None:
 # ---------------------------------------------------------------------------
 def _render_sidebar(app: Application) -> tuple[Optional[str], str]:
     st.sidebar.markdown(
-        '<div style="padding:.2rem 0 .6rem 0">'
-        '<div style="font-size:1.15rem;font-weight:800;letter-spacing:-.01em">DoSec TargetForge</div>'
-        f'<div class="tf-muted">X OSINT Module · v{_esc(APP_VERSION)} · <span class="tf-code">{_esc(SCHEMA_VERSION)}</span></div>'
+        '<div class="tf-side-brand">'
+        '<div class="name">DoSec TargetForge</div>'
+        f'<div class="meta">X OSINT Module · v{_esc(APP_VERSION)} · '
+        f'<span class="tf-code">{_esc(SCHEMA_VERSION)}</span></div>'
         "</div>",
         unsafe_allow_html=True,
     )
 
     investigations = app.repository.list_investigations()
     ids = [inv.investigation_id for inv in investigations]
+    short_status = {"FULL_LIVE_SUCCESS": "Full", "PARTIAL_LIVE_SUCCESS": "Partial"}
     labels = {
         inv.investigation_id: (
-            f"@{inv.target_username} · {inv.status.value} · {inv.investigation_id[-6:]}"
+            f"@{inv.target_username} · {short_status.get(inv.status.value, inv.status.value.title())} · {inv.investigation_id[-6:]}"
         )
         for inv in investigations
     }
@@ -385,7 +899,8 @@ def _render_sidebar(app: Application) -> tuple[Optional[str], str]:
     if last:
         st.sidebar.metric("Last known remaining", last.get("credits_remaining"))
         st.sidebar.caption(
-            f"Observed {format_timestamp(last.get('retrieved_at'))} · provider `{last.get('provider')}`"
+            f"Historical observation: {format_timestamp(last.get('retrieved_at'))} · "
+            f"provider `{last.get('provider')}`"
         )
         if ledger.get("total_verified_charged") is not None:
             st.sidebar.caption(
@@ -394,10 +909,10 @@ def _render_sidebar(app: Application) -> tuple[Optional[str], str]:
             )
     else:
         st.sidebar.caption("No recorded credit observation in retained verified evidence.")
-    st.sidebar.caption("Balance is read from retained evidence only — no network refresh.")
+    st.sidebar.caption("Read from retained evidence only — never refreshed online.")
 
     st.sidebar.divider()
-    st.sidebar.markdown("**Live provider health**")
+    st.sidebar.markdown("**Provider configuration**")
     for health in app.router.health_matrix():
         tone = {
             "AVAILABLE": "success",
@@ -453,10 +968,21 @@ def page_overview(app: Application, selected: Optional[str], report: Optional[di
             f"{ledger.get('total_verified_charged') if ledger.get('total_verified_charged') is not None else 'unknown'} · "
             f"{ledger.get('verified_request_count', 0)} verified request(s). No provider call refreshes this balance."
         )
+    st.markdown(
+        '<div class="tf-note"><strong>Historical observations, not live telemetry:</strong> '
+        'investigation statuses, credit balances and consumption shown here are read from retained '
+        'SQLite records and verified evidence. Nothing on this page contacts a provider or refreshes a balance.</div>',
+        unsafe_allow_html=True,
+    )
 
     # Status distribution chart from real rows
+    status_domain = [status for status, _ in sorted(status_counts.items())]
     status_rows = [
-        {"report_status": status, "investigations": count}
+        {
+            "report_status": status,
+            "status_label": STATUS_LABELS.get(status, status.replace("_", " ").title()),
+            "investigations": count,
+        }
         for status, count in sorted(status_counts.items())
     ]
     chart_col, selected_col = st.columns([1, 1.4], gap="large")
@@ -468,21 +994,21 @@ def page_overview(app: Application, selected: Optional[str], report: Optional[di
             alt.Chart(status_df)
             .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
             .encode(
-                y=alt.Y("report_status:N", title=None, sort="-x"),
-                x=alt.X("investigations:Q", title="Investigations", axis=alt.Axis(format="d")),
+                y=alt.Y("status_label:N", title=None, sort="-x"),
+                x=alt.X("investigations:Q", title="Investigations", axis=alt.Axis(format="d", tickMinStep=1)),
                 color=alt.Color(
                     "report_status:N",
-                    scale=alt.Scale(
-                        domain=[row["report_status"] for row in status_rows],
-                        range=["#16a34a", "#d97706", "#dc2626", "#64748b", "#2563eb"][: len(status_rows)],
-                    ),
+                    scale=_status_scale(status_domain),
                     legend=None,
                 ),
-                tooltip=["report_status", "investigations"],
+                tooltip=[
+                    alt.Tooltip("status_label:N", title="Report status"),
+                    alt.Tooltip("investigations:Q", title="Investigations"),
+                ],
             )
-            .properties(height=max(130, 42 * len(status_rows)))
+            .properties(height=max(150, 48 * len(status_rows)))
         )
-        st.altair_chart(chart, width="stretch")
+        _show_chart(chart)
 
     with selected_col:
         st.subheader("Selected investigation")
@@ -509,7 +1035,8 @@ def page_overview(app: Application, selected: Optional[str], report: Optional[di
                     ("Interactions", counts.get("interactions", 0), None),
                     ("Findings", counts.get("findings", 0), None),
                     ("Evidence", counts.get("evidence", 0), None),
-                ]
+                ],
+                per_row=2,
             )
             st.caption(report.get("completion_note") or "")
             if inv.get("scope"):
@@ -557,7 +1084,24 @@ def _new_form_key(username: str, limit: int, provider_id: Optional[str]) -> str:
 def page_new_investigation(app: Application) -> None:
     _page_header(
         "New Investigation",
-        "Validate a public X handle, review the credit preflight and permitted scope, then deliberately start collection. Reruns never start live collection.",
+        "Validate a public X handle, review the permitted scope and credit preflight, then explicitly choose to open stored results or start a new live collection. Reruns never start live collection.",
+    )
+    st.markdown(
+        '<div class="tf-workflow" aria-label="Four-step investigation workflow">'
+        '<div class="tf-workflow-step"><span class="num">1</span>'
+        '<span class="label">Enter target</span>'
+        '<span class="detail">Type a public @handle or x.com profile URL. Normalization happens locally only.</span></div>'
+        '<div class="tf-workflow-step"><span class="num">2</span>'
+        '<span class="label">Review normalized scope</span>'
+        '<span class="detail">Confirm the normalized handle, canonical profile URL, maximum posts and scope notes. No network call is made.</span></div>'
+        '<div class="tf-workflow-step"><span class="num">3</span>'
+        '<span class="label">Review provider &amp; credit cost</span>'
+        '<span class="detail">Check provider status and the estimate — shown only when reliable, otherwise explicitly “Estimate unavailable”. Recorded balance is historical.</span></div>'
+        '<div class="tf-workflow-step"><span class="num">4</span>'
+        '<span class="label">Open stored or deliberately start live</span>'
+        '<span class="detail">“Open Stored Investigation — 0 API Credits” is always local. “Start New Live Collection — Credits May Be Consumed” requires explicit confirmation.</span></div>'
+        '</div>',
+        unsafe_allow_html=True,
     )
     capabilities = app.router.capability_matrix()
     provider_options: list[Optional[str]] = [None] + [cap.provider_id for cap in capabilities]
@@ -565,6 +1109,7 @@ def page_new_investigation(app: Application) -> None:
     for cap in capabilities:
         provider_labels[cap.provider_id] = f"{cap.provider_id} — {cap.status.value}"
 
+    st.subheader("1 · Enter target and scope")
     input_col, limit_col, provider_col = st.columns([2.1, 1, 1.6])
     username_raw = input_col.text_input(
         "Public X username or profile URL",
@@ -583,6 +1128,7 @@ def page_new_investigation(app: Application) -> None:
     selected_provider = provider_col.selectbox(
         "Provider",
         options=provider_options,
+        index=1 if len(capabilities) == 1 else 0,
         format_func=lambda value: provider_labels.get(value, str(value)),
         key="new_provider",
         help="Choose a provider when multiple are registered; blocked providers cannot collect.",
@@ -593,6 +1139,31 @@ def page_new_investigation(app: Application) -> None:
         placeholder="Purpose and analyst context (defensive / academic). Stored with the investigation.",
         height=72,
     )
+
+    available_live = [
+        cap
+        for cap in capabilities
+        if cap.status.value in {"AVAILABLE", "PARTIAL"}
+        and cap.source_kind not in {"none", "test_fixture_only"}
+    ]
+    has_xfetch = any(cap.provider_id == "xfetch-api-v1" for cap in capabilities)
+    if not available_live:
+        if not has_xfetch:
+            st.info(
+                "Live collection is not configured in this dashboard process. The optional xfetch provider is "
+                "registered only when XFETCH_API_KEY is present in the process environment; this dashboard never "
+                "asks for, displays, logs or stores the key. This is a local configuration/gating state, not a "
+                "claim that a provider is broken. You can still review the local preflight, record a blocked "
+                "request (0 credits, no live data), or reopen stored investigations at 0 API credits.",
+                icon="ℹ️",
+            )
+        else:
+            st.info(
+                "A live provider is registered but is not currently permitted or available for live starts in "
+                "this process. Review the provider status and capability matrix below; this local gating state "
+                "does not by itself mean the provider is down. Stored investigations remain available at 0 API credits.",
+                icon="ℹ️",
+            )
 
     normalized: Optional[str] = None
     validation_error: Optional[str] = None
@@ -609,15 +1180,13 @@ def page_new_investigation(app: Application) -> None:
         st.error(f"Invalid input: {validation_error}")
     else:
         try:
-            preflight = app.credit_preflight(normalized, limit=int(limit), provider_id=selected_provider)
+            preflight = app.credit_preflight(username_raw, limit=int(limit), provider_id=selected_provider)
         except ValueError as exc:
             st.error(f"Preflight failed: {exc}")
             preflight = None
         if preflight:
             _render_preflight(preflight, limit=int(limit))
-
-    if username_raw.strip() and normalized:
-        _render_start_form(app, normalized, int(limit), selected_provider, scope)
+            _render_start_form(app, normalized, int(limit), selected_provider, scope, preflight)
 
     st.divider()
     with st.expander("Provider capability matrix (local check, no network)", expanded=False):
@@ -722,18 +1291,20 @@ def _render_preflight(preflight: dict[str, Any], *, limit: int) -> None:
     existing = preflight.get("existing_investigations") or []
     if existing:
         st.subheader(f"Stored results already exist for @{preflight['target_username']}")
-        st.info(
-            "Reopening a stored investigation below reads SQLite and retained evidence only — it spends "
-            "0 credits and does not refresh data. Starting a new live investigation will create a separate "
-            "investigation and may spend credits; old results are never presented as fresh."
+        st.markdown(
+            '<div class="tf-note"><strong>Open Stored Investigation — 0 API Credits.</strong> '
+            'Reopening a stored investigation reads SQLite and retained evidence only: it makes no provider '
+            'request, spends 0 API credits and does not refresh data. Old results are never presented as fresh. '
+            'Starting a new live investigation below creates a separate investigation and may spend credits.</div>',
+            unsafe_allow_html=True,
         )
         for item in existing:
             counts = item.get("records_collected") or {}
-            cols = st.columns([4, 1.3])
+            cols = st.columns([4, 1.4])
             with cols[0]:
                 st.markdown(
                     f'<div style="padding:.35rem 0">{status_pill(item["status"])} '
-                    f'<span class="tf-code">{_esc(item["investigation_id"])}</span> '
+                    f'<span class="tf-code">{_esc(item["investigation_id"])}</span><br/>'
                     f'<span class="tf-muted">@{_esc(item["target_username"])} · provider {_esc(item.get("provider") or "—")} · '
                     f'accounts {counts.get("accounts", 0)} · posts {counts.get("posts", 0)} · '
                     f'evidence {counts.get("evidence", 0)} · created {_esc(format_timestamp(item.get("created_at")))}</span></div>',
@@ -741,7 +1312,7 @@ def _render_preflight(preflight: dict[str, Any], *, limit: int) -> None:
                 )
             with cols[1]:
                 if st.button(
-                    "Open stored (0 credits)",
+                    "Open stored (0 credits) — local only",
                     key=f"reopen_{item['investigation_id']}",
                     width="stretch",
                 ):
@@ -754,40 +1325,46 @@ def _render_start_form(
     limit: int,
     selected_provider: Optional[str],
     scope: str,
+    preflight: dict[str, Any],
 ) -> None:
-    # One idempotency key per submitted form context. It rotates only after a
-    # start is processed, so duplicate submissions of the same form are
-    # rejected by the database-backed guard.
-    context = _new_form_key(normalized, limit, selected_provider)
+    # Keep the key stable across reruns of one reviewed request. A changed
+    # scope, target, limit or provider requires fresh confirmation.
+    live_possible = bool(preflight.get("live_start_possible"))
+    context = (
+        _new_form_key(normalized, limit, selected_provider),
+        preflight.get("provider_id"), scope.strip(), live_possible,
+    )
     stored_context = st.session_state.get("new_inv_key_context")
     stored_key = st.session_state.get("new_inv_idempotency_key")
     if not stored_key or stored_context != context:
+        st.session_state["new_live_confirm"] = False
         st.session_state["new_inv_idempotency_key"] = f"ui_{uuid.uuid4().hex}"
         st.session_state["new_inv_key_context"] = context
-        stored_key = st.session_state["new_inv_idempotency_key"]
 
-    preflight: Optional[dict[str, Any]] = None
-    try:
-        preflight = app.credit_preflight(normalized, limit=limit, provider_id=selected_provider)
-    except ValueError:
-        preflight = None
-    live_possible = bool(preflight and preflight.get("live_start_possible"))
     busy = bool(st.session_state.get("live_submit_inflight"))
 
-    st.subheader("Start action")
-    if preflight and not live_possible:
+    st.subheader(
+        "Start New Live Collection — Credits May Be Consumed"
+        if live_possible
+        else "Start action — live collection currently blocked (0 credits)"
+    )
+    if not live_possible:
         st.warning(
             "No permitted live provider is currently available. Submitting records the request and "
             "an honest BLOCKED status; it collects no records and spends no credits."
         )
-    elif live_possible:
+        st.caption(
+            "This form cannot contact a provider in the current state. Opening a stored investigation above "
+            "remains the zero-credit path and never refreshes data."
+        )
+    else:
         st.error(
             "Live start: this will contact the selected provider and may spend credits. "
             "Use 'Open stored' above to inspect existing results without any provider call.",
             icon="⚠️",
         )
-    confirmed = st.checkbox(
-        "I confirm this is a deliberate start. I understand it creates a new stored investigation, "
+    confirmed = live_possible and st.checkbox(
+        "I confirm this is a deliberate live start. I understand it creates a new stored investigation, "
         "may spend provider credits, and will not reuse old results as fresh data.",
         key="new_live_confirm",
     )
@@ -811,6 +1388,9 @@ def _render_start_form(
         st.error("Duplicate submission blocked in this session; no new provider request was made.")
         return
 
+    if live_possible and not confirmed:
+        st.error("Review the updated request and confirm before starting live collection.")
+        return
     st.session_state["live_submit_inflight"] = True
     try:
         outcome = app.investigate(
@@ -849,7 +1429,7 @@ def page_details(app: Application, selected: Optional[str], report: Optional[dic
     inv = report["investigation"]
     _report_banner(report)
     st.markdown(
-        f'<div class="tf-kv">'
+        f'<div class="tf-card"><div class="tf-kv">'
         f'<div><b>Investigation ID</b><span class="tf-code">{_esc(inv["investigation_id"])}</span></div>'
         f'<div><b>Target</b><span>@{_esc(inv["target_username"])}</span></div>'
         f'<div><b>Profile URL</b><span class="tf-code">{_esc(inv.get("target_url"))}</span></div>'
@@ -860,7 +1440,7 @@ def page_details(app: Application, selected: Optional[str], report: Optional[dic
         f'<div><b>Created</b><span>{_esc(format_timestamp(inv.get("created_at")))}</span></div>'
         f'<div><b>Completed</b><span>{_esc(format_timestamp(inv.get("completed_at")))}</span></div>'
         f'<div><b>Complete for scope</b><span>{_esc(report["is_complete"])}</span></div>'
-        f'</div>',
+        f'</div></div>',
         unsafe_allow_html=True,
     )
     st.caption(report.get("completion_note") or "")
@@ -880,51 +1460,66 @@ def page_details(app: Application, selected: Optional[str], report: Optional[dic
         ]
     )
 
-    # Workflow pipeline with real statuses
+    # Workflow timeline with real statuses
     st.subheader("Workflow state")
     integrity_status = report["evidence_integrity"]["status"]
     artifacts = app.report_artifacts(selected)
     deliverables = [a for a in artifacts if a.get("deliverable")]
+    report_status = report["report_status"]
+    collection_state = "done" if report_status == "FULL_LIVE_SUCCESS" else ("warn" if report_status in {"PARTIAL_LIVE_SUCCESS", "BLOCKED", "FAILED", "EVIDENCE_INTEGRITY_FAILED"} else "off")
+    integrity_state = "done" if integrity_status == "VERIFIED" else ("warn" if integrity_status == "FAILED" else "off")
+    has_posts = bool(report["analysis"]["content"].get("total_posts"))
+    has_edges = bool(graph_meta.get("edge_count"))
     steps = [
-        ("Scope stored", status_pill("STORED", tone="info"), f"@{inv['target_username']} · limit {report['scope']['requested_limit']}"),
+        ("Scope stored", "done", status_pill("STORED", tone="info"), f"@{inv['target_username']} · limit {report['scope']['requested_limit']} · created {format_timestamp(inv.get('created_at'))}"),
         (
             "Collection",
-            status_pill(report["report_status"]),
-            f"provider {inv.get('provider') or '—'} · status {inv.get('status')}",
+            collection_state,
+            status_pill(report_status),
+            f"provider {inv.get('provider') or '—'} · investigation status {inv.get('status')}",
         ),
         (
             "Evidence integrity",
+            integrity_state,
             status_pill(integrity_status, label=integrity_status.replace("_", " ")),
-            f"{report['evidence_integrity']['verified_count']}/{report['evidence_integrity']['evidence_count']} records verified",
+            f"{report['evidence_integrity']['verified_count']}/{report['evidence_integrity']['evidence_count']} records verified locally",
         ),
         (
             "Content & corrections analysis",
-            status_pill("AVAILABLE" if report["analysis"]["content"].get("total_posts") else "EMPTY", tone="success" if report["analysis"]["content"].get("total_posts") else "neutral"),
+            "done" if has_posts else "off",
+            status_pill("AVAILABLE" if has_posts else "EMPTY", tone="success" if has_posts else "neutral"),
             (report.get("analysis", {}).get("corrections") or {}).get("version", "No correction layer applied"),
         ),
         (
             "Relationship graph",
-            status_pill(f"{graph_meta.get('edge_count', 0)} edges", tone="info"),
+            "done" if has_edges else "off",
+            status_pill(f"{graph_meta.get('edge_count', 0)} edges", tone="info" if has_edges else "neutral"),
             f"edge verification: {graph_meta.get('edge_verification', 'persisted_evidence_assertions')}",
         ),
         (
             "Findings",
+            "done" if report["findings"] else "off",
             status_pill(f"{len(report['findings'])} finding(s)", tone="purple" if report["findings"] else "neutral"),
-            "Classifications require analyst review.",
+            "Classifications require analyst review; no automated exposure conclusion is made here.",
         ),
         (
             "Generated reports",
+            "done" if deliverables else "off",
             status_pill(f"{len(deliverables)} deliverable(s)", tone="success" if deliverables else "neutral"),
-            "Existing files are listed read-only; export actions live on the Reports page.",
+            "Existing files are listed read-only; explicit export actions live on the Reports & Export page.",
         ),
     ]
-    with st.container(border=True):
-        for title, pill_html, detail in steps:
-            st.markdown(
-                f'<div class="tf-step"><div style="min-width:210px"><span class="tf-step-label">{_esc(title)}</span></div>'
-                f'<div>{pill_html}<div class="tf-step-detail">{_esc(detail)}</div></div></div>',
-                unsafe_allow_html=True,
-            )
+    timeline_html = "".join(
+        f'<div class="tf-timeline-item">'
+        f'<div class="tf-timeline-dot {state}">{index}</div>'
+        f'<div class="tf-timeline-body">'
+        f'<div class="tf-timeline-title">{_esc(title)}</div>'
+        f'<div>{pill_html}</div>'
+        f'<div class="tf-timeline-detail">{_esc(detail)}</div>'
+        f'</div></div>'
+        for index, (title, state, pill_html, detail) in enumerate(steps, start=1)
+    )
+    st.markdown(f'<div class="tf-card"><div class="tf-timeline">{timeline_html}</div></div>', unsafe_allow_html=True)
 
     st.subheader("Scope")
     exact_col, derived_col = st.columns([1, 1], gap="large")
@@ -1027,27 +1622,44 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
             )
         else:
             for account in report["accounts"]:
-                with st.container(border=True):
-                    st.markdown(
-                        f'<div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center">'
-                        f'<span style="font-size:1.3rem;font-weight:750">@{_esc(account.get("username") or "unknown")}</span>'
-                        f'<span class="tf-muted">{_esc(account.get("display_name") or "no display name")}</span>'
-                        f'{status_pill("verified=true" if account.get("verified") else "verified=false", tone="success" if account.get("verified") else "neutral")}'
-                        f'{status_pill("protected=true" if account.get("protected") else "protected=false", tone="danger" if account.get("protected") else "neutral")}'
-                        f'</div>'
-                        f'<p style="margin:.55rem 0 .2rem 0">{_esc(account.get("bio") or "No biography returned.")}</p>',
-                        unsafe_allow_html=True,
+                username = account.get("username") or "unknown"
+                display_name = account.get("display_name") or "No display name returned"
+                source_url = account.get("source_url")
+                profile_summary = (
+                    '<div class="tf-card">'
+                    '<div class="tf-post-head">'
+                    f'<span class="tf-finding-title">@{_esc(username)}</span>'
+                    f'<span class="tf-muted">{_esc(display_name)}</span>'
+                    f'{status_pill("verified=true" if account.get("verified") else "verified=false", tone="success" if account.get("verified") else "neutral")}'
+                    f'{status_pill("protected=true" if account.get("protected") else "protected=false", tone="danger" if account.get("protected") else "neutral")}'
+                    '</div>'
+                    f'<p class="tf-post-text">{_esc(account.get("bio") or "No biography returned by the source.")}</p>'
+                    '<div class="tf-kv">'
+                    f'<div><b>Source URL</b><span>{_compact_urls([source_url] if source_url else [])}</span></div>'
+                    f'<div><b>Collected at</b><span>{_esc(format_timestamp(account.get("collected_at")))}</span></div>'
+                    f'<div><b>Provider</b><span class="tf-code">{_esc(account.get("provider") or "—")}</span></div>'
+                    f'<div><b>Evidence ID</b><span class="tf-code tf-break">{_esc(account.get("evidence_id") or "—")}</span></div>'
+                    f'<div><b>Account ID</b><span class="tf-code">{_esc(account.get("account_id") or "—")}</span></div>'
+                    f'<div><b>Verification type</b><span>{_esc(display_value(account.get("verification_type")))}</span></div>'
+                    '</div></div>'
+                )
+                st.markdown(profile_summary, unsafe_allow_html=True)
+
+                metrics = account.get("metrics") or {}
+                st.markdown("**Public metrics returned by the source**")
+                if metrics:
+                    metric_items = [(key.replace("_", " ").title(), value, None) for key, value in metrics.items()]
+                    _metric_row(metric_items[:6])
+                    if len(metric_items) > 6:
+                        _dataframe([{"metric": key, "value": value} for key, value in metrics.items()])
+                else:
+                    st.caption("No public metrics were returned by the source.")
+
+                with st.expander("Profile fields & provenance (technical)", expanded=False):
+                    st.caption(
+                        "Exact fields retained from the source response, including URLs and timestamps. "
+                        "Profile source URLs are links to the public profile; the dashboard does not fetch them."
                     )
-                    metrics = account.get("metrics") or {}
-                    if metrics:
-                        st.markdown("**Public metrics returned by the source**")
-                        metric_items = [(key.replace("_", " ").title(), value, None) for key, value in metrics.items()]
-                        _metric_row(metric_items[:6])
-                        if len(metric_items) > 6:
-                            _dataframe([{"metric": key, "value": value} for key, value in metrics.items()])
-                    else:
-                        st.caption("No public metrics were returned by the source.")
-                    st.markdown("**Profile fields & provenance**")
                     _dataframe(
                         [
                             {"field": "account_id", "value": display_value(account.get("account_id"))},
@@ -1138,7 +1750,9 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
             if needle and needle not in haystack:
                 continue
             filtered.append(post)
-        st.caption(f"Showing {len(filtered)} of {len(posts)} stored posts. Filters run locally over SQLite records.")
+        st.caption(
+            f"Showing {len(filtered)} of {len(posts)} stored posts. Filters run locally over SQLite records and make no network call."
+        )
 
         # Publication time chart from real timestamps
         time_rows = []
@@ -1147,7 +1761,10 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
             if published:
                 try:
                     time_rows.append(
-                        {"date": pd.to_datetime(published, utc=True).floor("D"), "kind": (post.get("post_classification") or {}).get("kind", "unclassified")}
+                        {
+                            "date": pd.to_datetime(published, utc=True).strftime("%Y-%m-%d"),
+                            "kind": (post.get("post_classification") or {}).get("kind", "unclassified"),
+                        }
                     )
                 except (ValueError, TypeError):
                     continue
@@ -1156,45 +1773,71 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
             st.markdown("**Posts over time**")
             if time_rows:
                 time_df = pd.DataFrame(time_rows)
-                day_counts = time_df.groupby(["date", "kind"]).size().reset_index(name="posts")
+                time_df["kind_label"] = time_df["kind"].map(lambda value: KIND_LABELS.get(value, value.replace("_", " ").title()))
+                day_counts = time_df.groupby(["date", "kind", "kind_label"]).size().reset_index(name="posts")
+                present_kinds = [kind for kind in ("original", "repost", "quote", "repost_of_quote", "reply", "unclassified") if kind in set(day_counts["kind"])]
+                day_counts["kind"] = pd.Categorical(day_counts["kind"], categories=present_kinds, ordered=True)
+                day_counts = day_counts.sort_values(["date", "kind"])
                 chart = (
                     alt.Chart(day_counts)
-                    .mark_bar()
+                    .mark_bar(cornerRadiusTopRight=3, cornerRadiusBottomRight=3)
                     .encode(
-                        x=alt.X("date:T", title="Publication date (UTC)"),
-                        y=alt.Y("posts:Q", title="Posts", axis=alt.Axis(format="d")),
+                        x=alt.X(
+                            "date:O",
+                            title="Publication date (UTC)",
+                            sort=None,
+                            axis=alt.Axis(labelAngle=-35, labelOverlap="greedy", labelSeparation=4, labelLimit=90),
+                        ),
+                        y=alt.Y("posts:Q", title="Posts", axis=alt.Axis(format="d", tickMinStep=1)),
                         color=alt.Color(
-                            "kind:N",
+                            "kind_label:N",
                             title="Classification",
                             scale=alt.Scale(
-                                domain=["original", "repost", "quote", "repost_of_quote", "reply", "unclassified"],
-                                range=["#2563eb", "#0ea5e9", "#7c3aed", "#d97706", "#059669", "#94a3b8"],
+                                domain=[KIND_LABELS.get(kind, kind) for kind in present_kinds],
+                                range=[KIND_COLORS.get(kind, "#64748b") for kind in present_kinds],
                             ),
                         ),
-                        tooltip=["date:T", "kind:N", "posts:Q"],
+                        order=alt.Order("kind_label:N"),
+                        tooltip=[
+                            alt.Tooltip("date:O", title="Publication date (UTC)"),
+                            alt.Tooltip("kind_label:N", title="Classification"),
+                            alt.Tooltip("posts:Q", title="Posts"),
+                        ],
                     )
                     .properties(height=260)
                 )
-                st.altair_chart(chart, width="stretch")
+                _show_chart(chart)
+                st.caption("Publication dates are UTC day values returned in the retained posts.")
             else:
                 st.info("No post publication timestamps were returned.")
         with chart_col2:
             st.markdown("**Classification mix**")
             if summary:
-                kind_rows = [{"kind": key, "posts": value} for key, value in summary.items()]
+                kind_domain = [key for key in ("original", "repost", "quote", "repost_of_quote", "reply", "unclassified") if key in summary]
+                kind_rows = [
+                    {
+                        "kind": key,
+                        "kind_label": KIND_LABELS.get(key, key.replace("_", " ").title()),
+                        "posts": summary[key],
+                    }
+                    for key in kind_domain
+                ]
                 kind_df = pd.DataFrame(kind_rows)
                 chart = (
                     alt.Chart(kind_df)
                     .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
                     .encode(
-                        y=alt.Y("kind:N", title=None, sort="-x"),
-                        x=alt.X("posts:Q", title="Posts", axis=alt.Axis(format="d")),
-                        color=alt.Color("kind:N", legend=None, scale=alt.Scale(domain=[r["kind"] for r in kind_rows], range=["#2563eb", "#0ea5e9", "#7c3aed", "#d97706", "#059669"][: len(kind_rows)])),
-                        tooltip=["kind", "posts"],
+                        y=alt.Y("kind_label:N", title=None, sort="-x"),
+                        x=alt.X("posts:Q", title="Posts", axis=alt.Axis(format="d", tickMinStep=1)),
+                        color=alt.Color("kind:N", legend=None, scale=_kind_scale(kind_domain)),
+                        tooltip=[
+                            alt.Tooltip("kind_label:N", title="Classification"),
+                            alt.Tooltip("posts:Q", title="Posts"),
+                        ],
                     )
                     .properties(height=260)
                 )
-                st.altair_chart(chart, width="stretch")
+                _show_chart(chart)
             else:
                 st.info("No classification summary available for this provider.")
 
@@ -1206,41 +1849,103 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
                 {
                     "post_id": post["post_id"],
                     "published_at": format_timestamp(post.get("published_at") or post.get("created_at")),
-                    "kind": classification.get("kind", "unclassified"),
-                    "author": post.get("author_username") or post.get("author_account_id"),
+                    "kind": KIND_LABELS.get(classification.get("kind", "unclassified"), classification.get("kind", "unclassified")),
+                    "timeline_actor": "@" + str(post.get("author_username") or post.get("author_account_id") or "—"),
                     "text": (post.get("text") or "")[:140],
                     "likes": metrics.get("like_count"),
                     "replies": metrics.get("reply_count"),
                     "reposts": metrics.get("repost_count"),
                     "quotes": metrics.get("quote_count"),
-                    "hashtags": ", ".join(post.get("hashtags") or []),
-                    "domains": ", ".join(post.get("domains") or []),
                     "evidence_id": post.get("evidence_id"),
                 }
             )
         _dataframe(post_rows, empty_note="No posts match the current local filter.")
 
-        st.markdown("**Post details**")
-        st.caption("Expand a post to inspect exact returned text, references, metrics, classification notes and evidence IDs.")
+        st.markdown("**Post cards & attribution**")
+        st.caption(
+            "Timeline actor = the collected account whose timeline record contains the post. "
+            "For reposts and reposts of quotes, the original content author is shown only when the source "
+            "exposes it at text level; the original reposted post ID is not inferred when absent. "
+            "Expand a card for exact returned fields and technical provenance."
+        )
+        kind_tones = {
+            "original": "info",
+            "repost": "info",
+            "quote": "purple",
+            "repost_of_quote": "warning",
+            "reply": "success",
+            "unclassified": "neutral",
+        }
         for post in filtered:
             classification = post.get("post_classification") or {}
             kind = classification.get("kind") or "unclassified"
-            title = f"[{kind}] {post['post_id']} — {(post.get('text') or '').replace(chr(10), ' ')[:80]}"
-            with st.expander(title, expanded=False):
-                st.write(post.get("text") or "_No text returned._")
-                st.markdown(
-                    f'{status_pill(kind)} {status_pill("evidence " + str(post.get("evidence_id")), tone="neutral")}',
-                    unsafe_allow_html=True,
+            metrics = post.get("metrics") or {}
+            timeline_actor = "@" + str(post.get("author_username") or post.get("author_account_id") or "unknown")
+            origin = classification.get("repost_origin_username")
+            quoted_id = post.get("quoted_post_id")
+            attribution_parts = [f"<strong>Timeline actor:</strong> {_esc(timeline_actor)} (collected timeline account)"]
+            if origin and str(origin).casefold() != str(post.get("author_username") or "").casefold():
+                attribution_parts.append(
+                    f"<strong>Original content author (source-text level only):</strong> @{_esc(origin)} "
+                    f"· original reposted post ID available: {_esc(display_value(classification.get('repost_origin_id_available')))}"
                 )
+            elif origin:
+                attribution_parts.append(f"<strong>Original content author (source-text level only):</strong> @{_esc(origin)}")
+            elif kind == "quote":
+                attribution_parts.append(
+                    "<strong>Original content author:</strong> not returned by the source; only the quoted post reference is known."
+                )
+            else:
+                attribution_parts.append(
+                    "<strong>Original content author:</strong> not separately exposed by the source for this classification."
+                )
+            if quoted_id:
+                attribution_parts.append(f"<strong>Quoted post reference:</strong> {_esc(quoted_id)} (ID only; not fetched by the dashboard)")
+            if classification.get("attribution_notes"):
+                attribution_parts.append(
+                    "Attribution limits: " + _esc(" ".join(classification["attribution_notes"]))
+                )
+            metric_bits = []
+            for key, label in (
+                ("like_count", "Likes"),
+                ("repost_count", "Reposts"),
+                ("reply_count", "Replies"),
+                ("quote_count", "Quotes"),
+                ("bookmark_count", "Bookmarks"),
+                ("impression_count", "Impressions"),
+                ("view_count", "Views"),
+            ):
+                if key in metrics and metrics[key] is not None:
+                    metric_bits.append(f"{label} {_esc(metrics[key])}")
+            source_candidates = [post.get("source_url") or post.get("canonical_url")]
+            card_html = (
+                '<div class="tf-post-card">'
+                '<div class="tf-post-head">'
+                f'{status_pill(kind, tone=kind_tones.get(kind, "neutral"), label=KIND_LABELS.get(kind, str(kind).replace("_", " ").title()))}'
+                f'<span class="tf-post-actor">{_esc(timeline_actor)}</span>'
+                f'<span class="tf-chip">Post {_esc(post.get("post_id"))}</span>'
+                f'<span class="tf-chip">{_esc(format_timestamp(post.get("published_at") or post.get("created_at")))}</span>'
+                '</div>'
+                f'<div class="tf-post-attribution">{" · ".join(attribution_parts)}</div>'
+                f'<div class="tf-post-text">{_esc(post.get("text") or "No text returned by the source.")}</div>'
+                f'<div class="tf-post-meta"><span>{_esc(" · ".join(metric_bits) if metric_bits else "No public metrics returned")}</span></div>'
+                f'<div class="tf-post-meta" style="margin-top:.35rem">'
+                f'<span>Source: {_compact_urls([u for u in source_candidates if u], limit=1)}</span>'
+                f'<span>Evidence <span class="tf-evidence-id">{_esc(post.get("evidence_id") or "—")}</span></span>'
+                f'<span>Retrieved {_esc(format_timestamp(post.get("retrieved_at") or post.get("collected_at")))}</span>'
+                '</div></div>'
+            )
+            st.markdown(card_html, unsafe_allow_html=True)
+            with st.expander(f"Technical post fields & provenance · {post['post_id']}", expanded=False):
                 detail_cols = st.columns(2)
                 with detail_cols[0]:
                     st.markdown(
                         f'<div class="tf-kv">'
-                        f'<div><b>Canonical URL</b><span class="tf-code">{_esc(post.get("canonical_url") or "—")}</span></div>'
-                        f'<div><b>Source URL</b><span class="tf-code">{_esc(post.get("source_url") or "—")}</span></div>'
+                        f'<div><b>Canonical URL</b><span class="tf-code tf-break">{_esc(post.get("canonical_url") or "—")}</span></div>'
+                        f'<div><b>Source URL</b><span class="tf-code tf-break">{_esc(post.get("source_url") or "—")}</span></div>'
                         f'<div><b>Published at</b><span>{_esc(format_timestamp(post.get("published_at") or post.get("created_at")))}</span></div>'
                         f'<div><b>Retrieved at</b><span>{_esc(format_timestamp(post.get("retrieved_at") or post.get("collected_at")))}</span></div>'
-                        f'<div><b>Conversation</b><span class="tf-code">{_esc(post.get("conversation_id") or "—")}</span></div>'
+                        f'<div><b>Conversation</b><span class="tf-code tf-break">{_esc(post.get("conversation_id") or "—")}</span></div>'
                         f'<div><b>Language</b><span>{_esc(post.get("lang") or "—")}</span></div>'
                         f'</div>',
                         unsafe_allow_html=True,
@@ -1278,7 +1983,7 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
                     st.markdown("**Referenced posts**")
                     _dataframe(post["references"])
                 if post.get("mentions"):
-                    st.markdown("**Mentions**")
+                    st.markdown("**Mentions in post text**")
                     _dataframe(post["mentions"])
                 if post.get("urls"):
                     st.markdown("**URLs (not fetched by the dashboard)**")
@@ -1324,13 +2029,21 @@ def page_graph(app: Application, report: Optional[dict[str, Any]], selected: Opt
             horizontal=True,
             key=f"graph_mode_{selected}",
         )
-        st.info(
-            "Corrected relationship semantics (analysis-corrections-v1): repost activity is separated "
-            "from authored content and mentions inside reposted content are labelled "
-            "'mentioned_in_reposted_content'. This is a derived interpretation over SHA-256-verified "
-            "evidence, NOT analyst verification. Stored rows and edge verification_status remain "
-            "OBSERVED; historical reports and evidence bytes are unchanged."
-        )
+        if mode == "original":
+            st.info(
+                "Original stored derivation shown as recorded: relationship assertions come from persisted "
+                "evidence (verification_status OBSERVED) without the repost/quote correction layer. "
+                "This view is kept for historical comparison; switch to 'Corrected' for the current "
+                "read-only interpretation. Evidence bytes and historical reports are unchanged."
+            )
+        else:
+            st.info(
+                "Corrected relationship semantics (analysis-corrections-v1): repost activity is separated "
+                "from authored content and mentions inside reposted content are labelled "
+                "'mentioned_in_reposted_content'. This is a derived interpretation over SHA-256-verified "
+                "evidence, NOT analyst verification. Stored rows and edge verification_status remain "
+                "OBSERVED; historical reports and evidence bytes are unchanged."
+            )
     else:
         st.caption("No corrected re-derivation applies to this investigation; stored relationships are shown as-is.")
 
@@ -1481,7 +2194,7 @@ def page_graph(app: Application, report: Optional[dict[str, Any]], selected: Opt
 # F. Content Intelligence
 # ---------------------------------------------------------------------------
 def _bar_from_counts(rows: list[dict[str, Any]], label_key: str, value_key: str,
-                     title: str, color: str = "#2563eb") -> Optional[alt.Chart]:
+                     title: str, color: str = "#2563eb", *, tooltip_title: str = "Term") -> Optional[alt.Chart]:
     if not rows:
         return None
     frame = pd.DataFrame(rows)
@@ -1490,8 +2203,11 @@ def _bar_from_counts(rows: list[dict[str, Any]], label_key: str, value_key: str,
         .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color=color)
         .encode(
             y=alt.Y(f"{label_key}:N", title=None, sort="-x"),
-            x=alt.X(f"{value_key}:Q", title=title, axis=alt.Axis(format="d")),
-            tooltip=[label_key, value_key],
+            x=alt.X(f"{value_key}:Q", title=title, axis=alt.Axis(format="d", tickMinStep=1)),
+            tooltip=[
+                alt.Tooltip(f"{label_key}:N", title=tooltip_title),
+                alt.Tooltip(f"{value_key}:Q", title=title),
+            ],
         )
         .properties(height=max(140, 32 * len(rows)))
     )
@@ -1541,23 +2257,32 @@ def page_content(report: Optional[dict[str, Any]], selected: Optional[str]) -> N
         published = post.get("published_at") or post.get("created_at")
         if published:
             try:
-                time_rows.append({"date": pd.to_datetime(published, utc=True).floor("D")})
+                time_rows.append({"date": pd.to_datetime(published, utc=True).strftime("%Y-%m-%d")})
             except (ValueError, TypeError):
                 continue
     if time_rows:
-        day_df = pd.DataFrame(time_rows).groupby("date").size().reset_index(name="posts")
+        day_df = pd.DataFrame(time_rows).groupby("date").size().reset_index(name="posts").sort_values("date")
         chart = (
             alt.Chart(day_df)
             .mark_bar(color="#2563eb", cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
             .encode(
-                x=alt.X("date:T", title="Publication date (UTC)"),
-                y=alt.Y("posts:Q", title="Posts", axis=alt.Axis(format="d")),
-                tooltip=["date:T", "posts:Q"],
+                x=alt.X(
+                    "date:O",
+                    title="Publication date (UTC)",
+                    sort=None,
+                    axis=alt.Axis(labelAngle=-35, labelOverlap="greedy", labelSeparation=4, labelLimit=90),
+                ),
+                y=alt.Y("posts:Q", title="Posts", axis=alt.Axis(format="d", tickMinStep=1)),
+                tooltip=[
+                    alt.Tooltip("date:O", title="Publication date (UTC)"),
+                    alt.Tooltip("posts:Q", title="Posts"),
+                ],
             )
             .properties(height=250)
         )
         st.markdown("**Publication activity**")
-        st.altair_chart(chart, width="stretch")
+        _show_chart(chart)
+        st.caption("Daily counts use UTC publication dates returned in retained posts; labels are explicit dates rather than repeated time ticks.")
     else:
         st.info("No publication timestamps were returned, so no activity timeline is drawn.")
 
@@ -1565,55 +2290,67 @@ def page_content(report: Optional[dict[str, Any]], selected: Optional[str]) -> N
     with chart_col1:
         st.markdown("**Classification layers**")
         if summary:
-            kind_rows = [{"kind": k, "posts": v} for k, v in summary.items()]
+            kind_domain = [key for key in ("original", "repost", "quote", "repost_of_quote", "reply", "unclassified") if key in summary]
+            kind_rows = [
+                {"kind": key, "kind_label": KIND_LABELS.get(key, key.replace("_", " ").title()), "posts": summary[key]}
+                for key in kind_domain
+            ]
             chart = (
                 alt.Chart(pd.DataFrame(kind_rows))
                 .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
                 .encode(
-                    y=alt.Y("kind:N", title=None, sort="-x"),
-                    x=alt.X("posts:Q", title="Posts", axis=alt.Axis(format="d")),
-                    color=alt.Color(
-                        "kind:N",
-                        legend=None,
-                        scale=alt.Scale(
-                            domain=[r["kind"] for r in kind_rows],
-                            range=["#2563eb", "#0ea5e9", "#7c3aed", "#d97706", "#059669"][: len(kind_rows)],
-                        ),
-                    ),
-                    tooltip=["kind", "posts"],
+                    y=alt.Y("kind_label:N", title=None, sort="-x"),
+                    x=alt.X("posts:Q", title="Posts", axis=alt.Axis(format="d", tickMinStep=1)),
+                    color=alt.Color("kind:N", legend=None, scale=_kind_scale(kind_domain)),
+                    tooltip=[
+                        alt.Tooltip("kind_label:N", title="Classification"),
+                        alt.Tooltip("posts:Q", title="Posts"),
+                    ],
                 )
                 .properties(height=220)
             )
-            st.altair_chart(chart, width="stretch")
+            _show_chart(chart)
+            st.caption("Deterministic corrected classifications over retained evidence; not AI semantic classification.")
         else:
             st.caption("No corrected classification layer is available.")
     with chart_col2:
-        st.markdown("**Mentions by frequency**")
+        st.markdown("**Mentions observed in post text**")
         mention_rows = content.get("mention_counts") or []
-        chart = _bar_from_counts(mention_rows[:15], "mention", "count", "Mentions", "#7c3aed")
+        chart = _bar_from_counts(
+            mention_rows[:15], "mention", "count", "Observed mentions", "#7c3aed", tooltip_title="Mention"
+        )
         if chart is not None:
-            st.altair_chart(chart, width="stretch")
+            _show_chart(chart)
+            st.caption(
+                "Frequency of @mentions appearing in retained post text (including reposted content). "
+                "Observed mentions only — not confirmed personal or organisational relationships."
+            )
         else:
-            st.info("No mentions were returned in the retained posts.")
+            st.info("No @mentions were observed in the retained post text.")
 
     st.subheader("Hashtags, domains and topic terms")
     entity_cols = st.columns(3, gap="large")
-    for column, title, key, label_key, color in (
-        (entity_cols[0], "Hashtags", "hashtag_counts", "hashtag", "#0ea5e9"),
-        (entity_cols[1], "Linked domains", "domain_counts", "domain", "#059669"),
-        (entity_cols[2], "Frequent terms", "topic_terms", "term", "#d97706"),
+    for column, title, key, label_key, color, singular in (
+        (entity_cols[0], "Hashtags", "hashtag_counts", "hashtag", "#0369a1", "hashtags"),
+        (entity_cols[1], "Linked domains", "domain_counts", "domain", "#047857", "linked domains"),
+        (entity_cols[2], "Frequent terms", "topic_terms", "term", "#b45309", "topic terms"),
     ):
         with column:
             rows = content.get(key) or []
             st.markdown(f"**{title}**")
-            chart = _bar_from_counts(rows[:12], label_key, "count", "Count", color)
+            chart = _bar_from_counts(
+                rows[:12], label_key, "count", "Count", color, tooltip_title=title.rstrip("s")
+            )
             if chart is not None:
-                st.altair_chart(chart, width="stretch")
+                _show_chart(chart)
             else:
-                st.info(f"No {title.lower()} were returned.")
+                st.info(f"No {singular} were observed in the retained posts. No placeholder chart is shown.")
             if rows:
                 with st.expander(f"{title} table ({len(rows)})", expanded=False):
                     _dataframe(rows)
+    st.caption(
+        "Topic terms and hashtags are simple token/frequency observations, not semantic or AI classifications."
+    )
     if content.get("document_references"):
         st.markdown("**Document links (URL suffix heuristic; files were not opened)**")
         _dataframe(content["document_references"])
@@ -1623,35 +2360,51 @@ def page_content(report: Optional[dict[str, Any]], selected: Optional[str]) -> N
     if metric_summary:
         metric_rows = [{"metric": key, **value} for key, value in metric_summary.items()]
         chart_data = [row for row in metric_rows if isinstance(row.get("sum"), (int, float)) and row["sum"] > 0]
-        m_col1, m_col2 = st.columns([1.6, 1], gap="large")
-        with m_col1:
-            _dataframe(metric_rows)
-        with m_col2:
-            if chart_data:
-                chart = (
-                    alt.Chart(pd.DataFrame(chart_data))
-                    .mark_bar(color="#1d4ed8", cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
-                    .encode(
-                        y=alt.Y("metric:N", title=None, sort="-x"),
-                        x=alt.X("sum:Q", title="Total returned (log scale)", scale=alt.Scale(type="log")),
-                        tooltip=["metric", "sum", "posts_with_metric", "min", "max"],
-                    )
-                    .properties(height=240)
+        _dataframe(metric_rows)
+        if chart_data:
+            metric_frame = pd.DataFrame(chart_data)
+            metric_frame["baseline"] = 1.0
+            max_sum = max(row["sum"] for row in chart_data)
+            chart = (
+                alt.Chart(metric_frame)
+                .mark_bar(color="#1d4ed8", cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
+                .encode(
+                    y=alt.Y("metric:N", title=None, sort="-x"),
+                    x=alt.X(
+                        "sum:Q",
+                        title="Total returned (log scale)",
+                        scale=alt.Scale(type="log", domain=[1, max_sum]),
+                        axis=alt.Axis(format=",d", tickCount=4),
+                    ),
+                    x2="baseline:Q",
+                    tooltip=[
+                        alt.Tooltip("metric:N", title="Metric"),
+                        alt.Tooltip("sum:Q", title="Total returned", format=",d"),
+                        alt.Tooltip("posts_with_metric:Q", title="Posts with metric"),
+                        alt.Tooltip("min:Q", title="Minimum"),
+                        alt.Tooltip("max:Q", title="Maximum"),
+                    ],
                 )
-                st.altair_chart(chart, width="stretch")
-                st.caption("Log scale keeps large impressions visible with smaller metrics; totals are exact source values.")
-            else:
-                st.caption("No positive metric totals to chart.")
+                .properties(height=260)
+            )
+            _show_chart(chart)
+            st.caption(
+                "Log-scale bars start at 1 so large impressions and small totals are both visible; "
+                "the table and tooltips show exact source totals."
+            )
+        else:
+            st.caption("No positive metric totals to chart.")
     else:
         st.info("No public metrics were returned by the provider.")
 
-    info_col1, info_col2 = st.columns(2, gap="large")
-    with info_col1:
-        st.markdown("**Media summary**")
-        st.json(content.get("media_summary") or {})
-    with info_col2:
-        st.markdown("**Activity summary**")
-        st.json(activity)
+    with st.expander("Advanced: raw activity & media summary JSON", expanded=False):
+        info_col1, info_col2 = st.columns(2, gap="large")
+        with info_col1:
+            st.markdown("**Media summary**")
+            st.json(content.get("media_summary") or {})
+        with info_col2:
+            st.markdown("**Activity summary**")
+            st.json(activity)
     for note in content.get("notes") or []:
         st.caption(f"• {note}")
 
@@ -1679,43 +2432,69 @@ def page_findings(report: Optional[dict[str, Any]], selected: Optional[str]) -> 
         ]
     )
     st.caption(exposure.get("method") or "")
+    st.markdown(
+        '<div class="tf-note"><strong>Public-profile observation is not a confirmed vulnerability.</strong> '
+        'An OBSERVATION records observable public metadata; it does not establish organisational exposure, '
+        'weakness or exploitability. Classifications require analyst review before any operational use.</div>',
+        unsafe_allow_html=True,
+    )
     findings = report["findings"]
     if not findings:
         _empty_page(
             "No evidence-backed findings were generated for this investigation. Blocked or empty collections never receive fabricated findings."
         )
     else:
+        catalog: dict[str, dict[str, str]] = {
+            "OBSERVATION": ("info", "Observable public metadata only; not a confirmed vulnerability."),
+            "POTENTIAL_EXPOSURE": ("warning", "Requires analyst validation before any exposure conclusion."),
+            "CONFIRMED_FINDING": ("success", "Requires verified original-bytes evidence and analyst review."),
+        }
         for finding in findings:
-            with st.container(border=True):
-                st.markdown(
-                    f'<div style="margin-bottom:.35rem">{finding_pill(finding["classification"])} '
-                    f'<span style="font-size:1.08rem;font-weight:750">{_esc(finding["title"])}</span></div>',
-                    unsafe_allow_html=True,
-                )
-                st.write(finding["description"])
-                st.markdown(
-                    f'<div class="tf-kv">'
-                    f'<div><b>Finding ID</b><span class="tf-code">{_esc(finding.get("finding_id"))}</span></div>'
-                    f'<div><b>Analyst review required</b><span>{_esc(finding.get("analyst_review_required"))}</span></div>'
-                    f'<div><b>Verified at</b><span>{_esc(format_timestamp(finding.get("verified_at")))}</span></div>'
-                    f'<div><b>Created at</b><span>{_esc(format_timestamp(finding.get("created_at")))}</span></div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-                st.write("**Evidence IDs:** " + (", ".join(f"`{eid}`" for eid in finding.get("evidence_ids") or []) or "—"))
-                st.write("**Source URLs:** " + (", ".join(finding.get("source_urls") or []) or "—"))
-                st.write(f"**Recommendation:** {finding.get('recommendation') or '—'}")
-                if finding.get("limitations"):
-                    st.caption("Limitations: " + " | ".join(finding["limitations"]))
+            classification = finding.get("classification") or "UNCLASSIFIED"
+            tone, caveat = catalog.get(classification, ("neutral", "Classification requires analyst review."))
+            evidence_chips = "".join(
+                f'<span class="tf-evidence-id">{_esc(eid)}</span>'
+                for eid in (finding.get("evidence_ids") or [])
+            ) or '<span class="tf-muted">none recorded</span>'
+            recommendation = finding.get("recommendation") or "No recommendation recorded."
+            limitations_html = "".join(
+                f"<li>{_esc(item)}</li>" for item in (finding.get("limitations") or [])
+            )
+            st.markdown(
+                '<div class="tf-card tf-finding-card">'
+                '<div class="tf-post-head">'
+                f'{finding_pill(classification)}'
+                f'<span class="tf-finding-title">{_esc(finding["title"])}</span>'
+                '</div>'
+                f'<p>{_esc(finding["description"])}</p>'
+                f'<div class="tf-note"><strong>Classification caveat:</strong> {_esc(caveat)}</div>'
+                '<div class="tf-kv">'
+                f'<div><b>Finding ID</b><span class="tf-code tf-break">{_esc(finding.get("finding_id"))}</span></div>'
+                f'<div><b>Analyst review required</b><span>{_esc(display_value(finding.get("analyst_review_required")))}</span></div>'
+                f'<div><b>Verified at</b><span>{_esc(format_timestamp(finding.get("verified_at")))}</span></div>'
+                f'<div><b>Created at</b><span>{_esc(format_timestamp(finding.get("created_at")))}</span></div>'
+                '</div>'
+                f'<div class="tf-note"><strong>Recommendation:</strong> {_esc(recommendation)}</div>'
+                f'<div style="margin:.45rem 0"><span class="tf-inline-label">Evidence IDs</span>{evidence_chips}</div>'
+                f'<div class="tf-kv"><div><b>Source URLs</b><span>{_compact_urls(finding.get("source_urls") or [])}</span></div></div>'
+                + (f'<div><span class="tf-inline-label">Limitations</span><ul class="tf-list">{limitations_html}</ul></div>' if limitations_html else "")
+                + '</div>',
+                unsafe_allow_html=True,
+            )
     st.divider()
     st.subheader("Analyst review")
     review = report["analyst_review"]
-    st.write(f"Required: **{review.get('required')}**")
-    for note in review.get("notes") or []:
-        st.write(f"- {note}")
+    st.markdown(
+        '<div class="tf-review-card">'
+        f'<h4>Human review required: {_esc(display_value(review.get("required")))}</h4>'
+        '<ul class="tf-list">'
+        + "".join(f"<li>{_esc(note)}</li>" for note in (review.get("notes") or []))
+        + '</ul></div>',
+        unsafe_allow_html=True,
+    )
     if review.get("items"):
         _dataframe(review["items"])
-    with st.expander("Exposure classifications detail", expanded=False):
+    with st.expander("Exposure classifications detail (raw technical JSON)", expanded=False):
         st.json(exposure, expanded=False)
 
 
@@ -1734,30 +2513,35 @@ def page_evidence(app: Application, report: Optional[dict[str, Any]], selected: 
     integrity = report["evidence_integrity"]
     _metric_row(
         [
-            ("Integrity status", integrity["status"].replace("_", " "), None),
-            ("Evidence records", integrity["evidence_count"], None),
-            ("Verified records", integrity["verified_count"], None),
+            ("Integrity", str(integrity["status"]).replace("_", " ").title(), None),
+            ("Evidence", integrity["evidence_count"], None),
+            ("Verified", integrity["verified_count"], None),
             ("References valid", integrity.get("references_valid"), None),
         ]
     )
-    button_col, note_col = st.columns([1.2, 2.4])
-    with button_col:
-        verify_clicked = st.button(
-            "Re-verify stored evidence (local SHA-256)",
-            key=f"verify_{selected}",
-            width="stretch",
-        )
-    with note_col:
-        st.caption(
-            "Re-verification re-hashes retained files and re-checks relationship/entity references on this machine. "
-            "It performs no provider request and never modifies evidence bytes, hashes or timestamps."
-        )
+    st.markdown(
+        '<div class="tf-note"><strong>What local verification proves — and does not prove:</strong> '
+        're-hashing retained files and re-checking stored metadata proves the retained bytes still match '
+        'the SHA-256 hashes recorded at collection time. It does not independently confirm that the upstream '
+        'source or X platform data is accurate or current, and it makes no provider request. Evidence bytes, '
+        'hashes and timestamps are never modified by verification.</div>',
+        unsafe_allow_html=True,
+    )
+    verify_clicked = st.button(
+        "Re-verify stored evidence (local SHA-256)",
+        key=f"verify_{selected}",
+        width="stretch",
+    )
+    st.caption(
+        "Re-verification re-hashes retained files and re-checks relationship/entity references on this machine. "
+        "It performs no provider request and never modifies evidence bytes, hashes or timestamps."
+    )
     if verify_clicked:
         try:
             app.verify_evidence(selected)
             refreshed = app.report(selected)["evidence_integrity"]
             if refreshed["status"] == "VERIFIED":
-                st.success("Evidence hashes, metadata and relationship references verified locally.")
+                st.success("Evidence hashes, metadata and relationship references verified locally. No provider request was made.")
             elif refreshed["status"] == "FAILED":
                 st.error("Evidence integrity failed. Derived results are withheld by the report builder.")
                 for check in refreshed.get("checks") or []:
@@ -1781,70 +2565,66 @@ def page_evidence(app: Application, report: Optional[dict[str, Any]], selected: 
         for item in report["evidence"]:
             check = checks_by_id.get(item["evidence_id"]) or {}
             credit = used_credit.get(item["evidence_id"]) or {}
-            page = item.get("page") or {}
             evidence_rows.append(
                 {
                     "evidence_id": item["evidence_id"],
-                    "provider": item.get("provider"),
                     "endpoint": item.get("endpoint"),
                     "http_status": item.get("http_status"),
-                    "representation": item.get("representation"),
-                    "serialization": item.get("serialization"),
                     "retrieved_at": format_timestamp(item.get("retrieved_at")),
-                    "byte_size": item.get("byte_size"),
-                    "content_sha256": item.get("content_sha256"),
-                    "metadata_sha256": item.get("metadata_sha256"),
-                    "page": f"{page.get('index')} · {page.get('page_id')}" if page else "—",
-                    "stop_reason": page.get("stop_reason"),
-                    "page_error": page.get("error_code"),
+                    "size": format_bytes(item.get("byte_size")),
+                    "record_integrity": "VERIFIED" if check.get("valid") else ("FAILED" if check else "not checked"),
                     "credits_charged": credit.get("credits_charged"),
-                    "credits_remaining": credit.get("credits_remaining"),
-                    "credits_source": credit.get("credits_source"),
-                    "valid": check.get("valid"),
-                    "reason": check.get("reason"),
-                    "stored_path": item.get("stored_path"),
-                    "source_url": item.get("source_url"),
                 }
             )
         _dataframe(evidence_rows)
-        st.caption("Integrity checks are shown for every record; failures are also listed below.")
         failed = [item for item in integrity.get("checks") or [] if not item.get("valid")]
         if failed:
             for item in failed:
                 st.error(f"{item.get('evidence_id')} · {item.get('reason')}")
+        elif not integrity.get("all_valid") or not integrity.get("references_valid"):
+            st.warning("Local verification is incomplete or references are invalid. Review the individual checks.")
         else:
-            st.success(
-                "All retained evidence files match their expected SHA-256, byte size, metadata and normalized checks."
+            verified_summary = (
+                f"{integrity.get('verified_count')}/{integrity.get('evidence_count')} records verified"
+            )
+            st.markdown(
+                f'<div class="tf-statusbar">{status_pill(verified_summary, tone="success")}'
+                '<span class="tf-status-text">All retained evidence files match their expected SHA-256, byte size, '
+                'metadata and normalized references. Expand a record for hashes, paths, page metadata and raw checks.</span></div>',
+                unsafe_allow_html=True,
             )
         for item in report["evidence"]:
             check = checks_by_id.get(item["evidence_id"]) or {}
-            with st.expander(f"Evidence detail · {item['evidence_id']} · {item.get('endpoint')}", expanded=False):
-                page = item.get("page") or {}
+            page = item.get("page") or {}
+            with st.expander(
+                f"Evidence detail · {item['evidence_id']} · {item.get('endpoint')} · HTTP {item.get('http_status')}",
+                expanded=False,
+            ):
                 st.markdown(
                     f'<div class="tf-kv">'
-                    f'<div><b>Source URL</b><span class="tf-code">{_esc(item.get("source_url"))}</span></div>'
-                    f'<div><b>Endpoint</b><span class="tf-code">{_esc(item.get("endpoint"))}</span></div>'
+                    f'<div><b>Source URL</b><span class="tf-code tf-break">{_esc(item.get("source_url"))}</span></div>'
+                    f'<div><b>Endpoint</b><span class="tf-code tf-break">{_esc(item.get("endpoint"))}</span></div>'
                     f'<div><b>Provider</b><span class="tf-code">{_esc(item.get("provider"))}</span></div>'
                     f'<div><b>HTTP status</b><span>{_esc(item.get("http_status"))}</span></div>'
                     f'<div><b>Content type</b><span>{_esc(item.get("content_type"))}</span></div>'
-                    f'<div><b>Byte size</b><span>{_esc(format_bytes(item.get("byte_size")))}</span></div>'
-                    f'<div><b>Content SHA-256</b><span class="tf-code">{_esc(item.get("content_sha256"))}</span></div>'
-                    f'<div><b>Metadata SHA-256</b><span class="tf-code">{_esc(item.get("metadata_sha256"))}</span></div>'
-                    f'<div><b>Stored path</b><span class="tf-code">{_esc(item.get("stored_path"))}</span></div>'
+                    f'<div><b>Byte size</b><span>{_esc(display_value(item.get("byte_size")))} bytes</span></div>'
+                    f'<div><b>Content SHA-256</b><span class="tf-code tf-break">{_esc(item.get("content_sha256"))}</span></div>'
+                    f'<div><b>Metadata SHA-256</b><span class="tf-code tf-break">{_esc(item.get("metadata_sha256"))}</span></div>'
+                    f'<div><b>Stored path</b><span class="tf-code tf-break">{_esc(item.get("stored_path"))}</span></div>'
                     f'<div><b>Retrieved at</b><span>{_esc(format_timestamp(item.get("retrieved_at")))}</span></div>'
-                    f'<div><b>Page index / ID</b><span class="tf-code">{_esc(page.get("index"))} / {_esc(page.get("page_id"))}</span></div>'
+                    f'<div><b>Page index / ID</b><span class="tf-code tf-break">{_esc(page.get("index"))} / {_esc(page.get("page_id"))}</span></div>'
                     f'<div><b>Stop reason</b><span>{_esc(page.get("stop_reason"))}</span></div>'
-                    f'<div><b>Cursor in/out SHA-256</b><span class="tf-code">{_esc(page.get("cursor_in_sha256"))} → {_esc(page.get("cursor_out_sha256"))}</span></div>'
-                    f'<div><b>Entity refs</b><span class="tf-code">{_esc(", ".join(item.get("entity_refs") or []))}</span></div>'
+                    f'<div><b>Cursor in/out SHA-256</b><span class="tf-code tf-break">{_esc(page.get("cursor_in_sha256"))} → {_esc(page.get("cursor_out_sha256"))}</span></div>'
+                    f'<div><b>Entity refs</b><span class="tf-code tf-break">{_esc(", ".join(item.get("entity_refs") or []))}</span></div>'
                     f'<div><b>Missing fields</b><span>{_esc(", ".join(item.get("missing_fields") or []) or "none")}</span></div>'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
-                st.markdown("**Stored request metadata**")
-                st.json(item.get("request_metadata") or {})
+                with st.expander("Stored request metadata (technical JSON)", expanded=False):
+                    st.json(item.get("request_metadata") or {})
                 if check:
-                    st.markdown("**Verification check**")
-                    st.json(check)
+                    with st.expander("Verification check (technical JSON)", expanded=False):
+                        st.json(check)
                 if item.get("notes"):
                     st.markdown("**Notes**")
                     for note in item["notes"]:
@@ -1870,12 +2650,16 @@ def page_evidence(app: Application, report: Optional[dict[str, Any]], selected: 
     )
     if coverage.get("response_pages"):
         _dataframe(coverage["response_pages"])
-    with st.expander("Coverage JSON", expanded=False):
+    with st.expander("Coverage JSON (technical)", expanded=False):
         st.json(coverage, expanded=False)
 
     st.subheader("Known limitations")
-    for limitation in report.get("limitations") or []:
-        st.write(f"- {limitation}")
+    st.markdown(
+        '<div class="tf-card"><ul class="tf-list">'
+        + "".join(f"<li>{_esc(item)}</li>" for item in (report.get("limitations") or []))
+        + '</ul></div>',
+        unsafe_allow_html=True,
+    )
     with st.expander("Source attribution & provider health (diagnostics)", expanded=False):
         attribution = report.get("source_attribution") or {}
         st.write(attribution.get("data_policy") or "")
@@ -1895,6 +2679,46 @@ def page_evidence(app: Application, report: Optional[dict[str, Any]], selected: 
 # ---------------------------------------------------------------------------
 # I. Reports & Export
 # ---------------------------------------------------------------------------
+def _parse_iso(value: Any) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _report_version_metadata(app: Application, selected: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Read local report JSON (when present) to label historical versions honestly."""
+
+    payload: dict[str, Any] = {}
+    for artifact in items:
+        if artifact.get("format") != "json":
+            continue
+        try:
+            path = app.report_artifact_path(selected, artifact["relative_path"])
+            candidate = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if isinstance(candidate, dict) and candidate.get("report_id"):
+            payload = candidate
+            break
+    corrections = (payload.get("analysis") or {}).get("corrections") or {}
+    edge_types = {
+        edge.get("type")
+        for edge in ((payload.get("graph") or {}).get("edges") or [])
+        if isinstance(edge, dict)
+    }
+    corrected = bool(corrections.get("applied")) or bool(payload.get("graph_original")) or "mentioned_in_reposted_content" in edge_types
+    generated_at = payload.get("generated_at") or max((item["modified_at"] for item in items), default=None)
+    archived_under = items[0].get("archived_under") if items else None
+    return {
+        "corrected": corrected,
+        "generated_at": generated_at,
+        "archived_under": archived_under,
+        "report_id": (items[0].get("report_id") if items else None) or payload.get("report_id"),
+    }
+
+
 def page_reports(app: Application, report: Optional[dict[str, Any]], selected: Optional[str]) -> None:
     _page_header(
         "Reports & Export",
@@ -1918,7 +2742,8 @@ def page_reports(app: Application, report: Optional[dict[str, Any]], selected: O
     st.subheader("Existing generated report versions")
     st.caption(
         "Listed read-only from the local reports directory. Downloading an existing file does not regenerate it "
-        "and never overwrites historical versions."
+        "and never overwrites historical versions. Corrected versions are labelled from their stored report content; "
+        "legacy original derivations remain available unchanged."
     )
     if not deliverables:
         st.info("No generated report files exist yet for this investigation. Use 'Generate fresh local exports' below.")
@@ -1927,44 +2752,73 @@ def page_reports(app: Application, report: Optional[dict[str, Any]], selected: O
         for item in deliverables:
             key = (item.get("report_id"), item.get("archived_under"))
             grouped.setdefault(key, []).append(item)
+        group_records = []
+        for (report_id, archived_under), items in grouped.items():
+            info = _report_version_metadata(app, selected, items)
+            group_records.append(((report_id, archived_under), items, info))
         ordered_groups = sorted(
-            grouped.items(),
-            key=lambda pair: max(a["modified_at"] for a in pair[1]),
+            group_records,
+            key=lambda record: (
+                bool(record[2]["corrected"]),
+                _parse_iso(record[2]["generated_at"]),
+            ),
             reverse=True,
         )
-        for (report_id, archived_under), items in ordered_groups:
+        latest_key = ordered_groups[0][0] if ordered_groups else None
+        for (report_id, archived_under), items, info in ordered_groups:
             within = sorted(items, key=lambda a: (a["format"], a["relative_path"]))
-            archive_label = f" · archived under `{archived_under}/`" if archived_under else ""
+            version_pill = (
+                status_pill("Corrected", tone="purple")
+                if info["corrected"]
+                else status_pill("Original", tone="warning")
+            )
+            latest_pill = (
+                ' <span class="tf-pill tf-pill--success">Latest</span>'
+                if (report_id, archived_under) == latest_key
+                else ""
+            )
+            archive_caption = (
+                f"Archived under <code>{_esc(archived_under)}/</code> · " if archived_under else ""
+            )
             with st.container(border=True):
-                st.markdown(f"**Report version `{report_id or 'unidentified'}`**{archive_label}")
-                columns = st.columns(max(1, len(within)))
-                for column, artifact in zip(columns, within):
-                    with column:
-                        try:
-                            path = app.report_artifact_path(selected, artifact["relative_path"])
-                            payload = path.read_bytes()
-                        except (OSError, ValueError):
-                            st.warning(f"File unavailable: {artifact['relative_path']}")
-                            continue
-                        st.markdown(
-                            f'{status_pill(artifact["format"], tone="info")} '
-                            f'<span class="tf-muted">{_esc(format_bytes(artifact["byte_size"]))}</span>',
-                            unsafe_allow_html=True,
-                        )
-                        st.caption(artifact["file_name"])
-                        st.download_button(
-                            f"Download {artifact_kind_label(artifact['format'])}",
-                            data=payload,
-                            file_name=artifact["file_name"],
-                            mime=artifact_mime(artifact["format"]),
-                            key=f"dl_{selected}_{artifact['relative_path']}",
-                            width="stretch",
-                        )
-                st.caption(
-                    "Modified " + format_timestamp(max(a["modified_at"] for a in items))
-                    + " · paths: " + ", ".join(f"`{a['relative_path']}`" for a in within)
+                st.markdown(
+                    '<div class="tf-report-title">'
+                    f'<span class="name">Report version <code>{_esc(report_id or "unidentified")}</code></span>'
+                    f'{version_pill}{latest_pill}'
+                    f'<span class="tf-muted">Generated {_esc(format_timestamp(info["generated_at"]))}</span>'
+                    '</div>'
+                    f'<div class="tf-small">{archive_caption}'
+                    f'{"Corrected semantics: repost/quote correction layer applied." if info["corrected"] else "Original stored derivation; retained for historical comparison."}</div>',
+                    unsafe_allow_html=True,
                 )
-        with st.expander(f"All report directory files ({len(artifacts)})", expanded=False):
+                for start in range(0, len(within), 2):
+                    columns = st.columns(min(2, len(within) - start))
+                    for column, artifact in zip(columns, within[start : start + 2]):
+                        with column:
+                            try:
+                                path = app.report_artifact_path(selected, artifact["relative_path"])
+                                payload = path.read_bytes()
+                            except (OSError, ValueError):
+                                st.warning(f"File unavailable: {artifact['relative_path']}")
+                                continue
+                            st.markdown(
+                                f'{status_pill(artifact["format"], tone="info")} '
+                                f'<span class="tf-muted">{_esc(format_bytes(artifact["byte_size"]))}</span>',
+                                unsafe_allow_html=True,
+                            )
+                            st.download_button(
+                                f"Download {artifact_kind_label(artifact['format'])}",
+                                data=payload,
+                                file_name=artifact["file_name"],
+                                mime=artifact_mime(artifact["format"]),
+                                key=f"dl_{selected}_{artifact['relative_path']}",
+                                width="stretch",
+                            )
+                st.caption(f"Modified {format_timestamp(max(a['modified_at'] for a in items))}")
+                with st.expander("Technical paths for this version", expanded=False):
+                    for artifact in within:
+                        st.code(artifact["relative_path"], language="text")
+        with st.expander(f"Report history & technical paths — all directory files ({len(artifacts)})", expanded=False):
             _dataframe(
                 [
                     {
@@ -1981,9 +2835,16 @@ def page_reports(app: Application, report: Optional[dict[str, Any]], selected: O
             )
 
     st.subheader("Generate fresh local exports")
+    st.markdown(
+        '<div class="tf-note"><strong>Generate Fresh Local Exports is explicit and local only.</strong> '
+        'It builds a new report read of the stored data, writes new files with a new report ID into the local '
+        'reports directory, and preserves every prior version byte-for-byte. It never contacts a provider, '
+        'spends credits or refreshes collected data. If evidence integrity failed, export is refused.</div>',
+        unsafe_allow_html=True,
+    )
     st.caption(
-        "This action is explicit and local only: it builds a new report read, writes new files with a new "
-        "report ID into the reports directory, and preserves all prior versions. It makes no provider request."
+        "Fresh exports include JSON, CSV tables ZIP, PDF and (when integrity is not failed) an Evidence Bundle ZIP. "
+        "Existing corrected and original files above remain untouched."
     )
     if st.button(
         "Generate fresh local exports (JSON, CSV ZIP, PDF, Bundle ZIP)",
