@@ -9,6 +9,7 @@ description = "DoSec TargetForge — evidence-based X OSINT module (defensive, z
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.7,<3",
+  "pillow>=10,<14",
   "networkx>=3.2,<4",
   "reportlab>=4.1,<6",
   "fastapi>=0.115,<1",

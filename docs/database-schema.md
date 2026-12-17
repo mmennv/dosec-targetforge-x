@@ -57,7 +57,7 @@ Historical evidence is never rehashed as if it had this coverage.
 
 ## Offline network snapshots
 
-Repository initialization migrates SQLite to user_version 6 in a transaction.
+The version 6 migration runs during repository initialization.
 Four empty tables extend existing databases without backfilling follow data.
 
 - network_snapshots stores scope, time window and a SHA-256 manifest.
@@ -74,3 +74,13 @@ stored row before projection. These hashes detect changes relative to the
 stored digests. They do not authenticate the source against a party able to
 rewrite the database and recompute every hash. The legacy evidence chain,
 content graph and investigation exports stay separate.
+
+## Local file imports
+
+Version 7 adds import_snapshots and import_files in the same transaction.
+The independent import_<subject ID> namespace keeps files out of live
+investigations, their evidence chains, synthetic demonstrations and credit
+accounting. A composite key scopes each original BLOB and its three digests
+to the declared subject and content-derived snapshot. A normalized JSON
+report and its canonical digest are stored together. Loading replays the
+files and rejects drift before showing graphs or exports. No backfill.

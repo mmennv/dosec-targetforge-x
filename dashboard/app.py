@@ -36,6 +36,7 @@ for _path in (PROJECT_ROOT, DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from components import local_import
 from components.graph_view import render_relationship_graph  # noqa: E402
 from targetforge_x.application import Application  # noqa: E402
 from targetforge_x.collection.normalizer import validate_limit, validate_username  # noqa: E402
@@ -918,7 +919,7 @@ def _render_sidebar(app: Application) -> tuple[Optional[str], str]:
         selected = None
         st.session_state.pop("selected_investigation", None)
         st.session_state.pop("investigation_selector", None)
-        st.sidebar.info("No investigations stored yet. Start from 'New Investigation'.")
+        st.sidebar.caption("No provider investigations. Use New Investigation to import files or review live options.")
 
     if "page_selector" not in st.session_state or st.session_state["page_selector"] not in PAGES:
         st.session_state["page_selector"] = "Overview" if selected else "New Investigation"
@@ -1741,6 +1742,15 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
 
     with posts_tab:
         posts = report["posts"]
+        if posts and report["evidence_integrity"]["status"] == "VERIFIED":
+            published = [datetime.fromisoformat(p["published_at"]) for p in posts if p.get("published_at")]
+            coverage = report["coverage"]
+            available = sum(p["available_posts"] or 0 for p in coverage["response_pages"] if p["role"] == "posts")
+            newest = format_timestamp(max(published).isoformat()) if published else "Unknown"
+            st.caption(f"Newest retained publication · {newest} · {len(posts)} stored · "
+                       f"{available or 'Unknown'} returned across timeline pages · "
+                       f"Stop reason · {coverage.get('pagination_stop') or 'Unknown'}. "
+                       "Retrieval time does not establish timeline freshness.")
         if not posts:
             _empty_page("No live posts are stored. No synthetic posts or placeholder charts are shown.")
             return
@@ -2047,8 +2057,11 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
 def page_network(app: Application, report: Optional[dict[str, Any]], selected: Optional[str]) -> None:
     _page_header("Network Intelligence",
                  "Review directed follows within a single observation window. Live Follow Collection: DISABLED")
-    view = st.radio("Network source", ["Stored investigation", "Synthetic Demo"], horizontal=True,
+    view = st.radio("Network source", ["Stored investigation", "Synthetic Demo", "Local imports"], horizontal=True,
                     key=f"network_source_{selected}")
+    if view == "Local imports":
+        local_import.review(app.imports, "Network Intelligence", _network_snapshot)
+        return
     if view == "Synthetic Demo":
         st.warning("Synthetic Demo · Fictional accounts and evidence only. Independent of the sidebar investigation.")
         examples = {bundle.snapshot.snapshot_id: bundle for bundle in map(demo_snapshot, (1, 2, 3))}
@@ -2087,7 +2100,9 @@ def page_network(app: Application, report: Optional[dict[str, Any]], selected: O
 
 
 def _network_snapshot(ids, load, context: str) -> None:
-    chosen = st.selectbox("Network snapshot", ids, key=f"net_snapshot_{context}")
+    local = context.startswith("import_")
+    label = "Local import" if local else "Synthetic Demo"
+    chosen = ids[0] if local else st.selectbox("Network snapshot", ids, key=f"net_snapshot_{context}")
     try:
         bundle = load(chosen)
         result = analyze_network(bundle)
@@ -2097,10 +2112,16 @@ def _network_snapshot(ids, load, context: str) -> None:
     s = bundle.snapshot
     prefix = f"net_{context}_{chosen}"
     coverage = "Complete for scope" if result["complete_for_scope"] else "Partial or unknown"
-    st.caption(f"Synthetic Demo · {s.investigation_id} · Subject {s.subject_id} · "
-               f"{format_timestamp(s.started_at)} to {format_timestamp(s.finished_at)} · {coverage}")
+    if local:
+        st.caption(f"Declared subject ID {s.subject_id} · {coverage}")
+    else:
+        st.caption(f"{label} · {s.investigation_id} · Subject {s.subject_id} · "
+                   f"{format_timestamp(s.started_at)} to {format_timestamp(s.finished_at)} · {coverage}")
     if not result["complete_for_scope"]:
-        st.info("Partial coverage. Unobserved edges are unknown. Comparison is disabled.")
+        if local:
+            st.info("File receipt time is independent of collection. List completeness is unknown. Comparison is disabled.")
+        else:
+            st.info("Partial coverage. Unobserved edges are unknown. Comparison is disabled.")
 
     def observed_count(direction, members):
         # An empty partial or unrequested list cannot establish a zero.
@@ -2117,7 +2138,7 @@ def _network_snapshot(ids, load, context: str) -> None:
     mode = st.radio("Graph filter", ["All", "Incoming", "Outgoing", "Mutual"], horizontal=True,
                     key=f"{prefix}_mode")
     graph = build_follow_graph(bundle, mode.lower())
-    st.caption(f"Synthetic Demo · {len(graph['nodes'])} nodes · {len(graph['edges'])} directed edges · "
+    st.caption(f"{label} · {len(graph['nodes'])} nodes · {len(graph['edges'])} directed edges · "
                "Incoming and outgoing use the subject. Mutual shows all reciprocal pairs.")
     evidence = [{**p.evidence.model_dump(), "source_url": None, "retrieved_at": p.trace.retrieved_at.isoformat()}
                 for p in bundle.pages]
@@ -2132,7 +2153,11 @@ def _network_snapshot(ids, load, context: str) -> None:
         st.json({k: result[k] for k in ("incoming", "outgoing", "mutual", "shared",
                                        "weak_components", "strong_components")})
     with st.expander("Coverage and evidence provenance"):
-        st.caption(f"{s.version} · {len(evidence)} pages verified · Content, metadata and normalized SHA-256")
+        unit = "list files" if local else "pages"
+        st.caption(f"{s.version} · {len(evidence)} {unit} verified · Content, metadata and normalized SHA-256")
+        if local:
+            st.caption("One file is one evidence unit. Original page counts and cursors are unavailable. "
+                       "These projection hashes cover follow records. The import manifest also covers profile fields.")
         _dataframe([item.model_dump() for item in bundle.coverage])
         st.json([{**ref, "trace": page.trace.model_dump(mode="json")}
                  for ref, page in zip(evidence, bundle.pages)], expanded=False)
@@ -3080,6 +3105,14 @@ def main() -> None:
     report, error = _load_report(app, selected)
     if error:
         st.error(error)
+
+    if page == "New Investigation" and st.toggle("Import local x-cli files", key="local_upload"):
+        local_import.upload(app.imports)
+        return
+    if page in {"Profile & Posts", "Relationship Graph", "Evidence & Provenance", "Reports & Export"}:
+        if st.toggle("Local imports", key="local_" + page):
+            local_import.review(app.imports, page, _network_snapshot)
+            return
 
     if page == "Overview":
         page_overview(app, selected, report)

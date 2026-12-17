@@ -79,6 +79,8 @@ class NetworkStore:
     def save(self, bundle: NetworkBundle) -> None:
         bundle = verify(bundle)
         s = bundle.snapshot
+        if s.provider != "synthetic-v1":
+            raise ValueError("Use the offline import store for file-backed snapshots")
         with self.repo.transaction() as db:
             db.execute("INSERT INTO network_snapshots VALUES(?,?,?,?)",
                        (s.investigation_id, s.snapshot_id, s.model_dump_json(), _manifest(bundle)))

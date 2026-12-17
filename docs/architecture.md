@@ -115,8 +115,10 @@ its sibling deliverables unclassified. See the [walkthrough](phase15-offline-dem
 ## Offline follow analysis
 
 The Network Intelligence page reads the selected profile through Application
-and opens separate snapshots through NetworkStore. Only the synthetic-v1
-contract is implemented. The in-memory demonstration has a separate identity.
+and opens synthetic-v1 snapshots through NetworkStore. The in-memory
+demonstration has a separate identity. For local x-cli exports the Application
+uses ImportStore and the x-cli-network-v1 replay path. Both project through
+the same directed analytics. See [interoperability](phase17.md).
 Incoming and outgoing filters center on the snapshot subject. Mutual pairs
 require two observed directions in one window. Shared members are intersections
 of explicitly captured lists of the same kind. Degrees and weak and strong

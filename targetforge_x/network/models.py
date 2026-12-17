@@ -17,15 +17,20 @@ class NetworkSnapshot(NetworkModel):
     investigation_id: Key
     snapshot_id: Key
     subject_id: Key
-    provider: Literal["synthetic-v1"] = "synthetic-v1"
-    version: Literal["network-v1"] = "network-v1"
+    provider: Literal["synthetic-v1", "x-cli-import"] = "synthetic-v1"
+    version: Literal["network-v1", "x-cli-network-v1"] = "network-v1"
     scope: tuple[tuple[Key, Direction], ...] = Field(min_length=1)
     started_at: AwareDatetime
     finished_at: AwareDatetime
 
     @model_validator(mode="after")
     def check_scope(self):
-        if not self.investigation_id.startswith("synthetic_"):
+        if self.provider == "x-cli-import":
+            if self.version != "x-cli-network-v1" or self.investigation_id != "import_" + self.subject_id:
+                raise ValueError("Invalid local import scope")
+            if self.scope != tuple(sorted(self.scope)) or len(self.scope) > 4:
+                raise ValueError("Invalid import order or size")
+        elif self.version != "network-v1" or not self.investigation_id.startswith("synthetic_"):
             raise ValueError("Synthetic follow pages require a separate synthetic investigation")
         if self.finished_at < self.started_at or len(set(self.scope)) != len(self.scope):
             raise ValueError("Invalid snapshot window or duplicate list scope")
@@ -56,12 +61,15 @@ class NetworkPageTrace(NetworkModel):
     cursor_in_sha256: Digest | None = None
     cursor_out_sha256: Digest | None = None
     reported_total: int | None = Field(default=None, ge=0)
-    stop_reason: Literal["more", "exhausted", "limit", "error", "unknown"]
+    stop_reason: Literal["more", "exhausted", "limit", "error", "partial", "unknown"]
 
 
-class SyntheticPage(NetworkPageTrace):
-    """Only supported input. This does not prescribe a provider response schema."""
+class ListPage(NetworkPageTrace):
     members: tuple[Member, ...]
+
+
+class SyntheticPage(ListPage):
+    """Internal demonstration input only."""
 
 
 class CoverageSummary(NetworkModel):

@@ -372,7 +372,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   function shortNodeLabel(node) {
     if (node.type === "account") {
       const text = String(node.label || node.id || "");
-      if (node.properties && node.properties.provider === "synthetic-v1" && !node.properties.username) return text;
+      if (node.properties && ["synthetic-v1", "x-cli-import"].includes(node.properties.provider) && !node.properties.username) return text;
       const handle = text.charAt(0) === "@" ? text : "@" + text;
       return handle.length > 16 ? handle.slice(0, 15) + "…" : handle;
     }
@@ -420,7 +420,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     const nodes = graph.nodes;
     // Separate pure sources and sinks so arrows between adjacent accounts
     // do not disappear behind intermediate labels in the content layout.
-    if (graph.metadata && graph.metadata.provider === "synthetic-v1") {
+    if (graph.metadata && ["synthetic-v1", "x-cli-import"].includes(graph.metadata.provider)) {
       const sources = new Set(graph.edges.map(e => e.source));
       const targets = new Set(graph.edges.map(e => e.target));
       const lanes = [[], [], []];

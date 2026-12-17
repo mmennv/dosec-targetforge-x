@@ -101,6 +101,11 @@ class Application:
             idempotency_key=idempotency_key,
         )
 
+    @property
+    def imports(self):
+        from .imports.store import ImportStore
+        return ImportStore(self.repository)
+
     def report(self, investigation_id: str) -> dict:
         return build_report(
             self.repository, self.evidence, self.router, investigation_id

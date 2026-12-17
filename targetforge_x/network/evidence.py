@@ -1,4 +1,4 @@
-"""Network v1: raw fixture bytes -> scoped, replay-verifiable observations."""
+"""Network v1: raw page bytes -> scoped, replay-verifiable observations."""
 import hashlib
 import json
 from collections import defaultdict
@@ -6,7 +6,7 @@ from itertools import groupby
 from typing import Iterable
 
 from .models import (
-    CoverageSummary, FollowObservation, NetworkAccount, NetworkBundle,
+    CoverageSummary, FollowObservation, ListPage, NetworkAccount, NetworkBundle,
     NetworkEvidenceReference, NetworkPage, NetworkPageTrace, NetworkSnapshot, SyntheticPage,
 )
 
@@ -21,7 +21,7 @@ def _page_key(page):
     return page.owner.account_id, page.direction, page.index
 
 
-def _coverage(chain: list[SyntheticPage]) -> CoverageSummary:
+def _coverage(chain: list[ListPage]) -> CoverageSummary:
     previous = None
     seen = set()
     members = set()
@@ -62,9 +62,13 @@ def _coverage(chain: list[SyntheticPage]) -> CoverageSummary:
 
 
 def capture(snapshot: NetworkSnapshot, responses: Iterable[bytes]) -> NetworkBundle:
-    """Normalize explicitly scoped synthetic lists. An anonymous member never becomes a node."""
+    """Normalize explicitly scoped lists. An anonymous member never becomes a node."""
     snapshot = NetworkSnapshot.model_validate_json(snapshot.model_dump_json())
-    parsed = [(SyntheticPage.model_validate_json(raw), raw) for raw in responses]
+    if snapshot.provider == "x-cli-import":
+        from ..imports.lists import list_pages
+        parsed = list_pages(snapshot, responses)
+    else:
+        parsed = [(SyntheticPage.model_validate_json(raw), raw) for raw in responses]
     parsed.sort(key=lambda pair: _page_key(pair[0]))
     chains = groupby((p for p, _ in parsed), key=lambda p: _page_key(p)[:2])
     streams = {key: list(chain) for key, chain in chains}

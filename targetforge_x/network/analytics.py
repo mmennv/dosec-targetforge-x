@@ -123,7 +123,9 @@ def build_follow_graph(bundle: NetworkBundle, mode: str = "all") -> dict:
         edges.append({
             "id": "follow:" + digest([snapshot.investigation_id, snapshot.snapshot_id, src, dst]),
             "source": node_id(src), "target": node_id(dst), "type": "follows", "label": "FOLLOWS",
-            "category": "observed_interaction", "verification_status": "OBSERVED",
+            "category": "observed_interaction", "verification_status": (
+                "IMPORTED_CLAIM" if snapshot.provider == "x-cli-import" else "OBSERVED"
+            ),
             "evidence_ids": sorted({r.evidence_id for r in records}), "source_urls": [],
             "retrieved_at": first.retrieved_at.isoformat(),
             "observed_at": first.observed_at.isoformat() if first.observed_at else None,
@@ -132,6 +134,8 @@ def build_follow_graph(bundle: NetworkBundle, mode: str = "all") -> dict:
     return {
         "nodes": nodes, "edges": edges,
         "metadata": {"investigation_id": snapshot.investigation_id, "snapshot_id": snapshot.snapshot_id,
-                     "mode": mode, "provider": snapshot.provider, "edge_verification": "synthetic-network-v1",
+                     "mode": mode, "provider": snapshot.provider, "edge_verification": (
+                         "Imported file claims" if snapshot.provider == "x-cli-import" else "synthetic-network-v1"
+                     ),
                      "node_count": len(nodes), "edge_count": len(edges), "complete_for_scope": _complete(bundle)},
     }

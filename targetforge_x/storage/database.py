@@ -11,6 +11,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 from ..models.entities import PageTrace
 from ..network.storage import migrate_network
+from ..imports.store import migrate_imports
 from ..models import (
     Account,
     Affiliation,
@@ -342,8 +343,9 @@ class Repository:
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_response_order "
                      "ON evidence(run_id, page_index) WHERE run_id IS NOT NULL")
         migrate_network(conn)
-        if version < 6:
-            conn.execute("PRAGMA user_version = 6")
+        migrate_imports(conn)
+        if version < 7:
+            conn.execute("PRAGMA user_version = 7")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

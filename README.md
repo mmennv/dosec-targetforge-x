@@ -35,6 +35,14 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
+## Phase 17 — Local x-cli files
+
+In **New Investigation**, enable **Import local x-cli files** for permitted
+v0.5.0 exports. Review the [format matrix and upload guide](docs/phase17.md)
+before saving. Use **Local imports** on Profile & Posts, Relationship Graph,
+Network Intelligence, Evidence & Provenance or Reports & Export to reopen a
+snapshot. Files are stored locally and exports may contain personal data.
+
 ## Phase 16B — Offline Network Intelligence
 
 Open **Network Intelligence** to check profile totals and snapshot coverage.
