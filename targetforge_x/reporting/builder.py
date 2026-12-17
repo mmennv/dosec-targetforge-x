@@ -237,13 +237,13 @@ def build_report(
     if corrections_active:
         account = accounts[0]
         corrected = corrected_interactions([account], posts)
-        # Keep affiliation/bio-level assertions from the stored derivation;
-        # corrected derivation governs post-level relationships only.
+        # Corrections do not re-derive stored media attachments or profile assertions.
         kept_stored = [
             item for item in interactions
             if item.relationship_type in {
                 InteractionType.DECLARED_ORGANIZATION,
                 InteractionType.VERIFIED_AFFILIATION,
+                InteractionType.HAS_MEDIA,
             } or (
                 item.relationship_type == InteractionType.MENTIONS
                 and item.source_post_id is None

@@ -1044,7 +1044,7 @@ def page_overview(app: Application, selected: Optional[str], report: Optional[di
                 [
                     ("Accounts", counts.get("accounts", 0), None),
                     ("Posts", counts.get("posts", 0), None),
-                    ("Interactions", counts.get("interactions", 0), None),
+                    ("Stored interactions", counts.get("interactions", 0), None),
                     ("Findings", counts.get("findings", 0), None),
                     ("Evidence", counts.get("evidence", 0), None),
                 ],
@@ -1465,9 +1465,9 @@ def page_details(app: Application, selected: Optional[str], report: Optional[dic
         [
             ("Accounts", counts.get("accounts", 0), None),
             ("Posts", counts.get("posts", 0), None),
-            ("Interactions", counts.get("interactions", 0), None),
+            ("Stored interactions", counts.get("interactions", 0), None),
             ("Graph nodes", graph_meta.get("node_count", 0), None),
-            ("Graph edges", graph_meta.get("edge_count", 0), None),
+            ("Selected graph edges", graph_meta.get("edge_count", 0), None),
             ("Evidence", counts.get("evidence", 0), None),
         ]
     )
@@ -2114,10 +2114,13 @@ def page_graph(app: Application, report: Optional[dict[str, Any]], selected: Opt
             st.metric("Nodes", metadata["node_count"])
     with cols[1]:
         with st.container(border=True):
-            st.metric("Edges", metadata["edge_count"])
+            st.metric("Selected graph edges", metadata["edge_count"])
     with cols[2]:
         with st.container(border=True):
-            st.metric("Observed interactions", metadata.get("edge_category_counts", {}).get("observed_interaction", 0))
+            st.metric(
+                "Observed edges in selected graph",
+                metadata.get("edge_category_counts", {}).get("observed_interaction", 0),
+            )
     with cols[3]:
         with st.container(border=True):
             st.metric(

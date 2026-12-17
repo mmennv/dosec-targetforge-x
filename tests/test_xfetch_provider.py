@@ -388,6 +388,13 @@ def test_end_to_end_pipeline_with_live_shaped_provider(tmp_path):
     assert report["report_status"] == "FULL_LIVE_SUCCESS"
     assert report["graph"]["metadata"]["node_count"] >= 2
     assert report["graph"]["metadata"]["every_edge_has_evidence"] is True
+    # Exercise the correction even in checkouts without the historical SQLite files.
+    for view in ("graph_original", "graph"):
+        media = [edge for edge in report[view]["edges"] if edge["type"] == "has_media"]
+        assert [(e["source"], e["target"]) for e in media] == [
+            (f"post:x:{timeline_tweet['id']}", "media:x:3_1")
+        ]
+        assert report[view]["metadata"]["edge_counts"]["quotes"] == 1
     evidence = report["evidence"]
     assert len(evidence) == 2
     for record in evidence:

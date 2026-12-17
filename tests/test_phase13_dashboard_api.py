@@ -77,6 +77,10 @@ def _tree_hashes(directory: Path) -> dict[str, str]:
 
 @pytest.fixture
 def historical(tmp_path, monkeypatch) -> HistoricalEnv:
+    return _historical_env(tmp_path, monkeypatch, through=HIST_ID)
+
+
+def _historical_env(tmp_path, monkeypatch, *, through: str | None) -> HistoricalEnv:
     if not HIST_DB_SOURCE.exists():
         pytest.skip("Historical local SQLite database is not present in this workspace")
     monkeypatch.delenv("XFETCH_API_KEY", raising=False)
@@ -88,6 +92,16 @@ def historical(tmp_path, monkeypatch) -> HistoricalEnv:
     data_dir.mkdir(parents=True)
     db_path = data_dir / "targetforge_x.sqlite3"
     shutil.copy2(HIST_DB_SOURCE, db_path)
+    if through is not None:
+        # Scope only the disposable copy to the original @jack dashboard snapshot.
+        # Later investigations change the default selection and global credit ledger.
+        with sqlite3.connect(db_path) as snapshot:
+            snapshot.execute("PRAGMA foreign_keys = ON")
+            snapshot.execute(
+                "DELETE FROM investigations WHERE created_at > "
+                "(SELECT created_at FROM investigations WHERE investigation_id = ?)",
+                (through,),
+            )
     if HIST_EVIDENCE_SOURCE.exists():
         shutil.copytree(HIST_EVIDENCE_SOURCE, data_dir / "evidence")
 
@@ -310,6 +324,76 @@ def test_historical_profile_posts_classification_and_findings(historical: Histor
     assert finding["verified_at"] is None
     assert findings_body["analyst_review"]["required"] is True
     assert historical.net_calls == []
+
+
+def test_corrected_graph_preserves_stored_media(tmp_path, monkeypatch):
+    env = _historical_env(tmp_path, monkeypatch, through=None)
+    iid = "inv_1547970b0c29"
+    repo = env.app.repository
+    if repo.get_investigation(iid) is None:
+        pytest.skip("Second historical investigation is not present locally")
+
+    stored = repo.list_interactions(iid)
+    evidence = {record.evidence_id: record for record in repo.list_evidence(iid)}
+    assert len(stored) == 23
+    assert all(item.supported_by(iid, evidence) for item in stored)
+    report = env.app.report(iid)
+    assert report["evidence_integrity"]["status"] == "VERIFIED"
+    original, corrected = report["graph_original"], report["graph"]
+    assert original["metadata"]["edge_counts"] == {"authored": 10, "mentions": 8, "has_media": 5}
+    assert original["metadata"]["edge_verification"] == "persisted_evidence_assertions"
+    meta = corrected["metadata"]
+    assert meta["edge_verification"] == "derived_interpretation"
+    assert meta["edge_counts"] == {"authored": 10, "reposts": 9, "has_media": 5}
+    assert meta["node_count"] == 25 and meta["connected_components"] == 1
+    assert meta["edge_count"] == len(corrected["edges"]) == 24
+    assert all(e["evidence_ids"] and set(e["evidence_ids"]) <= evidence.keys() for e in corrected["edges"])
+
+    photos = {n["id"]: n["properties"] for n in corrected["nodes"] if n["type"] == "media"}
+    edges = [e for e in corrected["edges"] if e["type"] == "has_media"]
+    assert len(photos) == len(edges) == 5
+    assert {e["target"] for e in edges} == photos.keys()
+    saved = {e["id"]: e for e in original["edges"] if e["type"] == "has_media"}
+    stored_media = [i.model_dump(mode="json") for i in stored if i.relationship_type.value == "has_media"]
+    assert [i for i in report["interactions"] if i["relationship_type"] == "has_media"] == stored_media
+    assert {e["id"] for e in edges} == saved.keys() == {"edge:" + i["interaction_id"] for i in stored_media}
+    for edge in edges:
+        props = photos[edge["target"]]
+        assert props["source_user_id"] is None and props["source_status_id"] is None
+        assert edge["source"] == f"post:x:{props['post_id']}"
+        assert edge["target"] == f"media:x:{props['media_key']}"
+        for key in ("source", "target", "source_published_at", "retrieved_at", "observed_at",
+                    "evidence_ids", "source_urls"):
+            assert edge[key] == saved[edge["id"]][key]
+        assert edge["properties"]["supporting_responses"] == saved[edge["id"]]["properties"]["supporting_responses"]
+
+    # The build time may change. All derived graph data must be stable across API reads.
+    rebuilt = env.client.get(f"/api/v1/investigations/{iid}/graph").json()
+    for key in ("nodes", "edges", "metadata"):
+        assert rebuilt[key] == corrected[key]
+    assert not env.net_calls
+
+
+def test_dashboard_distinguishes_stored_and_selected_edge_counts(tmp_path, monkeypatch):
+    env = _historical_env(tmp_path, monkeypatch, through=None)
+    iid = "inv_1547970b0c29"
+    if env.app.repository.get_investigation(iid) is None:
+        pytest.skip("Second historical investigation is not present locally")
+    at = _dashboard(env, monkeypatch)
+    at.session_state["selected_investigation"] = iid
+    at.session_state["page_selector"] = "Investigation Details"
+    at.run()
+    assert not at.exception
+    details = {item.label: str(item.value) for item in at.metric}
+    assert details["Stored interactions"] == "23"
+    assert details["Selected graph edges"] == "24"
+    _page_radio(at).set_value("Relationship Graph").run()
+    for mode, count in (("corrected", "24"), ("original", "23")):
+        at.radio(key=f"graph_mode_{iid}").set_value(mode).run()
+        assert not at.exception
+        metrics = {item.label: str(item.value) for item in at.metric}
+        assert metrics["Selected graph edges"] == metrics["Observed edges in selected graph"] == count
+    assert not env.net_calls
 
 
 def test_historical_corrected_graph_evidence_and_attribution(historical: HistoricalEnv):
@@ -594,10 +678,10 @@ def test_dashboard_all_pages_use_real_historical_data_and_reruns_never_hit_netwo
     details_metrics = {item.label: str(item.value) for item in at.metric}
     assert details_metrics["Accounts"] == "1"
     assert details_metrics["Posts"] == "10"
-    assert details_metrics["Interactions"] == "27"
+    assert details_metrics["Stored interactions"] == "27"
     assert details_metrics["Evidence"] == "2"
     assert details_metrics["Graph nodes"] == "27"
-    assert details_metrics["Graph edges"] == "27"
+    assert details_metrics["Selected graph edges"] == "27"
 
     # Profile & Posts: profile and real 10 posts with Phase 12 classifications.
     _page_radio(at).set_value("Profile & Posts").run()
@@ -618,8 +702,8 @@ def test_dashboard_all_pages_use_real_historical_data_and_reruns_never_hit_netwo
     assert not at.exception
     graph_metrics = {item.label: str(item.value) for item in at.metric}
     assert graph_metrics["Nodes"] == "27"
-    assert graph_metrics["Edges"] == "27"
-    assert graph_metrics["Observed interactions"] == "27"
+    assert graph_metrics["Selected graph edges"] == "27"
+    assert graph_metrics["Observed edges in selected graph"] == "27"
     graph_radio = next(r for r in at.radio if "Original stored derivation" in r.options)
     graph_radio.set_value("original").run()
     assert not at.exception
