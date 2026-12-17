@@ -363,7 +363,12 @@ def _historical_app(tmp_path, monkeypatch):
     db = Path(HISTORICAL_DB)
     if not db.exists():
         pytest.skip("historical investigation data not present locally")
-    return Application.build(data_dir="data", db_path=str(db), reports_dir=tmp_path)
+    import shutil
+
+    data = tmp_path / "history"
+    shutil.copytree(db.parent / "evidence", data / "evidence")
+    snapshot = shutil.copy2(db, data / db.name)
+    return Application.build(data_dir=data, db_path=snapshot, reports_dir=tmp_path)
 
 
 def test_historical_report_regeneration_without_network(tmp_path, monkeypatch):

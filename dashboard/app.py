@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import altair as alt
 import pandas as pd
@@ -163,6 +164,17 @@ def _compact_urls(urls: list[str], *, limit: int = 2) -> str:
     for index, url in enumerate(urls[:limit], start=1):
         label = "Source" if len(urls) == 1 else f"Source {index}"
         display = str(url)
+        try:
+            parsed = urlsplit(display)
+            allowed = (
+                parsed.scheme in {"http", "https"} and parsed.hostname and parsed.username is None
+                and not any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in display)
+            )
+        except ValueError:
+            allowed = False
+        if not allowed:
+            shown.append('<span class="tf-muted">Invalid source link omitted</span>')
+            continue
         if len(display) > 58:
             display = display[:55] + "…"
         shown.append(
@@ -1604,6 +1616,12 @@ def page_details(app: Application, selected: Optional[str], report: Optional[dic
 # ---------------------------------------------------------------------------
 # D. Profile & Posts
 # ---------------------------------------------------------------------------
+def _timeline_actor(post: dict[str, Any]) -> str:
+    if post.get("author_username"):
+        return f"@{post['author_username']}"
+    return f"Account ID {post['author_account_id']}" if post.get("author_account_id") else "Unknown"
+
+
 def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[str]) -> None:
     _page_header(
         "Profile & Posts",
@@ -1725,7 +1743,7 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
             st.caption("No corrected classification layer is available for this provider/investigation; stored flags are shown as-is.")
 
         # Local-only filters
-        kind_options = ["All"] + [k for k in ("original", "repost", "quote", "repost_of_quote", "reply") if summary.get(k)]
+        kind_options = ["All"] + [k for k in ("original", "repost", "quote", "repost_of_quote", "reply", "unclassified") if summary.get(k)]
         if not summary:
             kind_options = ["All"]
         filter_col, search_col = st.columns([1, 2])
@@ -1850,7 +1868,7 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
                     "post_id": post["post_id"],
                     "published_at": format_timestamp(post.get("published_at") or post.get("created_at")),
                     "kind": KIND_LABELS.get(classification.get("kind", "unclassified"), classification.get("kind", "unclassified")),
-                    "timeline_actor": "@" + str(post.get("author_username") or post.get("author_account_id") or "—"),
+                    "timeline_actor": _timeline_actor(post),
                     "text": (post.get("text") or "")[:140],
                     "likes": metrics.get("like_count"),
                     "replies": metrics.get("reply_count"),
@@ -1863,7 +1881,7 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
 
         st.markdown("**Post cards & attribution**")
         st.caption(
-            "Timeline actor = the collected account whose timeline record contains the post. "
+            "Timeline actor identifies the outer author when the source provides one. "
             "For reposts and reposts of quotes, the original content author is shown only when the source "
             "exposes it at text level; the original reposted post ID is not inferred when absent. "
             "Expand a card for exact returned fields and technical provenance."
@@ -1880,10 +1898,10 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
             classification = post.get("post_classification") or {}
             kind = classification.get("kind") or "unclassified"
             metrics = post.get("metrics") or {}
-            timeline_actor = "@" + str(post.get("author_username") or post.get("author_account_id") or "unknown")
+            timeline_actor = _timeline_actor(post)
             origin = classification.get("repost_origin_username")
             quoted_id = post.get("quoted_post_id")
-            attribution_parts = [f"<strong>Timeline actor:</strong> {_esc(timeline_actor)} (collected timeline account)"]
+            attribution_parts = [f"<strong>Timeline actor:</strong> {_esc(timeline_actor)}"]
             if origin and str(origin).casefold() != str(post.get("author_username") or "").casefold():
                 attribution_parts.append(
                     f"<strong>Original content author (source-text level only):</strong> @{_esc(origin)} "
@@ -1891,7 +1909,7 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
                 )
             elif origin:
                 attribution_parts.append(f"<strong>Original content author (source-text level only):</strong> @{_esc(origin)}")
-            elif kind == "quote":
+            elif kind == "quote" and quoted_id:
                 attribution_parts.append(
                     "<strong>Original content author:</strong> not returned by the source; only the quoted post reference is known."
                 )
@@ -2701,7 +2719,16 @@ def _report_version_metadata(app: Application, selected: str, items: list[dict[s
             candidate = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             continue
-        if isinstance(candidate, dict) and candidate.get("report_id"):
+        if (
+            isinstance(candidate, dict) and candidate.get("report_id")
+            and candidate["report_id"] == artifact.get("report_id")
+            and isinstance(candidate.get("investigation"), dict)
+            and candidate["investigation"].get("investigation_id") == selected
+            and isinstance(candidate.get("analysis"), dict)
+            and isinstance(candidate.get("graph"), dict)
+            and isinstance(candidate["graph"].get("edges"), list)
+            and isinstance(candidate["analysis"].get("corrections", {}), dict)
+        ):
             payload = candidate
             break
     corrections = (payload.get("analysis") or {}).get("corrections") or {}
@@ -2711,10 +2738,10 @@ def _report_version_metadata(app: Application, selected: str, items: list[dict[s
         if isinstance(edge, dict)
     }
     corrected = bool(corrections.get("applied")) or bool(payload.get("graph_original")) or "mentioned_in_reposted_content" in edge_types
-    generated_at = payload.get("generated_at") or max((item["modified_at"] for item in items), default=None)
+    generated_at = payload.get("generated_at")
     archived_under = items[0].get("archived_under") if items else None
     return {
-        "corrected": corrected,
+        "corrected": corrected if payload else None,
         "generated_at": generated_at,
         "archived_under": archived_under,
         "report_id": (items[0].get("report_id") if items else None) or payload.get("report_id"),
@@ -2766,14 +2793,19 @@ def page_reports(app: Application, report: Optional[dict[str, Any]], selected: O
             ),
             reverse=True,
         )
-        latest_key = ordered_groups[0][0] if ordered_groups else None
+        dated = [group for group in ordered_groups if group[2]["generated_at"]]
+        latest_key = max(dated, key=lambda g: _parse_iso(g[2]["generated_at"]))[0] if dated else None
         for (report_id, archived_under), items, info in ordered_groups:
             within = sorted(items, key=lambda a: (a["format"], a["relative_path"]))
-            version_pill = (
-                status_pill("Corrected", tone="purple")
-                if info["corrected"]
-                else status_pill("Original", tone="warning")
-            )
+            if info["corrected"] is None:
+                version_pill = status_pill("Unclassified", tone="neutral")
+                description = "A matching report JSON is unavailable. The derivation cannot be verified."
+            elif info["corrected"]:
+                version_pill = status_pill("Corrected", tone="purple")
+                description = "The repost and quote correction layer was applied."
+            else:
+                version_pill = status_pill("Original", tone="warning")
+                description = "Original stored derivation retained for historical comparison."
             latest_pill = (
                 ' <span class="tf-pill tf-pill--success">Latest</span>'
                 if (report_id, archived_under) == latest_key
@@ -2790,7 +2822,7 @@ def page_reports(app: Application, report: Optional[dict[str, Any]], selected: O
                     f'<span class="tf-muted">Generated {_esc(format_timestamp(info["generated_at"]))}</span>'
                     '</div>'
                     f'<div class="tf-small">{archive_caption}'
-                    f'{"Corrected semantics: repost/quote correction layer applied." if info["corrected"] else "Original stored derivation; retained for historical comparison."}</div>',
+                    f'{description}</div>',
                     unsafe_allow_html=True,
                 )
                 for start in range(0, len(within), 2):

@@ -269,9 +269,9 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   };
   const EDGE_STYLES = {
     authored: {color:"#1d4ed8", dashes:false, width:2.0, short:"authored", description:"Post on the account timeline. For reposts the timeline actor may differ from the original author."},
-    reposts: {color:"#0f766e", dashes:false, width:2.2, short:"reposts", description:"Target account reposted another account's content"},
-    quotes: {color:"#7c3aed", dashes:false, width:2.2, short:"quotes", description:"Target account or collected post quoted a post"},
-    mentions: {color:"#b45309", dashes:[5,4], width:1.8, short:"mentions", description:"Mention observed in post text (original derivation)"},
+    reposts: {color:"#0f766e", dashes:false, width:2.2, short:"reposts", description:"Repost indicated by a source reference or a text-level origin handle"},
+    quotes: {color:"#7c3aed", dashes:false, width:2.2, short:"quotes", description:"The post references a quoted post"},
+    mentions: {color:"#b45309", dashes:[5,4], width:1.8, short:"mentions", description:"Mention observed in profile or post text"},
     mentioned_in_reposted_content: {color:"#b45309", dashes:[5,4], width:1.8, short:"mentioned", description:"Mention inside reposted content (corrected semantic)"},
     declared_affiliation: {color:"#b45309", dashes:[7,4], width:1.9, short:"declared", description:"Declared affiliation"},
     verified_affiliation: {color:"#7c3aed", dashes:[7,4], width:1.9, short:"verified", description:"Verified affiliation"}
@@ -288,7 +288,12 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function safeUrl(url) {
-    return /^https?:\/\//i.test(String(url || "")) ? String(url) : null;
+    const text = String(url || "");
+    if (!/^https?:\/\//i.test(text) || /[\s\\]/.test(text)) return null;
+    try {
+      const parsed = new URL(text);
+      return parsed.username || parsed.password ? null : parsed.href;
+    } catch { return null; }
   }
   function fmtTs(value) {
     if (!value) return "—";
@@ -819,7 +824,11 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (props.account_id) kvItems.push(kv("Account ID", esc(props.account_id)));
       if (props.bio) summary += '<div class="detail-snippet" title="' + esc(props.bio) + '">' + shortenText(props.bio, 220) + '</div>';
     } else if (n.type === "post") {
-      if (props.author_username) kvItems.push(kv("Timeline actor", "@" + esc(props.author_username)));
+      if (collected) {
+        const actor = props.author_username ? "@" + esc(props.author_username) :
+          (props.author_account_id ? "Account ID " + esc(props.author_account_id) : "Unknown");
+        kvItems.push(kv("Timeline actor", actor));
+      }
       kvItems.push(kv("Published at", fmtTs(props.published_at || props.created_at)));
       kvItems.push(kv("Collected at", fmtTs(props.collected_at || props.retrieved_at)));
       if (props.provider) kvItems.push(kv("Provider", esc(props.provider)));

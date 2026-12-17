@@ -116,7 +116,7 @@ def build_graph(
     # once in case an in-memory record changed between verification and rendering.
     checked: set[str] = set()
     for edge in interactions:
-        if derived_edges and (investigation_id is None or verified_evidence is None):
+        if derived_edges and investigation_id is None and verified_evidence is None:
             # Standalone derived rendering (tests/direct callers) skips the
             # evidence-record checks; the builder always passes verified
             # evidence, and the graph metadata still marks derivation.
@@ -130,7 +130,10 @@ def build_graph(
             if ref not in checked:
                 if ref not in verified_evidence:
                     raise ValueError("Graph edge references unknown evidence")
-                if not metadata_valid(verified_evidence[ref]):
+                record = verified_evidence[ref]
+                if record.investigation_id != investigation_id or record.evidence_id != ref:
+                    raise ValueError("Graph evidence identity mismatch")
+                if not metadata_valid(record):
                     raise ValueError("Invalid graph evidence metadata")
                 checked.add(ref)
     organizations = list(organizations)

@@ -27,6 +27,14 @@ client is included.
 > an open limitation, separate from xfetch API access (see
 > [limitations](docs/limitations.md)).
 
+## Phase 15 offline demonstration
+
+Start with the [offline demo and validation guide](docs/phase15-offline-demo.md).
+It uses the existing local investigation, a temporary working copy and a
+credential-free process. The full suite passed 230 tests on the prepared
+workstation. A fresh clone excludes runtime data. Reviewers need the approved
+local evidence, database and report files for the historical checks.
+
 ## Phase 13
 
 See [Unified OSINT Dashboard & End-to-End Integration](docs/phase13.md) and the
@@ -56,8 +64,8 @@ cd "/Users/menamohamed/Documents/Default Project/dosec-targetforge-x"
 # 1. Provider capability matrix (shows BLOCKED reasons)
 .venv/bin/python -m targetforge_x.cli providers
 
-# 2. Create an investigation (honest BLOCKED result, no fabricated records)
-.venv/bin/python -m targetforge_x.cli investigate --username WHO --limit 10
+# 2. Optional development write. Skip for the offline presentation.
+env -u XFETCH_API_KEY .venv/bin/python -m targetforge_x.cli investigate --username WHO --limit 10
 
 # 3. Inspect it
 .venv/bin/python -m targetforge_x.cli list
@@ -98,7 +106,7 @@ refreshed online.
 | Content + exposure analysis | Working | `OBSERVATION`, `POTENTIAL_EXPOSURE`, `CONFIRMED_FINDING`; analyst review required |
 | JSON / CSV / evidence ZIP / PDF reporting | Working | Blocked runs produce honest `BLOCKED` exports with header-only CSV tables |
 | FastAPI service | Working | No seeded data; 404/422 handled |
-| Streamlit dashboard (9 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested; no browser visual inspection claimed |
+| Streamlit dashboard (9 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested; Chrome desktop and narrow viewport smoke checks recorded in Phase 15 |
 | CLI | Working | `providers`, `investigate`, `list`, `show`, `report`, `verify-evidence`, `serve-api`, `serve-dashboard` |
 
 ## Deliverables map (17 items)
@@ -174,7 +182,7 @@ Reports use `schema_version = "targetforge.x.integration.v1"` with
 
 This module is for defensive, academic, evidence-based OSINT. It never bypasses
 login walls, CAPTCHAs, anti-bot controls, rate limits or platform restrictions,
-and it does not use paid proxies, cloud brokers or authenticated scraping. The
+and it does not use authenticated scraping. The
 optional xfetch relay uses account credits and requires an explicit user action;
 Phase 13 offline validation made zero provider requests and spent no credits.
 See `docs/limitations.md`.

@@ -13,7 +13,6 @@ from ..application import Application
 from ..collection.service import LiveGuardError
 from ..config import APP_NAME, APP_VERSION, SCHEMA_VERSION
 from ..models.entities import TFModel
-from ..reporting import export_formats
 from ..evidence.manager import EvidenceIntegrityError
 
 
@@ -280,10 +279,8 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
     ) -> FileResponse:
         application = _app(request)
         _require_investigation(request, investigation_id)
-        report = application.report(investigation_id)
-        out_dir = application.settings.reports_dir / investigation_id
         try:
-            outputs = export_formats(report, application.evidence, out_dir, formats=[format])
+            outputs = application.export(investigation_id, formats=[format])
         except EvidenceIntegrityError as exc:
             raise HTTPException(status_code=409, detail="Evidence integrity check failed") from exc
         except Exception as exc:

@@ -9,7 +9,7 @@ CLI / FastAPI / Streamlit Dashboard
    │            │                             │
 ProviderRouter  CollectionService        EvidenceManager
    │            │  │                          │
-XProvider contract  │                    data/evidence/<inv_id>/<sha256>.bin
+XProvider contract  │                    data/evidence/<inv_id>/<evidence_id>.<ext>
    │            │  └── Normalizer ──> Repository (SQLite)
 BlockedXProvider│                        │
 (default)       └── Investigation + CollectionRun + entities + interactions
@@ -31,9 +31,11 @@ BlockedXProvider│                        │
   `normalize`, `provenance`, `capabilities`, `health`) with typed errors
   (`ProviderError`, `ProviderAccessBlocked`, `ProviderMalformedResponse`,
   `ProviderRateLimited`, etc.) and ordered `ProviderRouter` that filters on
-  `supported and permitted and zero_cost`. `providers/registry.py` returns only
-  `x-live-blocked` by default. Extra providers must be injected explicitly
-  (tests use a fixture provider in temp directories only).
+  `supported and permitted and documented and zero_cost`. These flags describe
+  local capability policy. They cannot establish X authorization or guarantee
+  a free request. The registry defaults to `x-live-blocked`. A nonempty
+  XFETCH_API_KEY registers the optional credit-consuming xfetch relay.
+  Tests use injected providers in isolated directories.
   Phase-2 `providers/scweet_compat.py` holds MIT-adapted pure response parsers
   and intermediate Pydantic records (Scweet v5.9.0) with **no transport**;
   `providers/scweet_adapter.py` maps those records to TargetForge models with
@@ -87,7 +89,28 @@ BlockedXProvider│                        │
   CSV/PDF accounts and media include the Phase-2 profile/media fields. The
   evidence ZIP refuses to bundle tampered/missing evidence.
 - **Interfaces** — FastAPI (`api/app.py`), Streamlit dashboard (`dashboard/`)
-  with 8 pages, and CLI (`cli.py`).
+  with 9 pages, and CLI (`cli.py`).
+
+## Stored investigation read path
+
+The nine Streamlit pages and FastAPI use the same Application service. Opening
+a stored investigation reads local records. EvidenceManager compares file size
+and SHA-256, metadata and retained normalized records. ReportBuilder checks
+page continuity, entity links, interaction support and scope. When integrity
+fails it withholds derived results. Retrieval time never fills a missing
+publication time.
+
+For eligible verified xfetch records the read path retains the original graph
+and derives a corrected interpretation alongside it. An account must match
+the outer author before an authored timeline edge can be assigned to it.
+The RT marker supports a text-level origin handle only. A quote flag alone
+cannot supply a referenced ID. Mentions in reposts are labelled
+`mentioned_in_reposted_content`. A post without text or relationship evidence
+can remain unclassified. No corrected edge implies analyst verification.
+
+Existing archive downloads read stored files. Explicit export renders a new
+version from a current local report. A missing or mismatched report JSON leaves
+its sibling deliverables unclassified. See the [walkthrough](phase15-offline-demo.md).
 
 ## Status semantics
 

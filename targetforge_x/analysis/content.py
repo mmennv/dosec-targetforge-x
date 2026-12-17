@@ -90,6 +90,10 @@ def analyze_content(accounts: Iterable[Account], posts: Iterable[Post]) -> dict[
                 "max": int(max(values)),
             }
 
+    # Keep inclusive activity counts in sync with the per-post classification.
+    from .corrections import classify_post
+
+    classes = [classify_post(post) for post in posts]
     timestamps = [post.created_at for post in posts if post.created_at is not None]
     sorted_timestamps = sorted(timestamps)
     known_verified = [a.verified for a in accounts if a.verified is not None]
@@ -125,34 +129,13 @@ def analyze_content(accounts: Iterable[Account], posts: Iterable[Post]) -> dict[
             "latest_post_at": _iso(sorted_timestamps[-1]) if sorted_timestamps else None,
             "posts_with_links": sum(1 for post in posts if post.urls),
             "posts_with_hashtags": sum(1 for post in posts if post.hashtags),
-            "posts_that_are_replies": sum(
-                1 for post in posts if post.in_reply_to_post_id is not None
-            ),
-            "posts_that_quote": sum(
-                1 for post in posts if post.quoted_post_id is not None or post.is_quote is True
-            ),
-            # A repost is any post the source marks as reused content: an explicit
-            # reposted_post_id, an is_retweet flag, or "RT @" prefixed text.
-            "posts_that_are_reposts": sum(
-                1 for post in posts
-                if post.reposted_post_id is not None or post.is_retweet is True
-                or bool(post.text and post.text.lstrip().startswith("RT @"))
-            ),
-            "posts_with_explicit_repost_id": sum(
-                1 for post in posts if post.reposted_post_id is not None
-            ),
-            "posts_that_are_reposts_of_quotes": sum(
-                1 for post in posts
-                if (post.reposted_post_id is not None or post.is_retweet is True
-                    or bool(post.text and post.text.lstrip().startswith("RT @")))
-                and (post.quoted_post_id is not None or post.is_quote is True)
-            ),
+            "posts_that_are_replies": sum(c["is_reply"] for c in classes),
+            "posts_that_quote": sum(c["is_quote"] for c in classes),
+            "posts_that_are_reposts": sum(c["is_repost"] for c in classes),
+            "posts_with_explicit_repost_id": sum(c["explicit_repost_id"] for c in classes),
+            "posts_that_are_reposts_of_quotes": sum(c["kind"] == "repost_of_quote" for c in classes),
             "reposts_without_explicit_origin_id": sum(
-                1 for post in posts
-                if post.reposted_post_id is None and (
-                    post.is_retweet is True
-                    or bool(post.text and post.text.lstrip().startswith("RT @"))
-                )
+                c["is_repost"] and not c["explicit_repost_id"] for c in classes
             ),
             "accounts_with_verified_true": sum(1 for value in known_verified if value is True),
             "accounts_with_verified_false": sum(1 for value in known_verified if value is False),

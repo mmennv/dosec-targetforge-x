@@ -197,9 +197,8 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                     small,
                 )
                 p(
-                    "Classification notes: a repost is derived from the 'RT @' prefix and/or source "
-                    "flags because the xfetch timeline schema does not expose the original reposted "
-                    "post ID. Repost and quote are not mutually exclusive.",
+                    "A repost can also be a quote. The timeline actor may be sharing someone else's "
+                    "text. A handle in a leading RT marker does not establish an original post ID.",
                     small,
                 )
             for post in posts:
@@ -208,7 +207,7 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                     f"Post {post.get('post_id')} | kind={classification.get('kind', 'unknown')} | "
                     f"published_at={post.get('published_at') or 'unknown'} | "
                     f"retrieved_at={post.get('retrieved_at') or 'unknown'} | "
-                    f"author={post.get('author_username') or post.get('author_account_id') or 'unknown'} | "
+                    f"timeline actor={post.get('author_username') or post.get('author_account_id') or 'unknown'} | "
                     f"evidence={post.get('evidence_id') or 'none'}",
                     small,
                 )

@@ -43,6 +43,7 @@ from urllib.parse import quote
 
 import httpx
 
+from ..collection.normalizer import RT_PREFIX_RE
 from ..models import (
     Account,
     CapabilityName,
@@ -130,6 +131,14 @@ def _first(data: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _source_id(value: Any) -> Optional[str]:
+    """Only decimal identifiers can identify an X account or post."""
+    if type(value) not in (str, int):
+        return None
+    text = str(value)
+    return text if text.isascii() and text.isdecimal() and text.strip("0") else None
+
+
 def account_from_xfetch_user(
     user: dict[str, Any],
     *,
@@ -139,7 +148,7 @@ def account_from_xfetch_user(
     """Map an xfetch user object into the TargetForge ``Account`` model."""
 
     username = user.get("username") or None
-    account_id = str(user["id"]) if user.get("id") is not None else None
+    account_id = _source_id(user.get("id"))
     metrics: dict[str, int] = {}
     for attr, key in (
         ("follower_count", "followers_count"),
@@ -149,7 +158,7 @@ def account_from_xfetch_user(
         ("favorites_count", "favourites_count"),
     ):
         value = user.get(attr)
-        if isinstance(value, int) and value >= 0:
+        if type(value) is int and value >= 0:
             metrics[key] = value
     missing: list[str] = []
     for field, value in (("username", username), ("account_id", account_id)):
@@ -189,10 +198,10 @@ def post_from_xfetch_tweet(
     handle; it is only assigned when the account identity is known and matches.
     """
 
-    post_id = str(tweet["id"]) if tweet.get("id") is not None else ""
-    author_account_id = str(tweet["author_id"]) if tweet.get("author_id") is not None else None
+    post_id = _source_id(tweet.get("id")) or ""
+    author_account_id = _source_id(tweet.get("author_id"))
     author_username: Optional[str] = None
-    if account is not None and account.username and author_account_id == account.account_id:
+    if account and account.username and author_account_id and author_account_id == account.account_id:
         author_username = account.username
     canonical = (
         f"https://x.com/{author_username}/status/{post_id}"
@@ -215,7 +224,7 @@ def post_from_xfetch_tweet(
         ("view_count", "impression_count"),
     ):
         value = tweet.get(attr)
-        if isinstance(value, int) and value >= 0:
+        if type(value) is int and value >= 0:
             metrics[key] = value
 
     entities = tweet.get("entities") if isinstance(tweet.get("entities"), dict) else {}
@@ -259,24 +268,24 @@ def post_from_xfetch_tweet(
     quoted_post_id: Optional[str] = None
     reposted_post_id: Optional[str] = None
     for ref in tweet.get("referenced_tweets") or []:
-        if not isinstance(ref, dict) or ref.get("id") is None:
+        if not isinstance(ref, dict) or not (ref_id := _source_id(ref.get("id"))):
             continue
         kind = ref.get("type")
         if kind == "replied_to":
-            in_reply_to_post_id = str(ref["id"])
+            in_reply_to_post_id = ref_id
         elif kind == "quoted":
-            quoted_post_id = str(ref["id"])
+            quoted_post_id = ref_id
         elif kind == "retweeted":
-            reposted_post_id = str(ref["id"])
-    if quoted_post_id is None and tweet.get("quoted_tweet_id") is not None:
-        quoted_post_id = str(tweet["quoted_tweet_id"])
+            reposted_post_id = ref_id
+    if quoted_post_id is None:
+        quoted_post_id = _source_id(tweet.get("quoted_tweet_id"))
 
     text = tweet.get("text") or None
     is_quote = True if quoted_post_id else (
         tweet.get("is_quote_status") if isinstance(tweet.get("is_quote_status"), bool) else None
     )
     is_retweet = True if reposted_post_id else None
-    if is_retweet is None and text and text.startswith("RT @"):
+    if is_retweet is None and text and RT_PREFIX_RE.match(text):
         is_retweet = True
 
     return Post(
@@ -320,7 +329,7 @@ def _error_for(raw: RawResponse, body: dict[str, Any]) -> Any:
         error = ProviderAccessBlocked(
             f"xfetch free credits exhausted. {message}".strip(), code="insufficient_credits"
         )
-    elif code == "rate_limited":
+    elif code == "rate_limited" or raw.http_status == 429:
         error = ProviderRateLimited(f"xfetch rate limit reached. {message}".strip())
     elif code == "endpoint_not_found":
         error = ProviderNotFound(message or "xfetch endpoint not found")
@@ -481,7 +490,7 @@ class XFetchProvider(XProvider):
                     time.sleep(0.5 * attempt)
                     continue
                 break
-            if last_response.status_code in (429, 500, 502, 503) and attempt < MAX_ATTEMPTS:
+            if last_response.status_code in (500, 502, 503) and attempt < MAX_ATTEMPTS:
                 retry_after = last_response.headers.get("retry-after")
                 try:
                     time.sleep(float(retry_after) if retry_after else 1.0)
@@ -494,6 +503,10 @@ class XFetchProvider(XProvider):
                 f"xfetch transport failure: {type(last_error).__name__}"
             )
             raise error
+        # Never persist a provider response echoing our credential. Redacting
+        # the body would make it unsuitable as an exact-byte evidence record.
+        if self._api_key and self._api_key.encode() in last_response.content:
+            raise ProviderAccessBlocked("Provider response withheld because it echoed a credential")
         raw = RawResponse(
             source_url=url,
             endpoint=path,
@@ -510,6 +523,8 @@ class XFetchProvider(XProvider):
             body = json.loads(last_response.content.decode("utf-8")) if last_response.content else {}
         except (UnicodeDecodeError, json.JSONDecodeError):
             body = {}
+        if self._api_key and self._api_key in json.dumps(body, ensure_ascii=False):
+            raise ProviderAccessBlocked("Provider response withheld because it echoed a credential")
         if last_response.status_code < 200 or last_response.status_code >= 300:
             raise _error_for(raw, body)
         if isinstance(body, dict) and isinstance(body.get("meta"), dict):
@@ -563,7 +578,7 @@ class XFetchProvider(XProvider):
         payload = json.loads(raw.body.decode("utf-8"))
         data = payload.get("data") if isinstance(payload, dict) else {}
         user = data.get("user") if isinstance(data, dict) else {}
-        user_id = str(user["id"]) if isinstance(user, dict) and user.get("id") is not None else ""
+        user_id = _source_id(user.get("id")) if isinstance(user, dict) else None
         if not user_id:
             error = ProviderNotFound(f"xfetch could not resolve username {username}")
             error.response = raw
@@ -578,6 +593,26 @@ class XFetchProvider(XProvider):
             "content_sha256": raw.sha256,
         }
         return user_id, metadata
+
+    def _page_posts(self, rows: list, raw: RawResponse, account: Account, limit: int) -> tuple[list[Post], bool]:
+        """Count distinct IDs against the limit. Retain the first observation."""
+        selected: dict[str, Post] = {}
+        incomplete = False
+        for row in rows:
+            if not isinstance(row, dict) or not _source_id(row.get("id")):
+                incomplete = True
+                continue
+            item = post_from_xfetch_tweet(
+                row, provider=self.provider_id, collected_at=raw.fetched_at, account=account,
+            )
+            first = selected.setdefault(item.post_id, item)
+            if first is not item and (first.author_account_id, first.published_at, first.text) != (
+                item.author_account_id, item.published_at, item.text
+            ):
+                incomplete = True
+            if len(selected) == limit:
+                break
+        return list(selected.values()), incomplete
 
     def get_posts(
         self, username: str, limit: int = 10, cursor: Optional[str] = None
@@ -597,7 +632,7 @@ class XFetchProvider(XProvider):
         try:
             raw = self._request(f"/users/{user_id}/tweets", params=params)
             payload = json.loads(raw.body.decode("utf-8"))
-            data = payload.get("data") if isinstance(payload, dict) else []
+            data = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(data, list):
                 error = ProviderMalformedResponse("xfetch timeline response has no data list")
                 error.response = raw
@@ -608,21 +643,19 @@ class XFetchProvider(XProvider):
             return self._posts_from_aggregate(
                 username, limit, cursor, lookup_meta=lookup_meta, account_hint=account_hint
             )
-        posts = [
-            post_from_xfetch_tweet(
-                tweet, provider=self.provider_id, collected_at=raw.fetched_at, account=account_hint,
-            )
-            for tweet in data[:limit]
-        ]
-        meta = payload.get("meta") if isinstance(payload, dict) else {}
+        posts, incomplete = self._page_posts(data, raw, account_hint, limit)
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        if meta.get("pagination") is not None and not isinstance(meta["pagination"], dict):
+            incomplete = True
         pagination = meta.get("pagination") if isinstance(meta.get("pagination"), dict) else {}
         next_token = pagination.get("next_token")
         if next_token is not None and not isinstance(next_token, str):
             next_token = None
+            incomplete = True
         if lookup_meta:
             raw.request_metadata["prerequisite_lookup"] = lookup_meta
         raw.entity_refs = [f"post:x:{post.post_id}" for post in posts if post.post_id]
-        partial = bool(next_token and len(posts) < limit)
+        partial = incomplete or bool(next_token and len(posts) < limit)
         return PostsFetch(
             raw=raw,
             request_cursor=cursor,
@@ -630,7 +663,9 @@ class XFetchProvider(XProvider):
             next_cursor=next_token,
             available_count=len(data),
             posts=posts,
-            error_code="cursor_stalled" if (next_token and next_token == cursor) else None,
+            error_code="cursor_stalled" if next_token and next_token == cursor else (
+                "incomplete_page" if incomplete else None
+            ),
             partial=partial or bool(next_token and next_token == cursor),
         )
 
@@ -653,12 +688,7 @@ class XFetchProvider(XProvider):
             error = ProviderMalformedResponse("xfetch aggregate response has no recent_tweets")
             error.response = raw
             raise error
-        posts = [
-            post_from_xfetch_tweet(
-                tweet, provider=self.provider_id, collected_at=raw.fetched_at, account=account_hint,
-            )
-            for tweet in tweets[:limit]
-        ]
+        posts, incomplete = self._page_posts(tweets, raw, account_hint, limit)
         if lookup_meta:
             raw.request_metadata["prerequisite_lookup"] = lookup_meta
         raw.request_metadata["aggregate_fallback"] = True
@@ -672,8 +702,8 @@ class XFetchProvider(XProvider):
             next_cursor=None,
             available_count=len(tweets),
             posts=posts,
-            error_code=None,
-            partial=False,
+            error_code="incomplete_page" if incomplete else None,
+            partial=incomplete,
         )
 
     def get_post(self, post_id: str) -> PostFetch:

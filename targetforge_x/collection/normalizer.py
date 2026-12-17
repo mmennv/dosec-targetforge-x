@@ -24,6 +24,7 @@ from ..models import (
 )
 from .identity import normalize_target_username
 
+RT_PREFIX_RE = re.compile(r"^\s*RT\s+@(?P<handle>[A-Za-z0-9_]{1,15})\s*:", re.IGNORECASE | re.ASCII)
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 
 

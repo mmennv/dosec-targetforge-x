@@ -19,13 +19,14 @@ These corrections are **derived interpretations**, not analyst verification.
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
 from ..collection.normalizer import (
+    RT_PREFIX_RE,
     account_node_id,
     interaction_id_for,
+    matches_profile_author,
     post_node_id,
     unique_strings,
 )
@@ -40,17 +41,15 @@ from ..graph.builder import build_graph
 
 CORRECTION_VERSION = "analysis-corrections-v1"
 
-RT_PREFIX_RE = re.compile(r"^\s*RT\s+@(?P<handle>[A-Za-z0-9_]{1,15})\s*:", re.IGNORECASE)
-
 # Relationships the corrections layer may emit. The stored derivation keeps its
 # own set; these names are only used by the corrected view.
-KINDS = ("original", "repost", "quote", "repost_of_quote", "reply", "ambiguous")
+KINDS = ("original", "repost", "quote", "repost_of_quote", "reply", "unclassified")
 
 
 def extract_repost_origin(post: Post) -> Optional[str]:
     """Return the repost origin handle from the ``RT @handle:`` text prefix.
 
-    The handle is cross-checked against the first mention when one exists.
+    The handle is cross-checked against supplied mentions when available.
     This is text-level evidence only; the origin post ID and user ID are not
     exposed by the xfetch timeline schema and are never fabricated.
     """
@@ -72,6 +71,7 @@ def classify_post(post: Post) -> dict[str, Any]:
 
     The returned dict is a derived interpretation. ``kind`` values:
     ``original``, ``repost``, ``quote``, ``repost_of_quote``, ``reply``.
+    Rows without text or a relationship indicator remain unclassified.
     A repost and a quote are not mutually exclusive: a repost of a quote post
     is ``repost_of_quote`` and carries both relationships.
     """
@@ -99,11 +99,10 @@ def classify_post(post: Post) -> dict[str, Any]:
                 f"Repost origin author handle '{origin}' is text-level evidence "
                 "(no user ID returned by the source)."
             )
-    if is_repost and is_quote:
-        notes.append(
-            "Post is a repost whose content quotes another post; the quoted post ID "
-            "was returned by the source."
-        )
+    if is_quote and not explicit_quote_id:
+        notes.append("The source indicates a quote but supplies no quoted post ID.")
+    elif is_repost and explicit_quote_id:
+        notes.append("The reposted content contains a source-supplied quote reference.")
 
     if is_repost and is_quote:
         kind = "repost_of_quote"
@@ -113,8 +112,11 @@ def classify_post(post: Post) -> dict[str, Any]:
         kind = "quote"
     elif is_reply:
         kind = "reply"
-    else:
+    elif (post.text or "").strip():
         kind = "original"
+    else:
+        kind = "unclassified"
+        notes.append("No text or relationship evidence establishes the post kind.")
 
     return {
         "kind": kind,
@@ -125,7 +127,7 @@ def classify_post(post: Post) -> dict[str, Any]:
         "explicit_quote_id": explicit_quote_id,
         "explicit_reply_id": explicit_reply_id,
         "repost_origin_username": origin,
-        "repost_origin_id_available": False,
+        "repost_origin_id_available": explicit_repost_id,
         "attribution_notes": notes,
     }
 
@@ -137,7 +139,7 @@ def corrected_interactions(
 
     - ``AUTHORED``: the account performed the timeline entry (annotated when
       the content is reused).
-    - ``REPOSTS``: actor account -> reposted post (when the source returned the
+    - ``REPOSTS``: timeline post -> reposted post (when the source returned the
       post ID) or actor account -> origin author account (text-level handle).
     - ``MENTIONS``: only mentions the actor made in content the actor authored.
     - ``MENTIONED_IN_REPOSTED_CONTENT``: mentions that appear inside reused
@@ -198,10 +200,10 @@ def corrected_interactions(
             return by_username.get(username.casefold()) or account_node_id(None, username)
         return None
 
-    account = accounts[0] if accounts else None
-    actor = account_node_id(account.account_id, account.username) if account else None
-
     for post in posts:
+        # A timeline can include context rows by other or unidentified accounts.
+        account = next((a for a in accounts if matches_profile_author(a, post)), None)
+        actor = account_node_id(account.account_id, account.username) if account else None
         classification = classify_post(post)
         pnode = post_node_id(post.post_id)
         evidence = [post.evidence_id]
@@ -210,10 +212,7 @@ def corrected_interactions(
             continue
 
         add(
-            actor if actor else (
-                by_account_id.get(post.author_account_id or "") if post.author_account_id else
-                by_username.get((post.author_username or "").casefold())
-            ),
+            actor,
             pnode,
             InteractionType.AUTHORED,
             evidence_ids=evidence,

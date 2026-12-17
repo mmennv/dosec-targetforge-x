@@ -1,21 +1,33 @@
 # Limitations, Ethics and Blocked Capabilities
 
-## Blocked
+## Offline scope and trust boundaries
 
-- **Live X data collection is BLOCKED.** No permitted, zero-cost, documented live
-  X source is available in this build. The default provider performs no network
-  requests. Blocked investigations contain zero accounts, posts, media,
-  interactions, organizations, findings, graph nodes/edges and evidence files.
-- Therefore live profile overview, live posts/activity, live content intelligence,
-  live relationship graph and live organizational exposure cannot be demonstrated
-  with real X data without an authorised provider. The dashboard and reports show
-  explicit empty/blocked states instead of mock data.
+The [Phase 15 demo](phase15-offline-demo.md) opens an existing historical
+investigation. Missing credentials select the blocked provider. The optional
+xfetch relay consumes credits and was not contacted during this validation.
+No official X integration or independent source authorization is claimed.
+
+| Question | What the demo establishes |
+|---|---|
+| Local byte integrity | Current sizes and SHA-256 digests match retained expectations. Local digests alone cannot detect coordinated replacement of files and trusted records. |
+| Provenance completeness | Page, entity, graph and report references can be traced to retained responses within one investigation. A request limit can exclude rows or later pages. |
+| Provider accuracy | The retained bytes are third-party responses. Their completeness, accuracy and freshness remain external uncertainties. |
+| Independent verification | Source claims and account relationships require independent review. An observation alone establishes no vulnerability. |
+
+Use loopback on a trusted workstation. The local API exposes data and write
+operations. Do not publish it or share evidence bundles, temporary copies or
+exports without permission. Keep credentials out of files and screenshots.
+Provider errors can contain untrusted text. The xfetch boundary rejects
+responses that echo its credential. Absence of a leak in the tested paths
+does not establish global data-loss prevention. Live retries and fallback
+requests can add transport attempts beyond logical page counts. Never use a
+page limit as a billing guarantee.
 
 ## Phase 2 Scweet-derived adapter limitations
 
 - Only MIT-permitted Scweet parsing/model/identity code was adapted (see
   `THIRD_PARTY_NOTICES.md`); Scweet's cookie/session/GraphQL transport was not
-  copied or enabled. No live X transport is bundled.
+  copied or enabled. No Scweet transport is bundled.
 - `ScweetCompatibleProvider` advertises zero capabilities and raises
   `ProviderAccessBlocked` unless an explicitly injected transport attests
   `permitted=True`, `verified=True`, `zero_cost=True`; it is not registered by
@@ -31,7 +43,7 @@
 ## Rejected techniques
 
 No login bypass, CAPTCHA solving, anti-bot circumvention, rate-limit evasion,
-private/undocumented endpoints, paid API/credits/proxies/cloud brokers, or
+private/undocumented endpoints, paid proxies, or
 cookie-authenticated scraping. Unofficial mirrors and browser automation were
 rejected (see `docs/provider-assessment.md`).
 

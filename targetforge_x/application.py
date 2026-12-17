@@ -386,17 +386,27 @@ class Application:
             "coverage": report["coverage"],
         }
 
+    def _report_directory(self, investigation_id: str) -> Path:
+        root = self.settings.reports_dir.resolve()
+        directory = root / investigation_id
+        if directory.is_symlink() or directory.resolve().parent != root:
+            raise ValueError("Invalid investigation report directory")
+        return directory
+
     def report_artifacts(self, investigation_id: str) -> list[dict[str, Any]]:
         """List already generated local report artifacts. Never regenerates."""
 
         if self.repository.get_investigation(investigation_id) is None:
             raise KeyError(investigation_id)
-        base = (self.settings.reports_dir / investigation_id).resolve()
+        try:
+            base = self._report_directory(investigation_id)
+        except ValueError:
+            return []
         if not base.is_dir():
             return []
         items: list[dict[str, Any]] = []
         for path in sorted(base.rglob("*")):
-            if not path.is_file():
+            if path.is_symlink() or not path.is_file():
                 continue
             relative = path.relative_to(base)
             if any(part.startswith(".") for part in relative.parts):
@@ -430,11 +440,15 @@ class Application:
 
         if self.repository.get_investigation(investigation_id) is None:
             raise KeyError(investigation_id)
-        requested = (relative_path or "").strip().lstrip("/")
+        requested = (relative_path or "").strip()
         if not requested or "\x00" in requested or ".." in Path(requested).parts:
             raise ValueError("Invalid report artifact path")
-        base = (self.settings.reports_dir / investigation_id).resolve()
-        candidate = (base / requested).resolve()
+        if Path(requested).is_absolute():
+            raise ValueError("Invalid report artifact path")
+        base = self._report_directory(investigation_id)
+        candidate = base / requested
+        if candidate.resolve() != candidate:
+            raise FileNotFoundError(relative_path)
         if not candidate.is_relative_to(base) or not candidate.is_file():
             raise FileNotFoundError(relative_path)
         if any(part.startswith(".") for part in candidate.relative_to(base).parts):
@@ -456,6 +470,6 @@ class Application:
         target_dir = (
             Path(out_dir).expanduser().resolve()
             if out_dir is not None
-            else (self.settings.reports_dir / investigation_id)
+            else self._report_directory(investigation_id)
         )
         return export_formats(report, self.evidence, target_dir, formats=formats)

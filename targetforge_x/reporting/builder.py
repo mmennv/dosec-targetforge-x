@@ -254,6 +254,10 @@ def build_report(
             [account], posts, interactions, organizations,
             investigation_id=investigation_id, verified_evidence=verified,
         )
+        classifications = [{"post_id": post.post_id, **classify_post(post)} for post in posts]
+        kinds = ["original", "repost", "quote", "repost_of_quote", "reply"]
+        if any(row["kind"] == "unclassified" for row in classifications):
+            kinds.append("unclassified")
         corrections = {
             "version": CORRECTION_VERSION,
             "applied": True,
@@ -262,16 +266,9 @@ def build_report(
                 "Deterministic read-only re-derivation over the retained, SHA-256-verified "
                 "response bytes. Stored rows, evidence bytes, hashes and timestamps are unchanged."
             ),
-            "post_classifications": [
-                {
-                    "post_id": post.post_id,
-                    **classify_post(post),
-                }
-                for post in posts
-            ],
+            "post_classifications": classifications,
             "classification_summary": {
-                kind: sum(1 for post in posts if classify_post(post)["kind"] == kind)
-                for kind in ("original", "repost", "quote", "repost_of_quote", "reply")
+                kind: sum(row["kind"] == kind for row in classifications) for kind in kinds
             },
             "graph": {
                 "node_count": graph["metadata"]["node_count"],
@@ -285,9 +282,8 @@ def build_report(
                 "edge_counts": original_graph["metadata"]["edge_counts"],
             },
             "notes": [
-                "Reposts are derived from the 'RT @' text prefix and/or source flags; the "
-                "xfetch timeline schema does not expose the original reposted post ID, so "
-                "repost targets use the text-level origin handle.",
+                "Reposts use explicit references, source flags or a leading RT @handle: marker. "
+                "A text-level handle does not establish the original post ID.",
                 "Mentions inside reposted content are reported as "
                 "'mentioned_in_reposted_content' and never as the timeline owner's own "
                 "mentions.",
@@ -426,14 +422,13 @@ def build_report(
                 "X API response bytes are not provided.",
                 "Independent X-platform authorization for the retained public data has not "
                 "been established; a successful API request does not constitute X authorization.",
-                "Repost attribution is source-limited: the relay exposes the 'RT @' text prefix "
-                "but not the original reposted post ID; repost counts are therefore reported "
-                "without an explicit origin ID (see analysis_corrections).",
+                "Repost attribution depends on the fields supplied. A leading RT marker can "
+                "suggest an origin handle. Missing origin IDs remain unknown.",
             ]
         )
     limitations.extend(
         [
-            "Only explicitly observable data from a permitted provider is represented; no inferred private relationships are added.",
+            "Relationships use observable fields. The analysis does not infer private relationships.",
             "No paid X API, unofficial mirror, access-control bypass, or fabricated record is used.",
         ]
     )
