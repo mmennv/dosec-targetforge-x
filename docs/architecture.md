@@ -89,11 +89,11 @@ BlockedXProvider│                        │
   CSV/PDF accounts and media include the Phase-2 profile/media fields. The
   evidence ZIP refuses to bundle tampered/missing evidence.
 - **Interfaces** — FastAPI (`api/app.py`), Streamlit dashboard (`dashboard/`)
-  with 9 pages, and CLI (`cli.py`).
+  with 10 pages, and CLI (`cli.py`).
 
 ## Stored investigation read path
 
-The nine Streamlit pages and FastAPI use the same Application service. Opening
+The Streamlit dashboard and FastAPI use the same Application service. Opening
 a stored investigation reads local records. EvidenceManager compares file size
 and SHA-256, metadata and retained normalized records. ReportBuilder checks
 page continuity, entity links, interaction support and scope. When integrity
@@ -111,6 +111,23 @@ can remain unclassified. No corrected edge implies analyst verification.
 Existing archive downloads read stored files. Explicit export renders a new
 version from a current local report. A missing or mismatched report JSON leaves
 its sibling deliverables unclassified. See the [walkthrough](phase15-offline-demo.md).
+
+## Offline follow analysis
+
+The Network Intelligence page reads the selected profile through Application
+and opens separate snapshots through NetworkStore. Only the synthetic-v1
+contract is implemented. The in-memory demonstration has a separate identity.
+Incoming and outgoing filters center on the snapshot subject. Mutual pairs
+require two observed directions in one window. Shared members are intersections
+of explicitly captured lists of the same kind. Degrees and weak and strong
+components cover the observed directed subgraph only.
+
+The comparison requires matching investigation, subject, provider, version,
+list owners and directions, non-overlapping chronological windows and complete,
+consistent coverage. An edge no longer observed does not establish an unfollow.
+Community detection and live follow collection are disabled. NetworkBudget
+tracks operation, transport, page and credit limits separately. Its blockers
+remain unconditional in this release, even with consent and a bounded estimate.
 
 ## Status semantics
 

@@ -35,14 +35,23 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
+## Phase 16B — Offline Network Intelligence
+
+Open **Network Intelligence** to check profile totals and snapshot coverage.
+Historical profiles without member lists show **Follow network not collected**.
+Choose **Synthetic Demo** to explore fictional directed edges in memory.
+Compare demo-1 with demo-2, then select demo-3 to see how partial coverage
+blocks comparison. The demo never writes to the selected investigation.
+Live follow collection is disabled. See [network storage](docs/database-schema.md#offline-network-snapshots).
+
 ## Phase 13
 
 See [Unified OSINT Dashboard & End-to-End Integration](docs/phase13.md) and the
 [FastAPI read/write contract](docs/api.md#phase-13-current--readwrite-contract).
-The Streamlit workspace has 9 pages: Overview, New Investigation, Investigation
+The ten Streamlit pages include Overview, New Investigation, Investigation
 Details, Profile & Posts, Relationship Graph, Content Intelligence, Findings &
-Exposure, Evidence & Provenance, Reports & Export. Read paths never contact a
-provider; only the confirmed form submission on New Investigation starts live
+Exposure, Evidence & Provenance, Reports & Export and Network Intelligence.
+Read paths never contact a provider. Only a confirmed submission on New Investigation starts live
 collection, with idempotency-key, cooldown, request-limit and credit-budget
 guards. Reopening stored results spends 0 credits.
 
@@ -77,7 +86,7 @@ env -u XFETCH_API_KEY .venv/bin/python -m targetforge_x.cli investigate --userna
 
 # 5. Run the interfaces
 .venv/bin/python -m targetforge_x.cli serve-api --port 18672        # FastAPI (docs at /docs)
-.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard (9 pages)
+.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard (10 pages)
 
 # 6. Run the test suite (fixture data stays in temporary dirs only)
 .venv/bin/python -m pytest
@@ -106,7 +115,7 @@ refreshed online.
 | Content + exposure analysis | Working | `OBSERVATION`, `POTENTIAL_EXPOSURE`, `CONFIRMED_FINDING`; analyst review required |
 | JSON / CSV / evidence ZIP / PDF reporting | Working | Blocked runs produce honest `BLOCKED` exports with header-only CSV tables |
 | FastAPI service | Working | No seeded data; 404/422 handled |
-| Streamlit dashboard (9 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested; Chrome desktop and narrow viewport smoke checks recorded in Phase 15 |
+| Streamlit dashboard (10 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested; Chrome desktop and narrow viewport smoke checks recorded in Phase 15 |
 | CLI | Working | `providers`, `investigate`, `list`, `show`, `report`, `verify-evidence`, `serve-api`, `serve-dashboard` |
 
 ## Deliverables map (17 items)
@@ -123,7 +132,7 @@ refreshed online.
 10. **Exposure analysis & finding classification** — `targetforge_x/analysis/exposure.py` (no scores, rankings or speculative private relationship inference).
 11. **Report builder & exporters (JSON, CSV, evidence ZIP, PDF)** — `targetforge_x/reporting/`.
 12. **FastAPI API** — `targetforge_x/api/app.py`.
-13. **Streamlit dashboard (9 pages) + interactive graph** — `dashboard/app.py`, `dashboard/components/graph_view.py`.
+13. **Streamlit dashboard (10 pages) + interactive graph** — `dashboard/app.py`, `dashboard/components/graph_view.py`.
 14. **CLI** — `targetforge_x/cli.py`.
 15. **Automated tests** — `tests/` (isolated tests; test-only fixture provider is never registered in production).
 16. **Documentation, notices & dependencies** — `README.md`, `docs/`, `THIRD_PARTY_NOTICES.md` (full Scweet MIT text and exact adapted files/functions), `requirements.txt`, `pyproject.toml`, `.env.example`, `.gitignore`.
@@ -144,11 +153,12 @@ dosec-targetforge-x/
 │   ├── storage/              # SQLite repository
 │   ├── evidence/             # SHA-256 hashing + raw evidence manager
 │   ├── graph/                # graph builder + NetworkX stats
+│   ├── network/              # offline follow snapshots, evidence and analytics
 │   ├── analysis/             # content and exposure analysis
 │   ├── reporting/            # report builder, JSON/CSV/ZIP/PDF exporters
 │   └── api/                  # FastAPI app factory
 ├── dashboard/
-│   ├── app.py                # Streamlit dashboard, 9 pages
+│   ├── app.py                # Streamlit dashboard, 10 pages
 │   ├── components/graph_view.py
 │   └── static/vis-network.min.js (+ license)
 ├── docs/                     # architecture, provider assessment, schema, tool reuse, API, limitations

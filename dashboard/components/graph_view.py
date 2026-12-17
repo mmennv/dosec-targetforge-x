@@ -268,6 +268,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     unknown: {collectedBg:"#e2e8f0", collectedBorder:"#475569", placeholderBg:"#f8fafc", placeholderBorder:"#64748b", text:"#0f172a", placeholderText:"#334155"}
   };
   const EDGE_STYLES = {
+    follows: {color:"#0f766e", dashes:false, width:2, short:"follows", description:"Follower → followed within the selected observation window"},
     authored: {color:"#1d4ed8", dashes:false, width:2.0, short:"authored", description:"Post on the account timeline. For reposts the timeline actor may differ from the original author."},
     reposts: {color:"#0f766e", dashes:false, width:2.2, short:"reposts", description:"Repost indicated by a source reference or a text-level origin handle"},
     quotes: {color:"#7c3aed", dashes:false, width:2.2, short:"quotes", description:"The post references a quoted post"},
@@ -371,6 +372,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   function shortNodeLabel(node) {
     if (node.type === "account") {
       const text = String(node.label || node.id || "");
+      if (node.properties && node.properties.provider === "synthetic-v1" && !node.properties.username) return text;
       const handle = text.charAt(0) === "@" ? text : "@" + text;
       return handle.length > 16 ? handle.slice(0, 15) + "…" : handle;
     }
@@ -416,6 +418,22 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   // Keep direct neighbors next to the hub and their references farther out.
   function computeLayout() {
     const nodes = graph.nodes;
+    // Separate pure sources and sinks so arrows between adjacent accounts
+    // do not disappear behind intermediate labels in the content layout.
+    if (graph.metadata && graph.metadata.provider === "synthetic-v1") {
+      const sources = new Set(graph.edges.map(e => e.source));
+      const targets = new Set(graph.edges.map(e => e.target));
+      const lanes = [[], [], []];
+      nodes.forEach(n => {
+        const lane = Number(targets.has(n.id)) - Number(sources.has(n.id));
+        lanes[lane + 1].push(n.id);
+      });
+      const coords = {};
+      lanes.forEach((ids, lane) => ids.forEach((id, i) => {
+        coords[id] = {x: (lane - 1) * 250, y: (i - (ids.length - 1) / 2) * 148};
+      }));
+      return coords;
+    }
     const adjacency = {};
     nodes.forEach(function(n) { adjacency[n.id] = new Set(); });
     graph.edges.forEach(function(e) {
@@ -518,6 +536,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     const style = edgeStyle(edge);
     return {
       id: edge.id,
+      ...(edge.type === "follows" ? {smooth: {enabled:true, type:"curvedCW", roundness:0.18}} : {}),
       from: edge.source,
       to: edge.target,
       label: "",

@@ -1,11 +1,11 @@
 """DoSec TargetForge — Unified X OSINT Dashboard (Streamlit).
 
-Nine pages over the same local SQLite/evidence model used by the CLI and
+Ten pages over the same local SQLite/evidence model used by the CLI and
 FastAPI service:
 
 A. Overview          B. New Investigation   C. Investigation Details
 D. Profile & Posts   E. Relationship Graph  F. Content Intelligence
-G. Findings & Exposure H. Evidence & Provenance I. Reports & Export
+G. Findings & Exposure H. Evidence & Provenance I. Reports & Export   J. Network Intelligence
 
 Read paths never contact a provider. Only the deliberate form submission on
 "New Investigation" can start live collection, and it is protected by a local
@@ -43,6 +43,10 @@ from targetforge_x.collection.service import LiveGuardError  # noqa: E402
 from targetforge_x.config import APP_VERSION, SCHEMA_VERSION, get_settings  # noqa: E402
 from targetforge_x.evidence import EvidenceIntegrityError  # noqa: E402
 
+from targetforge_x.network.analytics import analyze as analyze_network, build_follow_graph, compare as compare_network
+from targetforge_x.network.storage import NetworkStore
+from targetforge_x.network.synthetic import demo_snapshot
+
 PAGES = [
     "Overview",
     "New Investigation",
@@ -53,6 +57,7 @@ PAGES = [
     "Findings & Exposure",
     "Evidence & Provenance",
     "Reports & Export",
+    "Network Intelligence",
 ]
 
 STATUS_META: dict[str, tuple[str, str, str]] = {
@@ -2037,6 +2042,119 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
 
 
 # ---------------------------------------------------------------------------
+# J. Network Intelligence
+# ---------------------------------------------------------------------------
+def page_network(app: Application, report: Optional[dict[str, Any]], selected: Optional[str]) -> None:
+    _page_header("Network Intelligence",
+                 "Review directed follows within a single observation window. Live Follow Collection: DISABLED")
+    view = st.radio("Network source", ["Stored investigation", "Synthetic Demo"], horizontal=True,
+                    key=f"network_source_{selected}")
+    if view == "Synthetic Demo":
+        st.warning("Synthetic Demo · Fictional accounts and evidence only. Independent of the sidebar investigation.")
+        examples = {bundle.snapshot.snapshot_id: bundle for bundle in map(demo_snapshot, (1, 2, 3))}
+        _network_snapshot(list(examples), examples.__getitem__, "demo")
+        return
+
+    if not selected or not report:
+        _empty_page("Select a stored investigation to review its network coverage.")
+        return
+    verified = report["evidence_integrity"]["status"] == "VERIFIED"
+    account = (report["accounts"] or [{}])[0] if verified else {}
+    metrics = account.get("metrics", {})
+    st.subheader(f"@{report['investigation']['target_username']}")
+    st.caption(f"Investigation `{selected}` · Profile captured {format_timestamp(account.get('collected_at'))}")
+    if not verified:
+        st.info("Verified profile metrics are unavailable.")
+    store = NetworkStore(app.repository)
+    ids = store.list_ids(selected)
+    if not ids:
+        _metric_row([
+            ("Profile followers", metrics.get("followers_count", "Unknown"), "Reported by the stored profile"),
+            ("Profile following", metrics.get("following_count", "Unknown"), "Reported by the stored profile"),
+            ("Observed members", "Unknown", "No member lists were captured"),
+            ("Coverage", "Unknown", "No follow snapshot is available"),
+        ], per_row=4)
+        st.markdown(
+            '<div class="tf-review-card"><h4>Follow network not collected</h4>'
+            'Profile totals do not identify individual accounts. No follow graph, mutual follows or '
+            'snapshot changes can be established for this investigation.</div>', unsafe_allow_html=True,
+        )
+        st.caption("Try Synthetic Demo to explore the filters and evidence without making a request.")
+        return
+    # Phase 16B permits storage only for isolated synthetic investigations.
+    st.warning("Synthetic Demo · Stored test snapshots only.")
+    _network_snapshot(ids, lambda sid: store.load(selected, sid), selected)
+
+
+def _network_snapshot(ids, load, context: str) -> None:
+    chosen = st.selectbox("Network snapshot", ids, key=f"net_snapshot_{context}")
+    try:
+        bundle = load(chosen)
+        result = analyze_network(bundle)
+    except (KeyError, ValueError, TypeError):
+        st.error("Network evidence failed verification. Graph and analytics withheld.")
+        return
+    s = bundle.snapshot
+    prefix = f"net_{context}_{chosen}"
+    coverage = "Complete for scope" if result["complete_for_scope"] else "Partial or unknown"
+    st.caption(f"Synthetic Demo · {s.investigation_id} · Subject {s.subject_id} · "
+               f"{format_timestamp(s.started_at)} to {format_timestamp(s.finished_at)} · {coverage}")
+    if not result["complete_for_scope"]:
+        st.info("Partial coverage. Unobserved edges are unknown. Comparison is disabled.")
+
+    def observed_count(direction, members):
+        # An empty partial or unrequested list cannot establish a zero.
+        complete = any(c.owner_id == s.subject_id and c.direction == direction and c.status == "complete"
+                       for c in bundle.coverage)
+        return len(members) if members or complete else "Unknown"
+
+    _metric_row([
+        ("Observed followers", observed_count("followers", result["incoming"]), "Unique incoming neighbors of the subject"),
+        ("Observed following", observed_count("following", result["outgoing"]), "Unique outgoing neighbors of the subject"),
+        ("Mutual pairs", len(result["mutual"]), "Both directions documented in this snapshot"),
+        ("Weak components", len(result["weak_components"]), "Across the whole observed snapshot"),
+    ], per_row=4)
+    mode = st.radio("Graph filter", ["All", "Incoming", "Outgoing", "Mutual"], horizontal=True,
+                    key=f"{prefix}_mode")
+    graph = build_follow_graph(bundle, mode.lower())
+    st.caption(f"Synthetic Demo · {len(graph['nodes'])} nodes · {len(graph['edges'])} directed edges · "
+               "Incoming and outgoing use the subject. Mutual shows all reciprocal pairs.")
+    evidence = [{**p.evidence.model_dump(), "source_url": None, "retrieved_at": p.trace.retrieved_at.isoformat()}
+                for p in bundle.pages]
+    if graph["edges"]:
+        render_relationship_graph(graph, height=610, evidence=evidence)
+    else:
+        _empty_page("No documented edges in this filter.")
+    st.caption("Follows do not establish friendship, trust, collaboration or affiliation. "
+               "Degrees and overlap cover only the observed lists. Community detection is disabled.")
+    with st.expander("Members, degrees and overlap"):
+        _dataframe(result["degrees"])
+        st.json({k: result[k] for k in ("incoming", "outgoing", "mutual", "shared",
+                                       "weak_components", "strong_components")})
+    with st.expander("Coverage and evidence provenance"):
+        st.caption(f"{s.version} · {len(evidence)} pages verified · Content, metadata and normalized SHA-256")
+        _dataframe([item.model_dump() for item in bundle.coverage])
+        st.json([{**ref, "trace": page.trace.model_dump(mode="json")}
+                 for ref, page in zip(evidence, bundle.pages)], expanded=False)
+        _dataframe([row.model_dump(mode="json") for row in bundle.observations])
+    st.subheader("Snapshot comparison")
+    options = [sid for sid in ids if sid != chosen]
+    if not options or not result["complete_for_scope"]:
+        st.caption("Two complete, comparable snapshots are required.")
+        return
+    other = st.selectbox("Compare with", options, key=f"{prefix}_compare")
+    try:
+        earlier, later = sorted((bundle, load(other)), key=lambda b: b.snapshot.started_at)
+        changes = compare_network(earlier, later)
+    except (KeyError, TypeError, ValueError):
+        st.info("Comparison withheld. Check evidence, scope, time windows and list coverage.")
+        return
+    st.caption(f"{earlier.snapshot.snapshot_id} → {later.snapshot.snapshot_id} · "
+               "Changes describe observations. They cannot date a follow or prove an unfollow.")
+    st.json(changes)
+
+
+# ---------------------------------------------------------------------------
 # E. Relationship Graph
 # ---------------------------------------------------------------------------
 def page_graph(app: Application, report: Optional[dict[str, Any]], selected: Optional[str]) -> None:
@@ -2973,6 +3091,8 @@ def main() -> None:
         page_profile_and_posts(report, selected)
     elif page == "Relationship Graph":
         page_graph(app, report, selected)
+    elif page == "Network Intelligence":
+        page_network(app, report, selected)
     elif page == "Content Intelligence":
         page_content(report, selected)
     elif page == "Findings & Exposure":

@@ -54,3 +54,23 @@ For new pages, request_metadata_json.normalized_sha256_v1 maps entity IDs
 to digests of normalized records including embedded media. The report
 builder checks these alongside the original file and metadata digests.
 Historical evidence is never rehashed as if it had this coverage.
+
+## Offline network snapshots
+
+Repository initialization migrates SQLite to user_version 6 in a transaction.
+Four empty tables extend existing databases without backfilling follow data.
+
+- network_snapshots stores scope, time window and a SHA-256 manifest.
+- network_accounts keys identities by investigation, snapshot and stable account ID.
+- network_pages stores synthetic response bytes, trace, cursor fingerprints and
+  separate content, metadata and normalized SHA-256 digests. Ordinals start at
+  one for each owner and direction.
+- follow_observations records one follower-to-followed assertion per supporting
+  page and pair. Composite foreign keys scope both endpoints and the page.
+  Unknown follow and observation timestamps remain NULL.
+
+The network-v1 verifier replays raw pages and checks the manifest and every
+stored row before projection. These hashes detect changes relative to the
+stored digests. They do not authenticate the source against a party able to
+rewrite the database and recompute every hash. The legacy evidence chain,
+content graph and investigation exports stay separate.
