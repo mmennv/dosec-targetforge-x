@@ -334,9 +334,19 @@ def page_graph(report: dict[str, Any] | None) -> None:
         return
     _status_banner(report)
     graph = report["graph"]
+    corrections = report.get("analysis", {}).get("corrections")
+    if corrections:
+        st.info(
+            "Corrected relationship semantics (analysis-corrections-v1): repost activity is "
+            "separated from authored content, and mentions inside reposted text are shown as "
+            "'mentioned_in_reposted_content'. These are derived interpretations over "
+            "SHA-256-verified evidence, NOT analyst verification. "
+            "Placeholder nodes (referenced only, not independently collected) are marked in "
+            "the detail panel."
+        )
     st.caption(
         "Node types: account, post, organization, domain, url, media. "
-        "Edges: authored, mentions, replies_to, quotes, reposts, links_to, declared_organization, verified_affiliation, has_media. "
+        "Edges: authored, mentions, mentioned_in_reposted_content, replies_to, quotes, reposts, links_to, declared_organization, verified_affiliation, has_media. "
         "Every edge carries evidence IDs, source URLs, verification status and a category separating observed interactions from affiliations."
     )
     if not graph["nodes"]:
@@ -350,7 +360,11 @@ def page_graph(report: dict[str, Any] | None) -> None:
     cols[2].metric("Observed interactions", metadata["edge_category_counts"].get("observed_interaction", 0))
     cols[3].metric("Affiliation edges", metadata["edge_category_counts"].get("declared_affiliation", 0) + metadata["edge_category_counts"].get("verified_affiliation", 0))
     render_relationship_graph(graph, height=720, evidence=report["evidence"])
-    st.caption(f"Every edge has evidence: {metadata['every_edge_has_evidence']} · Graph export is available in the toolbar and via Reports & Export.")
+    st.caption(
+        f"Every edge has evidence: {metadata['every_edge_has_evidence']} · "
+        f"Edge verification: {metadata.get('edge_verification', 'persisted_evidence_assertions')} · "
+        "Graph export is available in the toolbar and via Reports & Export."
+    )
     with st.expander("Graph tables (nodes and edges with evidence metadata)"):
         st.write("Nodes")
         _dataframe(graph["nodes"])
@@ -368,6 +382,7 @@ def page_graph(report: dict[str, Any] | None) -> None:
                     "observed_at": edge.get("observed_at"),
                     "retrieved_at": edge.get("retrieved_at"),
                     "analyst_verified_at": edge.get("analyst_verified_at"),
+                    "attribution_notes": " | ".join(edge.get("properties", {}).get("attribution_notes") or []),
                     "evidence_ids": ", ".join(edge["evidence_ids"]),
                     "source_urls": ", ".join(edge["source_urls"]),
                 }

@@ -125,9 +125,35 @@ def analyze_content(accounts: Iterable[Account], posts: Iterable[Post]) -> dict[
             "latest_post_at": _iso(sorted_timestamps[-1]) if sorted_timestamps else None,
             "posts_with_links": sum(1 for post in posts if post.urls),
             "posts_with_hashtags": sum(1 for post in posts if post.hashtags),
-            "posts_that_are_replies": sum(1 for post in posts if post.in_reply_to_post_id),
-            "posts_that_quote": sum(1 for post in posts if post.quoted_post_id),
-            "posts_that_are_reposts": sum(1 for post in posts if post.reposted_post_id),
+            "posts_that_are_replies": sum(
+                1 for post in posts if post.in_reply_to_post_id is not None
+            ),
+            "posts_that_quote": sum(
+                1 for post in posts if post.quoted_post_id is not None or post.is_quote is True
+            ),
+            # A repost is any post the source marks as reused content: an explicit
+            # reposted_post_id, an is_retweet flag, or "RT @" prefixed text.
+            "posts_that_are_reposts": sum(
+                1 for post in posts
+                if post.reposted_post_id is not None or post.is_retweet is True
+                or bool(post.text and post.text.lstrip().startswith("RT @"))
+            ),
+            "posts_with_explicit_repost_id": sum(
+                1 for post in posts if post.reposted_post_id is not None
+            ),
+            "posts_that_are_reposts_of_quotes": sum(
+                1 for post in posts
+                if (post.reposted_post_id is not None or post.is_retweet is True
+                    or bool(post.text and post.text.lstrip().startswith("RT @")))
+                and (post.quoted_post_id is not None or post.is_quote is True)
+            ),
+            "reposts_without_explicit_origin_id": sum(
+                1 for post in posts
+                if post.reposted_post_id is None and (
+                    post.is_retweet is True
+                    or bool(post.text and post.text.lstrip().startswith("RT @"))
+                )
+            ),
             "accounts_with_verified_true": sum(1 for value in known_verified if value is True),
             "accounts_with_verified_false": sum(1 for value in known_verified if value is False),
             "accounts_with_verified_unknown": len(accounts) - len(known_verified),

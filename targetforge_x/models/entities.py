@@ -83,6 +83,7 @@ class EntityType(str, Enum):
 class InteractionType(str, Enum):
     AUTHORED = "authored"
     MENTIONS = "mentions"
+    MENTIONED_IN_REPOSTED_CONTENT = "mentioned_in_reposted_content"
     REPLIES_TO = "replies_to"
     QUOTES = "quotes"
     REPOSTS = "reposts"

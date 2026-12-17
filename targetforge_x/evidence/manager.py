@@ -147,7 +147,12 @@ class EvidenceManager:
             verification_status=verification_status,
             request_metadata={
                 key: value for key, value in raw.request_metadata.items()
-                if key in {"parser", "limit", "kind", "page", "fixture", "test_only"}
+                if key in {
+                    "parser", "limit", "kind", "page", "fixture", "test_only",
+                    # Provider source-accounting metadata (never credentials):
+                    "request_id", "attempts", "credits_charged", "credits_remaining",
+                    "prerequisite_lookup", "aggregate_fallback",
+                }
             },
             notes=notes or [],
         )

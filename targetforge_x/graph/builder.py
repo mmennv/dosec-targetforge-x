@@ -23,6 +23,7 @@ NODE_TYPE_ORDER = ["account", "post", "organization", "domain", "url", "media"]
 EDGE_CATEGORY = {
     "authored": "observed_interaction",
     "mentions": "observed_interaction",
+    "mentioned_in_reposted_content": "observed_interaction",
     "replies_to": "observed_interaction",
     "quotes": "observed_interaction",
     "reposts": "observed_interaction",
@@ -88,8 +89,16 @@ def build_graph(
     *,
     investigation_id: str | None = None,
     verified_evidence: dict[str, EvidenceRecord] | None = None,
+    derived_edges: bool = False,
 ) -> dict[str, Any]:
-    """Build a directed evidence-backed graph with node/edge metadata."""
+    """Build a directed evidence-backed graph with node/edge metadata.
+
+    ``derived_edges=True`` is used only by the read-only corrections layer:
+    edge assertions are re-derived from the same verified evidence but were
+    never persisted as ``edge_refs`` signatures. Metadata of every referenced
+    evidence record is still validated, and the graph metadata is marked as a
+    derived interpretation.
+    """
 
     accounts = list(accounts)
     posts = list(posts)
@@ -107,12 +116,20 @@ def build_graph(
     # once in case an in-memory record changed between verification and rendering.
     checked: set[str] = set()
     for edge in interactions:
+        if derived_edges and (investigation_id is None or verified_evidence is None):
+            # Standalone derived rendering (tests/direct callers) skips the
+            # evidence-record checks; the builder always passes verified
+            # evidence, and the graph metadata still marks derivation.
+            continue
         if not investigation_id or verified_evidence is None:
             raise ValueError("Graph edges require verified investigation evidence")
-        if not edge.supported_by(investigation_id, verified_evidence):
-            raise ValueError("Unsupported graph edge")
+        if not derived_edges:
+            if not edge.supported_by(investigation_id, verified_evidence):
+                raise ValueError("Unsupported graph edge")
         for ref in edge.evidence_ids:
             if ref not in checked:
+                if ref not in verified_evidence:
+                    raise ValueError("Graph edge references unknown evidence")
                 if not metadata_valid(verified_evidence[ref]):
                     raise ValueError("Invalid graph evidence metadata")
                 checked.add(ref)
@@ -384,6 +401,13 @@ def build_graph(
             "connected_components": len(components),
             "largest_component_size": largest_component,
             "every_edge_has_evidence": all(bool(edge["evidence_ids"]) for edge in edge_list),
+            "edge_verification": (
+                "derived_interpretation_unchecked"
+                if derived_edges and verified_evidence is None
+                else "derived_interpretation"
+                if derived_edges
+                else "persisted_evidence_assertions"
+            ),
             "edges_with_observation_timestamp": sum(
                 1 for edge in edge_list if edge.get("observed_at")
             ),

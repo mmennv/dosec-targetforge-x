@@ -170,6 +170,8 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         posts = report.get("posts", [])
         content = report.get("analysis", {}).get("content", {})
         activity = content.get("activity_summary", {})
+        corrections = report.get("analysis", {}).get("corrections", {})
+        classification_summary = corrections.get("classification_summary")
         if not posts:
             p("No live posts were collected; activity analysis is unavailable.")
         else:
@@ -180,16 +182,39 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
             p(
                 f"Posts with links: {activity.get('posts_with_links', 0)} | with hashtags: {activity.get('posts_with_hashtags', 0)} | "
                 f"replies: {activity.get('posts_that_are_replies', 0)} | quotes: {activity.get('posts_that_quote', 0)} | "
-                f"reposts: {activity.get('posts_that_are_reposts', 0)}"
+                f"reposts: {activity.get('posts_that_are_reposts', 0)} "
+                f"(explicit repost ID: {activity.get('posts_with_explicit_repost_id', 0)} | "
+                f"reposts of quotes: {activity.get('posts_that_are_reposts_of_quotes', 0)} | "
+                f"reposts without explicit origin ID: {activity.get('reposts_without_explicit_origin_id', 0)})"
             )
-            for post in posts:
+            if classification_summary:
                 p(
-                    f"Post {post.get('post_id')} | published_at={post.get('published_at') or 'unknown'} | "
+                    "Evidence-based classification: "
+                    + " | ".join(
+                        f"{kind}: {count}"
+                        for kind, count in sorted(classification_summary.items())
+                    ),
+                    small,
+                )
+                p(
+                    "Classification notes: a repost is derived from the 'RT @' prefix and/or source "
+                    "flags because the xfetch timeline schema does not expose the original reposted "
+                    "post ID. Repost and quote are not mutually exclusive.",
+                    small,
+                )
+            for post in posts:
+                classification = post.get("post_classification") or {}
+                p(
+                    f"Post {post.get('post_id')} | kind={classification.get('kind', 'unknown')} | "
+                    f"published_at={post.get('published_at') or 'unknown'} | "
                     f"retrieved_at={post.get('retrieved_at') or 'unknown'} | "
                     f"author={post.get('author_username') or post.get('author_account_id') or 'unknown'} | "
                     f"evidence={post.get('evidence_id') or 'none'}",
                     small,
                 )
+                if classification.get("attribution_notes"):
+                    for note in classification["attribution_notes"]:
+                        p(f"Attribution note: {note}", small)
                 p(f"Source: {post.get('source_url') or 'unknown'}", small)
                 p(f"Text ({post.get('text_source') or 'source field unknown'}) "
                   f"{post.get('text') or '[not returned]'}", small)
@@ -213,6 +238,16 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         for reference in content.get("document_references", []):
             p(f"Document link (suffix only) {reference['url']} | Evidence {reference['evidence_id']}", small)
         heading("4. Interactions and relationship graph")
+        corrections = report.get("analysis", {}).get("corrections", {})
+        if corrections:
+            p(
+                "Corrected relationship semantics applied: repost activity is separated from authored "
+                "content, and mentions inside reposted text are reported as "
+                "'mentioned_in_reposted_content' rather than the timeline owner's own mentions. "
+                "These are derived interpretations over the same SHA-256-verified evidence; they are "
+                "NOT analyst verification.",
+                small,
+            )
         p(
             f"Graph nodes: {metadata.get('node_count', 0)} {metadata.get('node_counts', {})}; edges: "
             f"{metadata.get('edge_count', 0)} {metadata.get('edge_counts', {})}; categories: "
@@ -227,6 +262,10 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         interactions = report.get("interactions", [])
         if not interactions:
             p("No evidence-backed interactions were generated.")
+        attribution_by_id = {
+            edge.get("properties", {}).get("interaction_id"): edge.get("properties", {}).get("attribution_notes")
+            for edge in report.get("graph", {}).get("edges", [])
+        }
         for interaction in interactions:
             p(
                 f"{interaction.get('relationship_type')} [{interaction.get('verification_status')}]: "
@@ -238,6 +277,8 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
                 f"evidence={_value_list(interaction.get('evidence_ids'))} | sources={_value_list(interaction.get('source_urls'))}",
                 small,
             )
+            for note in attribution_by_id.get(interaction.get("interaction_id")) or []:
+                p(f"Attribution note: {note}", small)
 
         heading("5. Organizational exposure and findings")
         findings = report.get("findings", [])
@@ -301,6 +342,24 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
             p(
                 f"Entities: {_value_list(item.get('entity_refs'))} | missing fields: {_value_list(item.get('missing_fields'))} | "
                 f"retrieved: {item.get('retrieved_at')} | HTTP: {item.get('http_status')}",
+                small,
+            )
+            metadata = item.get("request_metadata") or {}
+            derived = item.get("derived_credits") or {}
+            charged = metadata.get("credits_charged", derived.get("charged"))
+            remaining = metadata.get("credits_remaining", derived.get("remaining"))
+            if charged is not None or remaining is not None:
+                p(
+                    f"Credits: charged={charged if charged is not None else 'unknown'} "
+                    f"remaining={remaining if remaining is not None else 'unknown'} "
+                    f"({'explicit request metadata' if 'credits_charged' in metadata else 'derived from retained response meta'})",
+                    small,
+                )
+        credit_usage = report.get("collection", {}).get("credit_usage") or {}
+        if credit_usage.get("requests"):
+            p(
+                f"Credit usage: total charged {credit_usage.get('total_charged') or 'unknown'} | "
+                f"latest remaining {credit_usage.get('latest_remaining') or 'unknown'}. {credit_usage.get('basis')}",
                 small,
             )
 

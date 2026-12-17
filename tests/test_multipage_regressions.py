@@ -86,7 +86,8 @@ def test_overlap_reconciles_edges_and_export_metadata(isolated, monkeypatch):
         evidence = list(csv.DictReader(io.StringIO(bundle.read("csv/evidence.csv").decode())))
         assert json.loads(evidence[2]["page_json"]) == second["page"]
     with zipfile.ZipFile(outputs["csv"]) as tables:
-        assert tables.read("csv/posts.csv").decode().splitlines()[0].endswith("observed_in_json")
+        header = tables.read("csv/posts.csv").decode().splitlines()[0]
+        assert header.endswith("observed_in_json,post_classification_json")
 
 
 @pytest.mark.parametrize("kind", ["cycle", "timeout", "rate_limit"])

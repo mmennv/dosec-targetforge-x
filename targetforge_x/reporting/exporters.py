@@ -35,7 +35,7 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
             "in_reply_to_post_id", "quoted_post_id", "reposted_post_id",
             "possibly_sensitive", "is_quote", "is_retweet", "source_url",
             "text_source", "references_json", "evidence_id", "missing_fields_json",
-            "source_response_json", "observed_in_json",
+            "source_response_json", "observed_in_json", "post_classification_json",
         ],
         "posts",
     ),
@@ -69,6 +69,7 @@ CSV_SPECS: dict[str, tuple[list[str], str]] = {
             "http_status", "content_type", "content_sha256", "byte_size", "stored_path",
             "entity_refs_json", "missing_fields_json", "verification_status", "request_metadata_json",
             "notes_json", "page_json", "representation", "serialization", "metadata_sha256",
+            "request_id", "credits_charged", "credits_remaining", "derived_credits_json",
         ],
         "evidence",
     ),
@@ -155,6 +156,7 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
             "mentions_json": _json_text(row.get("mentions", [])),
             "metrics_json": _json_text(row.get("metrics", {})),
             "missing_fields_json": _json_text(row.get("missing_fields", [])),
+            "post_classification_json": _json_text(row.get("post_classification")),
         }
         for row in dumped(report.get("posts", []))
     ]
@@ -201,17 +203,24 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
     ]
     files["findings.csv"] = _csv_text(CSV_SPECS["findings.csv"][0], finding_rows)
 
-    evidence_rows = [
-        {
-            **row,
-            "entity_refs_json": _json_text(row.get("entity_refs", [])),
-            "missing_fields_json": _json_text(row.get("missing_fields", [])),
-            "request_metadata_json": _json_text(row.get("request_metadata", {})),
-            "notes_json": _json_text(row.get("notes", [])),
-            "page_json": _json_text(row.get("page")),
-        }
-        for row in dumped(report.get("evidence", []))
-    ]
+    evidence_rows = []
+    for row in dumped(report.get("evidence", [])):
+        metadata = row.get("request_metadata") or {}
+        derived = row.get("derived_credits") or {}
+        evidence_rows.append(
+            {
+                **row,
+                "entity_refs_json": _json_text(row.get("entity_refs", [])),
+                "missing_fields_json": _json_text(row.get("missing_fields", [])),
+                "request_metadata_json": _json_text(metadata),
+                "notes_json": _json_text(row.get("notes", [])),
+                "page_json": _json_text(row.get("page")),
+                "request_id": metadata.get("request_id"),
+                "credits_charged": metadata.get("credits_charged", derived.get("charged")),
+                "credits_remaining": metadata.get("credits_remaining", derived.get("remaining")),
+                "derived_credits_json": _json_text(row.get("derived_credits")),
+            }
+        )
     files["evidence.csv"] = _csv_text(CSV_SPECS["evidence.csv"][0], evidence_rows)
 
     media_rows = [
@@ -320,7 +329,10 @@ def write_zip(report: dict[str, Any], evidence_manager: EvidenceManager, out_zip
 
     evidence_entries: list[dict[str, Any]] = []
     for item in report.get("evidence", []):
-        record = EvidenceRecord.model_validate(item)
+        record = EvidenceRecord.model_validate({
+            key: value for key, value in item.items()
+            if key not in {"derived_credits"}
+        })
         if record.investigation_id != investigation["investigation_id"]:
             raise EvidenceIntegrityError("Cannot bundle evidence from another investigation")
         verification = evidence_manager.verify(record)

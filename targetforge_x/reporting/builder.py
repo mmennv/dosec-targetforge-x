@@ -7,6 +7,13 @@ from datetime import datetime
 from typing import Any, Optional
 
 from ..analysis import analyze_content
+from ..analysis.corrections import (
+    CORRECTION_VERSION,
+    classify_post,
+    corrected_graph,
+    corrected_interactions,
+    credit_meta_from_body,
+)
 from ..collection.normalizer import (
     account_node_id, derive_interactions, matches_profile_author, media_node_id, organization_node_id,
 )
@@ -15,7 +22,9 @@ from ..evidence.manager import EvidenceManager
 from ..graph import build_graph
 from ..models import (
     FindingClassification,
+    InteractionType,
     InvestigationStatus,
+    ProviderStatus,
     utc_now,
 )
 from ..models.entities import PageTrace
@@ -33,6 +42,21 @@ def _unique(values) -> list[str]:
 
 def _dump(model: Any) -> dict[str, Any]:
     return model.model_dump(mode="json")
+
+
+def _read_evidence_body(
+    evidence_manager: EvidenceManager, record: Any
+) -> Optional[bytes]:
+    """Read retained evidence bytes for report-time derivation (no network)."""
+
+    try:
+        path = evidence_manager.resolve_path(record)
+    except (ValueError, TypeError, OSError):
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
 def continuous_pages(pages: list[PageTrace]) -> bool:
@@ -190,11 +214,148 @@ def build_report(
         else ("VERIFIED" if all_valid else "FAILED")
     )
 
+    # ------------------------------------------------------------------
+    # Corrected derived analysis (read-only, deterministic, no network).
+    # Applied only when every retained evidence record verifies. The stored
+    # rows, evidence bytes and hashes are never modified: the corrections are
+    # derived interpretations presented alongside the original records.
+    # ------------------------------------------------------------------
+    used_provider = investigation.provider or next(
+        (r.provider for r in evidence if r.provider), None
+    )
+    corrections_active = bool(
+        all_valid
+        and not invalid_refs
+        and used_provider == "xfetch-api-v1"
+        and accounts
+        and posts
+    )
+    original_interactions = list(interactions)
+    original_graph = graph
+    corrections: dict[str, Any] = {}
+    derived_credits_by_id: dict[str, dict[str, Any]] = {}
+    if corrections_active:
+        account = accounts[0]
+        corrected = corrected_interactions([account], posts)
+        # Keep affiliation/bio-level assertions from the stored derivation;
+        # corrected derivation governs post-level relationships only.
+        kept_stored = [
+            item for item in interactions
+            if item.relationship_type in {
+                InteractionType.DECLARED_ORGANIZATION,
+                InteractionType.VERIFIED_AFFILIATION,
+            } or (
+                item.relationship_type == InteractionType.MENTIONS
+                and item.source_post_id is None
+            )
+        ]
+        interactions = [*kept_stored, *corrected]
+        graph = corrected_graph(
+            [account], posts, interactions, organizations,
+            investigation_id=investigation_id, verified_evidence=verified,
+        )
+        corrections = {
+            "version": CORRECTION_VERSION,
+            "applied": True,
+            "provider": used_provider,
+            "basis": (
+                "Deterministic read-only re-derivation over the retained, SHA-256-verified "
+                "response bytes. Stored rows, evidence bytes, hashes and timestamps are unchanged."
+            ),
+            "post_classifications": [
+                {
+                    "post_id": post.post_id,
+                    **classify_post(post),
+                }
+                for post in posts
+            ],
+            "classification_summary": {
+                kind: sum(1 for post in posts if classify_post(post)["kind"] == kind)
+                for kind in ("original", "repost", "quote", "repost_of_quote", "reply")
+            },
+            "graph": {
+                "node_count": graph["metadata"]["node_count"],
+                "edge_count": graph["metadata"]["edge_count"],
+                "edge_counts": graph["metadata"]["edge_counts"],
+                "edge_category_counts": graph["metadata"]["edge_category_counts"],
+            },
+            "original_graph": {
+                "node_count": original_graph["metadata"]["node_count"],
+                "edge_count": original_graph["metadata"]["edge_count"],
+                "edge_counts": original_graph["metadata"]["edge_counts"],
+            },
+            "notes": [
+                "Reposts are derived from the 'RT @' text prefix and/or source flags; the "
+                "xfetch timeline schema does not expose the original reposted post ID, so "
+                "repost targets use the text-level origin handle.",
+                "Mentions inside reposted content are reported as "
+                "'mentioned_in_reposted_content' and never as the timeline owner's own "
+                "mentions.",
+                "Derived interpretations are NOT analyst verification; verification_status "
+                "remains OBSERVED for every corrected edge.",
+            ],
+        }
+    # Per-request credit accounting, explicit when the provider persisted it and
+    # otherwise derived deterministically from the retained response bytes.
+    credit_requests: list[dict[str, Any]] = []
+    for record in sorted(evidence, key=lambda r: (r.page.index if r.page else 0)):
+        meta = record.request_metadata or {}
+        from_metadata = "credits_charged" in meta or "credits_remaining" in meta
+        if from_metadata:
+            charged, remaining = meta.get("credits_charged"), meta.get("credits_remaining")
+        else:
+            body = _read_evidence_body(evidence_manager, record)
+            parsed = credit_meta_from_body(body) if body is not None else None
+            charged = parsed.get("charged") if parsed else None
+            remaining = parsed.get("remaining") if parsed else None
+            if parsed is not None:
+                derived_credits_by_id[record.evidence_id] = {
+                    "charged": charged,
+                    "remaining": remaining,
+                    "explicit": False,
+                    "source": "retained_response_meta",
+                }
+        credit_requests.append(
+            {
+                "evidence_id": record.evidence_id,
+                "endpoint": record.endpoint,
+                "http_status": record.http_status,
+                "retrieved_at": _dump(record)["retrieved_at"],
+                "credits_charged": charged,
+                "credits_remaining": remaining,
+                "credits_explicit": from_metadata,
+                "credits_source": (
+                    "request_metadata" if from_metadata
+                    else "retained_response_meta" if charged is not None or remaining is not None
+                    else None
+                ),
+            }
+        )
+    charged_values = [
+        item["credits_charged"] for item in credit_requests
+        if isinstance(item["credits_charged"], (int, float))
+    ]
+    credit_usage: dict[str, Any] = {
+        "requests": credit_requests,
+        "total_charged": sum(charged_values) if charged_values else None,
+        "latest_remaining": next(
+            (
+                item["credits_remaining"]
+                for item in reversed(credit_requests)
+                if isinstance(item["credits_remaining"], (int, float))
+            ),
+            None,
+        ),
+        "basis": (
+            "Explicit request metadata or deterministic extraction from retained response meta; "
+            "no provider call is made and no figure is invented when metadata is absent."
+        ),
+    }
+
     capability_matrix = router.capability_matrix()
     health_matrix = router.health_matrix()
     latest_run = runs[-1] if runs else None
     counts = repository.counts(investigation_id)
-
     latest_pages = run_pages.get(latest_run.run_id, []) if latest_run else []
     latest_records = [r for r in evidence if r.page and latest_run and r.page.run_id == latest_run.run_id]
     latest_ids = {r.evidence_id for r in latest_records}
@@ -252,8 +413,24 @@ def build_report(
         )
     for run in runs:
         limitations.extend(run.limitations)
+    # Only the provider(s) actually in use contribute operational limitations.
+    # Blocked fallback providers stay visible under source_attribution.provider_health
+    # but must never be presented as the collection status of this investigation.
     for report in capability_matrix:
-        limitations.extend(report.limitations)
+        if report.status in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
+            limitations.extend(report.limitations)
+    if used_provider == "xfetch-api-v1":
+        limitations.extend(
+            [
+                "Collected through xfetch, a third-party X-data relay; the original upstream "
+                "X API response bytes are not provided.",
+                "Independent X-platform authorization for the retained public data has not "
+                "been established; a successful API request does not constitute X authorization.",
+                "Repost attribution is source-limited: the relay exposes the 'RT @' text prefix "
+                "but not the original reposted post ID; repost counts are therefore reported "
+                "without an explicit origin ID (see analysis_corrections).",
+            ]
+        )
     limitations.extend(
         [
             "Only explicitly observable data from a permitted provider is represented; no inferred private relationships are added.",
@@ -353,6 +530,7 @@ def build_report(
             "latest_run": runs_dump[-1] if runs_dump else None,
             "runs": runs_dump,
             "records_collected": counts,
+            "credit_usage": credit_usage,
         },
         "coverage": {
             "requested_limit": investigation.requested_limit,
@@ -389,9 +567,16 @@ def build_report(
         "primary_account": primary_account,
         "accounts": [attributed(account) for account in accounts],
         "posts": [
-            {**attributed(post), "observed_in": [
-                r.evidence_id for r in evidence if r.page and post.post_id in r.page.post_ids
-            ]} for post in posts
+            {
+                **attributed(post),
+                "observed_in": [
+                    r.evidence_id for r in evidence if r.page and post.post_id in r.page.post_ids
+                ],
+                **(
+                    {"post_classification": classify_post(post)}
+                    if corrections_active else {}
+                ),
+            } for post in posts
         ],
         "media": [
             {
@@ -402,10 +587,16 @@ def build_report(
             for media in post.media
         ],
         "interactions": [_dump(interaction) for interaction in interactions],
+        **(
+            {"interactions_original": [_dump(item) for item in original_interactions]}
+            if corrections_active else {}
+        ),
         "organizations": [_dump(org) for org in organizations],
         "graph": graph,
+        **({"graph_original": original_graph} if corrections_active else {}),
         "analysis": {
             "content": content_analysis,
+            **({"corrections": corrections} if corrections_active else {}),
             "exposure": {
                 "classifications": exposure_counts,
                 "findings": [_dump(finding) for finding in findings],
@@ -416,7 +607,16 @@ def build_report(
             },
         },
         "findings": [_dump(finding) for finding in findings],
-        "evidence": [_dump(record) for record in evidence],
+        "evidence": [
+            {
+                **_dump(record),
+                **(
+                    {"derived_credits": derived_credits_by_id[record.evidence_id]}
+                    if record.evidence_id in derived_credits_by_id else {}
+                ),
+            }
+            for record in evidence
+        ],
         "evidence_integrity": {
             "status": integrity_status,
             "all_valid": all_valid if evidence or invalid_refs else None,
