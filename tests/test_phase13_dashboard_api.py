@@ -393,6 +393,55 @@ def test_dashboard_distinguishes_stored_and_selected_edge_counts(tmp_path, monke
         assert not at.exception
         metrics = {item.label: str(item.value) for item in at.metric}
         assert metrics["Selected graph edges"] == metrics["Observed edges in selected graph"] == count
+        assert any("connected components: 1" in str(c.value) for c in at.caption)
+    at.radio(key=f"graph_mode_{iid}").set_value("comparison").run()
+    assert not at.exception
+    comparison = at.dataframe[0].value.set_index("metric")
+    for name, counts in {"edges": ["24", "23"], "edge type: has_media": ["5", "5"],
+                         "edge type: reposts": ["9", "0"], "edge type: authored": ["10", "10"]}.items():
+        assert comparison.loc[name, ["corrected", "original"]].tolist() == counts
+    assert not env.net_calls
+
+
+def test_dashboard_refreshes_warm_application_after_builder_change(tmp_path, monkeypatch):
+    from targetforge_x import application, reporting
+    from targetforge_x.reporting import builder
+
+    env = _historical_env(tmp_path, monkeypatch, through=None)
+    iid = "inv_1547970b0c29"
+    if env.app.repository.get_investigation(iid) is None:
+        pytest.skip("Second historical investigation is not present locally")
+    at = _dashboard(env, monkeypatch)
+    at.session_state["selected_investigation"] = iid
+    at.session_state["page_selector"] = "Relationship Graph"
+
+    # Warm the real Streamlit resource under a different source digest without
+    # editing a file. The same paths and session must work after a code update.
+    source = Path(builder.__file__)
+    read_bytes = Path.read_bytes
+    previous = source.read_bytes() + b"\n# previous revision"
+    with monkeypatch.context() as warm:
+        warm.setattr(Path, "read_bytes", lambda p: previous if p == source else read_bytes(p))
+        warm.setattr(builder, "SOURCE_REVISION", hashlib.sha256(previous).hexdigest())
+        at.run()
+        assert not at.exception
+
+    def stale(*args, **kwargs):
+        raise AssertionError("Streamlit reused the old report builder")
+
+    # A long-running server retains the function in all three import locations.
+    monkeypatch.delattr(builder, "SOURCE_REVISION")
+    for module in (builder, reporting, application):
+        monkeypatch.setattr(module, "build_report", stale)
+    at.run()
+    assert not at.exception
+    assert application.build_report is reporting.build_report is builder.build_report
+    assert builder.build_report is not stale
+    assert builder.SOURCE_REVISION == _sha256(source)
+    metrics = {item.label: str(item.value) for item in at.metric}
+    assert metrics["Nodes"] == "25"
+    assert metrics["Selected graph edges"] == metrics["Observed edges in selected graph"] == "24"
+    assert any("connected components: 1" in str(c.value) for c in at.caption)
     assert not env.net_calls
 
 

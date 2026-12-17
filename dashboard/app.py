@@ -15,7 +15,9 @@ Reopening an existing investigation is always local and spends no credits.
 
 from __future__ import annotations
 
+import hashlib
 import html
+import importlib
 import json
 import sys
 import uuid
@@ -805,14 +807,29 @@ def _empty_page(message: str) -> None:
 # ---------------------------------------------------------------------------
 # Application / state helpers
 # ---------------------------------------------------------------------------
-@st.cache_resource
-def _application(data_dir: str, db_path: str, reports_dir: str) -> Application:
-    return Application.build(data_dir=data_dir, db_path=db_path, reports_dir=reports_dir)
+@st.cache_resource(max_entries=1)
+def _application(data_dir: str, db_path: str, reports_dir: str, builder_revision: str) -> Application:
+    # Streamlit can rerun this script without watching the sibling targetforge_x
+    # package. Refresh the two by-value imports only when the loaded code is stale.
+    from targetforge_x import application, reporting
+    from targetforge_x.reporting import builder
+
+    if getattr(builder, "SOURCE_REVISION", None) != builder_revision:
+        importlib.reload(builder)
+    if reporting.build_report is not builder.build_report:
+        importlib.reload(reporting)
+    if application.build_report is not builder.build_report:
+        importlib.reload(application)
+    return application.Application.build(data_dir=data_dir, db_path=db_path, reports_dir=reports_dir)
 
 
 def _get_app() -> Application:
     settings = get_settings()
-    return _application(str(settings.data_dir), str(settings.db_path), str(settings.reports_dir))
+    source = PROJECT_ROOT / "targetforge_x" / "reporting" / "builder.py"
+    return _application(
+        str(settings.data_dir), str(settings.db_path), str(settings.reports_dir),
+        hashlib.sha256(source.read_bytes()).hexdigest(),
+    )
 
 
 def _load_report(app: Application, investigation_id: Optional[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:

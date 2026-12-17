@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from ..analysis import analyze_content
@@ -30,6 +32,9 @@ from ..models import (
 from ..models.entities import PageTrace
 from ..providers.routing import ProviderRouter
 from ..storage.database import Repository
+
+# Identify the source loaded by long-lived dashboard processes.
+SOURCE_REVISION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
 def _unique(values) -> list[str]:
