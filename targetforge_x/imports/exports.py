@@ -34,6 +34,7 @@ def _csv(r):
                 }
             ],
         ),
+        ("companion", [r.get("companion")]),
         ("network_evidence", r["network_evidence"]),
         ("evidence", r["evidence"]),
         ("profile", [r["profile"]]),
@@ -68,9 +69,12 @@ def _pdf(r):
     def line(text, style="BodyText"):
         story.append(Paragraph(_escaped(text), styles[style]))
 
-    line("TargetForge | Local x-cli import", "Title")
+    line("TargetForge | " + (r["source"] if "companion" in r else "Local x-cli import"), "Title")
     line(f"{r['investigation_id']} / {r['snapshot_id']}")
-    line(f"File receipt {r['imported_at']} | Declared collection {r['declared_collected_at'] or 'Unknown'}")
+    if "companion" in r:
+        line(f"Companion receipt {r['companion']['finished_at']} | Stored {r['imported_at']}")
+    else:
+        line(f"File receipt {r['imported_at']} | Declared collection {r['declared_collected_at'] or 'Unknown'}")
     for item in r["limitations"] + r["warnings"]:
         line(item)
     if r["profile"]:

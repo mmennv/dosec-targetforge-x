@@ -36,7 +36,7 @@ for _path in (PROJECT_ROOT, DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from components import local_import, network_pilot
+from components import local_import, network_pilot, xcli
 from components.graph_view import render_relationship_graph  # noqa: E402
 from targetforge_x.application import Application  # noqa: E402
 from targetforge_x.collection.normalizer import validate_limit, validate_username  # noqa: E402
@@ -3127,6 +3127,9 @@ def main() -> None:
 
     if page == "New Investigation" and st.toggle("Import local x-cli files", key="local_upload"):
         local_import.upload(app.imports)
+        return
+    if page == "New Investigation" and st.toggle("Local x-cli companion", key="companion_open"):
+        xcli.panel(app.imports)
         return
     if page in {"Profile & Posts", "Relationship Graph", "Evidence & Provenance", "Reports & Export"}:
         if st.toggle("Local imports", key="local_" + page):

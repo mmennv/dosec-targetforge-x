@@ -21,8 +21,14 @@ _UPLOAD_OPTIONS = (
 
 
 def _overview(r, *, details=True):
-    st.caption(f"Local x-cli import · {r['investigation_id']} · {r['snapshot_id'][:18]}…")
-    st.caption(f"Received {r['imported_at']} · Declared collection {r['declared_collected_at'] or 'Unknown'}")
+    if "companion" in r:
+        st.caption(f"Public page companion · {r['investigation_id']} · {r['snapshot_id'][:18]}…")
+        st.caption(f"Finished {r['companion']['finished_at']} · Received {r['imported_at']}")
+        with st.expander("Companion provenance"):
+            st.json(r["companion"])
+    else:
+        st.caption(f"Local x-cli import · {r['investigation_id']} · {r['snapshot_id'][:18]}…")
+        st.caption(f"Received {r['imported_at']} · Declared collection {r['declared_collected_at'] or 'Unknown'}")
     columns = st.columns(4)
     profile = r["profile"] or {}
     totals = profile.get("metrics", {})
@@ -124,7 +130,7 @@ def upload(store):
 
 def review(store, page, network_view):
     st.subheader("Local imports · " + page)
-    st.caption("Independent of the sidebar investigation. No xfetch or X requests.")
+    st.caption("Saved companion runs and file imports are independent of the sidebar. No xfetch or X requests.")
     index = store.index()
     if not index:
         st.info("No local imports. Open New Investigation and select Import local x-cli files.")

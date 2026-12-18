@@ -35,6 +35,13 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
+## Phase 19 — Optional local x-cli companion
+
+Open **New Investigation → Local x-cli companion** to preview one public profile
+page, timeline sample or posts with media. Execution requires a separately built
+guarded binary, a scoped server review and analyst confirmation. Offline reads
+and file uploads need none of these. See [macOS build and usage](docs/phase19.md).
+
 ## Phase 18 — Guarded network preflight
 
 **Live follow collection remains blocked.** Open Network Intelligence, select

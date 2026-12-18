@@ -2,7 +2,7 @@
 
 This project was created for DoSec TargetForge. It evaluated open-source
 repositories and a graph library. Only the components listed under "Code
-adapted or bundled" are included in this repository. The remaining repositories
+adapted or bundled" are included in this repository. The optional Phase 19 companion is described separately below. Other repositories
 were reviewed for specific design/field/error-handling gaps only; their
 collection transports were not copied or used.
 
@@ -239,3 +239,16 @@ URL validation, nullable source flags, author IDs, timeline discrimination,
 cursor handling and typed errors. The x-tweet-fetcher-inspired router now
 requires documented zero-cost permission and stops on rate limits.
 No new upstream implementation or transport was copied.
+
+## Optional external program · x-cli (AGPL-3.0-only)
+
+- [x-cli v0.5.0](https://github.com/tamnd/x-cli/tree/ff9aa9e77c415b724c115a0ee8f7a978784c9b68)
+  © 2026 Duc-Tam Nguyen. Derived from Nitter © 2019–2024 zedeus and Nitter contributors.
+  See the upstream [NOTICE](https://github.com/tamnd/x-cli/blob/v0.5.0/NOTICE)
+  and [license](https://github.com/tamnd/x-cli/blob/v0.5.0/LICENSE).
+- No upstream implementation, binary or upstream fixture is in TargetForge.
+  The optional installer builds the separate command locally. TargetForge
+  supplies an original transport restriction and tests under AGPL-3.0-only
+  in scripts/xcli. The December 18, 2026 modification limits the transport
+  to one identified public page GET. No warranty. See docs/phase19.md before
+  redistribution or remote use of the modified program.

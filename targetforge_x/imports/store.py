@@ -66,7 +66,7 @@ def _validate(subject, files):
         slots.add(slot)
 
 
-def preview(subject, uploads, collected_at=None, *, imported_at=None):
+def preview(subject, uploads, collected_at=None, *, imported_at=None, companion=None):
     files = tuple(uploads)
     _validate(subject, files)
     files = tuple(sorted(files, key=lambda f: (f.owner or "", f.kind, f.name)))
@@ -75,6 +75,15 @@ def preview(subject, uploads, collected_at=None, *, imported_at=None):
     if collected_at and datetime.fromisoformat(collected_at) > datetime.fromisoformat(now):
         raise ValueError("Collection cannot follow import")
     identity = digest([subject, collected_at, [(f.kind, f.owner, digest(f.raw)) for f in files]])
+    source_url = None
+    if companion is not None:
+        from .companion import Receipt
+        if collected_at is not None:
+            raise ValueError("Companion time must come from its receipt")
+        run = Receipt.model_validate_json(json.dumps(companion))
+        source_url = run.validate_output(subject, files, now)
+        companion = run.model_dump(mode="json")
+        identity = digest([identity, companion])
     sid = "local_" + identity
     iid = "import_" + subject
     report = dict(
@@ -97,6 +106,12 @@ def preview(subject, uploads, collected_at=None, *, imported_at=None):
         follow_graph=None,
         network_evidence=[],
     )
+    if companion:
+        report.update(source="x-cli public page companion", companion=companion)
+        report["limitations"][0] = (
+            "Restricted x-cli v0.5.0 web output. Times bound local execution. "
+            "One public page may be ranked or incomplete. No raw HTTP capture."
+        )
     lists = [f for f in files if f.kind in LISTS]
     network = None
     refs = {}
@@ -136,8 +151,8 @@ def preview(subject, uploads, collected_at=None, *, imported_at=None):
             size=len(f.raw),
             content_sha256=digest(f.raw),
             normalized_sha256=digest(normalized),
-            source_url=None,
-            retrieved_at=now,
+            source_url=source_url,
+            retrieved_at=companion["finished_at"] if companion else now,
             **details,
         )
         item["metadata_sha256"] = digest([iid, sid, collected_at, item])
@@ -232,7 +247,8 @@ def _file_rows(batch):
 
 def replay(batch):
     r = batch.report
-    rebuilt = preview(r["subject_id"], batch.files, r["declared_collected_at"], imported_at=r["imported_at"])
+    rebuilt = preview(r["subject_id"], batch.files, r["declared_collected_at"], imported_at=r["imported_at"],
+                      companion=r.get("companion"))
     if rebuilt != batch or digest(r) != batch.seal:
         raise ValueError("Import integrity check failed")
     return rebuilt
@@ -284,17 +300,19 @@ class ImportStore:
                 )
             ]
         try:
+            retained = json.loads(row["report_json"])
             batch = preview(
                 iid.removeprefix("import_"),
                 [Upload(k, n, b, o) for _, k, o, n, b, *_ in stored],
                 row["collected_at"],
                 imported_at=row["imported_at"],
+                companion=retained.get("companion"),
             )
             r = batch.report
             if (
                 scope != (r["investigation_id"], r["snapshot_id"])
                 or row["manifest_sha256"] != batch.seal
-                or digest(json.loads(row["report_json"])) != batch.seal
+                or digest(retained) != batch.seal
                 or set(stored) != set(_file_rows(batch))
             ):
                 raise ValueError("Integrity mismatch")
