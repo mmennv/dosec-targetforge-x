@@ -1,10 +1,20 @@
-"""Additive v6 network storage. No writes to legacy evidence or interactions."""
+"""Additive network storage. No writes to legacy evidence or interactions."""
 import sqlite3
 
 from .evidence import capture, digest, verify
 from .models import NetworkBundle, NetworkSnapshot
 
 _SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS network_attempts (
+        subject_id TEXT NOT NULL, direction TEXT NOT NULL CHECK(direction IN ('followers','following')),
+        investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE,
+        consent_sha256 TEXT NOT NULL UNIQUE, started_at TEXT NOT NULL,
+        requested_limit INTEGER NOT NULL CHECK(requested_limit BETWEEN 1 AND 25),
+        max_charge INTEGER NOT NULL CHECK(max_charge BETWEEN 1 AND 2),
+        state TEXT NOT NULL CHECK(state IN ('reserved','timeout','transport_error','withheld','recorded')),
+        snapshot_id TEXT UNIQUE, PRIMARY KEY(subject_id,direction),
+        FOREIGN KEY(investigation_id,snapshot_id) REFERENCES network_snapshots
+    )""",
     """CREATE TABLE IF NOT EXISTS network_snapshots (
         investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE,
         snapshot_id TEXT NOT NULL, snapshot_json TEXT NOT NULL, manifest_sha256 TEXT NOT NULL,
@@ -76,10 +86,48 @@ class NetworkStore:
     def __init__(self, repository):
         self.repo = repository
 
+    def attempt(self, subject, direction):
+        with self.repo.transaction() as db:
+            row = db.execute("SELECT * FROM network_attempts WHERE subject_id=? AND direction=?",
+                             (subject, direction)).fetchone()
+            return dict(row) if row else None
+
+    def reserve(self, plan, started):
+        # Commit before dispatch. Even a crash or timeout must not make this slot reusable.
+        with self.repo.transaction() as db:
+            db.execute("INSERT INTO network_attempts VALUES(?,?,?,?,?,?,?,'reserved',NULL)",
+                       (plan.subject, plan.direction, plan.iid, plan.fingerprint, started.isoformat(),
+                        plan.limit, plan.budget.maximum_possible_charge))
+
+    def failed(self, fingerprint, state):
+        if state not in {"timeout", "transport_error", "withheld"}:
+            raise ValueError("Invalid terminal attempt state")
+        with self.repo.transaction() as db:
+            db.execute("UPDATE network_attempts SET state=? WHERE consent_sha256=? AND state='reserved'",
+                       (state, fingerprint))
+
+    @staticmethod
+    def _check_binding(db, s):
+        receipt = s.pilot
+        row = db.execute(
+            """SELECT 1 FROM network_attempts t JOIN accounts a ON a.investigation_id=t.investigation_id
+               JOIN evidence e ON e.investigation_id=a.investigation_id AND e.evidence_id=a.evidence_id
+               WHERE t.investigation_id=? AND t.subject_id=? AND t.direction=? AND t.snapshot_id=?
+               AND t.state='recorded' AND t.consent_sha256=? AND t.started_at=?
+               AND t.requested_limit=? AND t.max_charge=? AND a.account_id=t.subject_id
+               AND a.protected=0 AND a.provider='xfetch-api-v1' AND e.provider=a.provider
+               AND e.evidence_id=? AND e.content_sha256=?""",
+            (s.investigation_id, s.subject_id, s.scope[0][1], s.snapshot_id,
+             receipt.consent_sha256, s.started_at.isoformat(), receipt.limit, receipt.max_charge,
+             receipt.profile_evidence_id, receipt.profile_content_sha256),
+        ).fetchone()
+        if not row:
+            raise ValueError("Pilot does not match its approved attempt and profile")
+
     def save(self, bundle: NetworkBundle) -> None:
         bundle = verify(bundle)
         s = bundle.snapshot
-        if s.provider != "synthetic-v1":
+        if s.provider == "x-cli-import":
             raise ValueError("Use the offline import store for file-backed snapshots")
         with self.repo.transaction() as db:
             db.execute("INSERT INTO network_snapshots VALUES(?,?,?,?)",
@@ -88,6 +136,16 @@ class NetworkStore:
                 if rows:
                     params = ",".join("?" for _ in rows[0])
                     db.executemany(f"INSERT INTO {table} VALUES({params})", rows)
+
+            if s.pilot:
+                changed = db.execute(
+                    "UPDATE network_attempts SET state='recorded',snapshot_id=? "
+                    "WHERE consent_sha256=? AND state='reserved'",
+                    (s.snapshot_id, s.pilot.consent_sha256),
+                )
+                if changed.rowcount != 1:
+                    raise ValueError("Missing or spent reservation")
+                self._check_binding(db, s)
 
     def list_ids(self, investigation_id: str) -> list[str]:
         with self.repo.transaction() as db:
@@ -110,6 +168,8 @@ class NetworkStore:
             snapshot = NetworkSnapshot.model_validate_json(row[0])
             if (snapshot.investigation_id, snapshot.snapshot_id) != scope:
                 raise ValueError("Network snapshot scope mismatch")
+            if snapshot.pilot:
+                self._check_binding(db, snapshot)
             pages = db.execute("SELECT * FROM network_pages" + where, scope).fetchall()
             bundle = capture(snapshot, (r["raw"] for r in pages))
             if _manifest(bundle) != row[1]:

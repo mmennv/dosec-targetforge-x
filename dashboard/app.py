@@ -36,7 +36,7 @@ for _path in (PROJECT_ROOT, DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from components import local_import
+from components import local_import, network_pilot
 from components.graph_view import render_relationship_graph  # noqa: E402
 from targetforge_x.application import Application  # noqa: E402
 from targetforge_x.collection.normalizer import validate_limit, validate_username  # noqa: E402
@@ -2057,8 +2057,13 @@ def page_profile_and_posts(report: Optional[dict[str, Any]], selected: Optional[
 def page_network(app: Application, report: Optional[dict[str, Any]], selected: Optional[str]) -> None:
     _page_header("Network Intelligence",
                  "Review directed follows within a single observation window. Live Follow Collection: DISABLED")
-    view = st.radio("Network source", ["Stored investigation", "Synthetic Demo", "Local imports"], horizontal=True,
+    view = st.radio("Network source", ["Stored investigation", "Synthetic Demo", "Local imports",
+                                        "Live Followers", "Live Following"], horizontal=True,
                     key=f"network_source_{selected}")
+    if view in ("Live Followers", "Live Following"):
+        network_pilot.pilot_panel(app, selected, "followers" if view == "Live Followers" else "following")
+        return
+    st.caption("Stored snapshots, imports and the synthetic demo use 0 API credits.")
     if view == "Local imports":
         local_import.review(app.imports, "Network Intelligence", _network_snapshot)
         return
@@ -2094,8 +2099,14 @@ def page_network(app: Application, report: Optional[dict[str, Any]], selected: O
         )
         st.caption("Try Synthetic Demo to explore the filters and evidence without making a request.")
         return
-    # Phase 16B permits storage only for isolated synthetic investigations.
-    st.warning("Synthetic Demo · Stored test snapshots only.")
+    if selected.startswith("synthetic_"):
+        st.warning("Synthetic Demo · Stored test snapshots only.")
+    else:
+        if not verified:
+            st.error("Profile evidence unavailable. Network withheld.")
+            return
+        st.caption(f"Historical profile totals · Followers {metrics.get('followers_count', 'Unknown')} · "
+                   f"Following {metrics.get('following_count', 'Unknown')}. Observed IDs are separate.")
     _network_snapshot(ids, lambda sid: store.load(selected, sid), selected)
 
 
@@ -2105,6 +2116,12 @@ def _network_snapshot(ids, load, context: str) -> None:
     chosen = ids[0] if local else st.selectbox("Network snapshot", ids, key=f"net_snapshot_{context}")
     try:
         bundle = load(chosen)
+        if bundle.snapshot.pilot:
+            label = "xfetch IDs"
+            network_pilot.receipt_summary(bundle)
+            if bundle.snapshot.pilot.outcome != "accepted":
+                st.json(bundle.pages[0].evidence.model_dump())
+                return
         result = analyze_network(bundle)
     except (KeyError, ValueError, TypeError):
         st.error("Network evidence failed verification. Graph and analytics withheld.")
@@ -2120,6 +2137,8 @@ def _network_snapshot(ids, load, context: str) -> None:
     if not result["complete_for_scope"]:
         if local:
             st.info("File receipt time is independent of collection. List completeness is unknown. Comparison is disabled.")
+        elif s.pilot:
+            st.info("Partial or unknown coverage. Unobserved edges are unknown. Comparison is disabled.")
         else:
             st.info("Partial coverage. Unobserved edges are unknown. Comparison is disabled.")
 
@@ -2140,7 +2159,7 @@ def _network_snapshot(ids, load, context: str) -> None:
     graph = build_follow_graph(bundle, mode.lower())
     st.caption(f"{label} · {len(graph['nodes'])} nodes · {len(graph['edges'])} directed edges · "
                "Incoming and outgoing use the subject. Mutual shows all reciprocal pairs.")
-    evidence = [{**p.evidence.model_dump(), "source_url": None, "retrieved_at": p.trace.retrieved_at.isoformat()}
+    evidence = [{**p.evidence.model_dump(), "source_url": s.pilot.source_url if s.pilot else None, "retrieved_at": p.trace.retrieved_at.isoformat()}
                 for p in bundle.pages]
     if graph["edges"]:
         render_relationship_graph(graph, height=610, evidence=evidence)

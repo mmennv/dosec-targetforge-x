@@ -37,6 +37,8 @@ def _complete(bundle):
 
 def analyze(bundle: NetworkBundle) -> dict:
     bundle = verify(bundle)
+    if bundle.snapshot.pilot and bundle.snapshot.pilot.outcome != "accepted":
+        raise ValueError("Response quarantined. No network projection is available.")
     graph = nx.DiGraph()
     graph.add_nodes_from(a.account_id for a in bundle.accounts)
     graph.add_edges_from(_pairs(bundle))
@@ -78,6 +80,8 @@ def compare(before: NetworkBundle, after: NetworkBundle) -> dict:
 
 def build_follow_graph(bundle: NetworkBundle, mode: str = "all") -> dict:
     bundle = verify(bundle)
+    if bundle.snapshot.pilot and bundle.snapshot.pilot.outcome != "accepted":
+        raise ValueError("Response quarantined. No network projection is available.")
     snapshot = bundle.snapshot
     subject = snapshot.subject_id
     pairs = _pairs(bundle)
@@ -135,7 +139,8 @@ def build_follow_graph(bundle: NetworkBundle, mode: str = "all") -> dict:
         "nodes": nodes, "edges": edges,
         "metadata": {"investigation_id": snapshot.investigation_id, "snapshot_id": snapshot.snapshot_id,
                      "mode": mode, "provider": snapshot.provider, "edge_verification": (
-                         "Imported file claims" if snapshot.provider == "x-cli-import" else "synthetic-network-v1"
+                         {"x-cli-import": "Imported file claims", "xfetch-api-v1": "xfetch IDs · observed page only"}
+                         .get(snapshot.provider, "synthetic-network-v1")
                      ),
                      "node_count": len(nodes), "edge_count": len(edges), "complete_for_scope": _complete(bundle)},
     }

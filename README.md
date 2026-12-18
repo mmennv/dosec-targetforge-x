@@ -35,6 +35,13 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
+## Phase 18 — Guarded network preflight
+
+**Live follow collection remains blocked.** Open Network Intelligence, select
+Live Followers or Live Following and review the proposed IDs-only request.
+A configured key cannot authorize a pilot. Stored snapshots and local imports
+remain offline. See the [contract audit and safety checks](docs/phase18.md).
+
 ## Phase 17 — Local x-cli files
 
 In **New Investigation**, enable **Import local x-cli files** for permitted

@@ -84,3 +84,13 @@ accounting. A composite key scopes each original BLOB and its three digests
 to the declared subject and content-derived snapshot. A normalized JSON
 report and its canonical digest are stored together. Loading replays the
 files and rejects drift before showing graphs or exports. No backfill.
+
+## Version 8 · one-page network pilot
+
+The network_attempts table reserves a unique subject and direction before HTTP.
+Its consent digest covers the exact proposed scope and review. Reserved, timed
+out and withheld attempts cannot be retried. Recorded responses reference the
+same investigation and network snapshot. A pilot receipt inside snapshot_json
+binds the profile evidence, endpoint, limit, review, request ID, charge, balance
+and outcome to replay. Legacy snapshots omit this field from serialization.
+Content investigations and local imports are never backfilled or reclassified.

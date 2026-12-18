@@ -344,8 +344,8 @@ class Repository:
                      "ON evidence(run_id, page_index) WHERE run_id IS NOT NULL")
         migrate_network(conn)
         migrate_imports(conn)
-        if version < 7:
-            conn.execute("PRAGMA user_version = 7")
+        if version < 8:
+            conn.execute("PRAGMA user_version = 8")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

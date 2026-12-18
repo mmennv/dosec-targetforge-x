@@ -195,7 +195,7 @@ def test_historical_migration_and_network_page(tmp_path, monkeypatch):
     if env.app.repository.get_investigation(SECOND) is None:
         pytest.skip("Second historical investigation unavailable")
     with sqlite3.connect(env.db_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (7,)
+        assert db.execute("PRAGMA user_version").fetchone() == (8,)
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
     at = _dashboard(env, monkeypatch)

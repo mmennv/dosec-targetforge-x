@@ -106,6 +106,19 @@ class Application:
         from .imports.store import ImportStore
         return ImportStore(self.repository)
 
+    def network_preflight(self, investigation_id, direction, limit):
+        from .network.pilot import preflight
+        return preflight(self, investigation_id, direction, limit)
+
+    def collect_network(self, investigation_id, direction, limit, *, approval):
+        from .providers.base import ProviderAccessBlocked
+        from .providers.xfetch_provider import XFetchProvider
+
+        provider = next((p for p in self.router.providers() if isinstance(p, XFetchProvider)), None)
+        if not provider:
+            raise ProviderAccessBlocked("No xfetch provider configured")
+        return provider.collect_follow_ids(self, investigation_id, direction, limit, approval=approval)
+
     def report(self, investigation_id: str) -> dict:
         return build_report(
             self.repository, self.evidence, self.router, investigation_id

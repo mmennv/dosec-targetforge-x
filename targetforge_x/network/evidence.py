@@ -64,7 +64,10 @@ def _coverage(chain: list[ListPage]) -> CoverageSummary:
 def capture(snapshot: NetworkSnapshot, responses: Iterable[bytes]) -> NetworkBundle:
     """Normalize explicitly scoped lists. An anonymous member never becomes a node."""
     snapshot = NetworkSnapshot.model_validate_json(snapshot.model_dump_json())
-    if snapshot.provider == "x-cli-import":
+    if snapshot.provider == "xfetch-api-v1":
+        from .xfetch import replay_page
+        parsed = [replay_page(snapshot, responses)]
+    elif snapshot.provider == "x-cli-import":
         from ..imports.lists import list_pages
         parsed = list_pages(snapshot, responses)
     else:

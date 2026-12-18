@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Optional
@@ -542,6 +543,48 @@ class XFetchProvider(XProvider):
     # ------------------------------------------------------------------
     # Provider contract
     # ------------------------------------------------------------------
+    def collect_follow_ids(self, app, iid, direction, limit, *, approval):
+        """One guarded physical GET. Never use the timeline retry or lookup path."""
+        from ..network.pilot import preflight
+        from ..network.storage import NetworkStore
+        from ..network.xfetch import response_bundle
+
+        plan = preflight(app, iid, direction, limit)
+        if (plan.blockers or approval != plan.fingerprint or not isinstance(approval, str)
+                or app.router.get(self.provider_id) is not self or self._base_url != DEFAULT_BASE_URL):
+            raise ProviderAccessBlocked("Follow request blocked or approval no longer matches")
+        store = NetworkStore(app.repository)
+        started = utc_now()
+        if not plan.review.expires_at or plan.review.expires_at <= started:
+            raise ProviderAccessBlocked("Follow review expired")
+        try:
+            store.reserve(plan, started)
+        except sqlite3.IntegrityError:
+            raise ProviderAccessBlocked("Duplicate network attempt") from None
+        try:
+            with httpx.Client(timeout=self._timeout, trust_env=False, follow_redirects=False,
+                              transport=httpx.HTTPTransport(retries=0, trust_env=False)) as client:
+                if plan.review.expires_at <= utc_now():
+                    store.failed(plan.fingerprint, "withheld")
+                    raise ProviderAccessBlocked("Review expired before dispatch")
+                response = client.get(plan.url, headers={"Authorization": f"Bearer {self._api_key}"})
+        except httpx.HTTPError as exc:
+            state = "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_error"
+            store.failed(plan.fingerprint, state)
+            raise ProviderUpstreamDown("Network attempt ended without a usable response. No retries.") from None
+        finished = utc_now()
+        raw = response.content
+        try:
+            decoded = json.dumps(json.loads(raw), ensure_ascii=False)
+        except (ValueError, RecursionError):
+            decoded = ""
+        if self._api_key.encode() in raw or self._api_key in decoded:
+            store.failed(plan.fingerprint, "withheld")
+            raise ProviderAccessBlocked("Credential echo withheld")
+        bundle = response_bundle(plan, started, finished, response.status_code, raw)
+        store.save(bundle)
+        return store.load(iid, bundle.snapshot.snapshot_id)
+
     def get_profile(self, username: str) -> ProfileFetch:
         if not self._active():
             raise ProviderAccessBlocked(self._blocked_reason())

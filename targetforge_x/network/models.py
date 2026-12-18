@@ -1,7 +1,7 @@
-"""Immutable contracts for a separate offline follow network. No transport."""
+"""Immutable contracts for the separate follow network."""
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 Key = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,96}$")]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -13,19 +13,49 @@ class NetworkModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
+class PilotReceipt(NetworkModel):
+    source_url: str
+    profile_evidence_id: Key
+    profile_content_sha256: Digest
+    consent_sha256: Digest
+    review_id: Key
+    limit: int = Field(ge=1, le=25)
+    max_charge: int = Field(ge=1, le=2)
+    http_status: int = Field(ge=100, le=599)
+    request_id: str | None = None
+    charged: int | None = Field(default=None, ge=0)
+    remaining: int | None = None
+    outcome: Literal["accepted", "http_error", "invalid_response", "over_limit", "over_budget"]
+
+
 class NetworkSnapshot(NetworkModel):
     investigation_id: Key
     snapshot_id: Key
     subject_id: Key
-    provider: Literal["synthetic-v1", "x-cli-import"] = "synthetic-v1"
-    version: Literal["network-v1", "x-cli-network-v1"] = "network-v1"
+    provider: Literal["synthetic-v1", "x-cli-import", "xfetch-api-v1"] = "synthetic-v1"
+    version: Literal["network-v1", "x-cli-network-v1", "xfetch-ids-v1"] = "network-v1"
     scope: tuple[tuple[Key, Direction], ...] = Field(min_length=1)
     started_at: AwareDatetime
     finished_at: AwareDatetime
+    pilot: PilotReceipt | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_snapshot(self, handler):
+        # Legacy network manifests and x-cli report hashes must remain byte compatible.
+        result = handler(self)
+        if self.pilot is None:
+            result.pop("pilot", None)
+        return result
 
     @model_validator(mode="after")
     def check_scope(self):
-        if self.provider == "x-cli-import":
+        if (self.pilot is not None) != (self.provider == "xfetch-api-v1"):
+            raise ValueError("Pilot receipt and provider mismatch")
+        if self.provider == "xfetch-api-v1":
+            if (self.version != "xfetch-ids-v1" or len(self.scope) != 1
+                    or not self.investigation_id.startswith("inv_")):
+                raise ValueError("Invalid pilot scope")
+        elif self.provider == "x-cli-import":
             if self.version != "x-cli-network-v1" or self.investigation_id != "import_" + self.subject_id:
                 raise ValueError("Invalid local import scope")
             if self.scope != tuple(sorted(self.scope)) or len(self.scope) > 4:
@@ -118,7 +148,7 @@ class NetworkBundle(NetworkModel):
 
 
 class NetworkBudget(NetworkModel):
-    """Future preflight only. Counts include lookups and each retry separately."""
+    """Physical and logical counters, independent of authorization."""
     logical_operations: int = Field(default=0, ge=0)
     http_attempts: int = Field(default=0, ge=0)
     pages: int = Field(default=0, ge=0)
@@ -131,10 +161,24 @@ class NetworkBudget(NetworkModel):
     maximum_possible_charge: int | None = Field(default=None, ge=0)
     recorded_credits: int | None = Field(default=None, ge=0)
 
+    @classmethod
+    def for_response(cls, bundle: NetworkBundle):
+        receipt = bundle.snapshot.pilot
+        if not receipt or len(bundle.pages) != 1:
+            raise ValueError("Expected a single recorded pilot response")
+        return cls(logical_operations=1, http_attempts=1, pages=1, max_attempts=1,
+                   members=bundle.coverage[0].returned, max_members=receipt.limit,
+                   credit_limit=2, maximum_possible_charge=receipt.max_charge,
+                   recorded_credits=receipt.charged)
+
     def blockers(self, *, authorized: bool = False, consent: bool = False) -> tuple[str, ...]:
         reasons = ["Live Follow Collection: DISABLED — not supported / not authorized"]
         if authorized is not True or consent is not True:
             reasons.append("Explicit consent and provider authorization required")
+        return (*reasons, *self.limit_blockers())
+
+    def limit_blockers(self) -> tuple[str, ...]:
+        reasons = []
         if self.maximum_possible_charge is None:
             reasons.append("Unbounded cost")
         elif self.maximum_possible_charge > self.credit_limit:

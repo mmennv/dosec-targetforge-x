@@ -1,1 +1,1 @@
-"""Offline, snapshot-scoped network analysis. No live provider or discovery."""
+"""Snapshot-scoped network analysis and a fail-closed single-page pilot."""
