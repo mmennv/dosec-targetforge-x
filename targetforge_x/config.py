@@ -49,7 +49,9 @@ class Settings:
     db_path: Path
     reports_dir: Path
     live_credit_budget: Optional[int] = None
-    live_max_requests: int = 2
+    # Profile (1) + five bounded dataset requests (posts/replies/followers/
+    # following/search) fits comfortably; pagination is still capped at 20.
+    live_max_requests: int = 20
     live_cooldown_seconds: int = 5
 
     @property
@@ -92,6 +94,6 @@ def get_settings(
         db_path=resolved_db,
         reports_dir=resolved_reports,
         live_credit_budget=_env_int("TARGETFORGE_CREDIT_BUDGET", None, minimum=0),
-        live_max_requests=_env_int("TARGETFORGE_MAX_REQUESTS", 2, minimum=1, maximum=20) or 2,
+        live_max_requests=_env_int("TARGETFORGE_MAX_REQUESTS", 20, minimum=1, maximum=20) or 20,
         live_cooldown_seconds=5 if cooldown is None else cooldown,
     )

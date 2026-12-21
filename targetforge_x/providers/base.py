@@ -165,6 +165,7 @@ class ProfileFetch(TFModel):
 
 class PostsFetch(TFModel):
     raw: RawResponse
+    dataset: str = "posts"
     request_cursor: str | None = Field(default=None, exclude=True, repr=False)
     source_cursor: str | None = Field(default=None, exclude=True, repr=False)
     error_code: str | None = None
@@ -172,6 +173,37 @@ class PostsFetch(TFModel):
     posts: list[Post] = Field(default_factory=list)
     next_cursor: Optional[str] = Field(default=None, exclude=True, repr=False)
     partial: bool = False
+
+
+class DatasetPage(TFModel):
+    """One raw response page for a non-post dataset (audience graph or search)."""
+
+    dataset: str
+    raw: RawResponse
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    request_cursor: str | None = Field(default=None, exclude=True, repr=False)
+    source_cursor: str | None = Field(default=None, exclude=True, repr=False)
+    error_code: str | None = None
+    available_count: int | None = Field(default=None, ge=0)
+    next_cursor: Optional[str] = Field(default=None, exclude=True, repr=False)
+    partial: bool = False
+    stop_reason: str | None = None
+
+
+class DatasetSummary(TFModel):
+    """Honest per-dataset outcome returned by a provider."""
+
+    dataset: str
+    status: str = "skipped"  # collected|empty|partial|failed|unavailable|skipped
+    requested_limit: int = 10
+    collected_count: int = 0
+    returned_count: int = 0
+    stop_reason: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    query: str | None = None
+    mode: str | None = None
+    items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PostFetch(TFModel):
@@ -197,6 +229,9 @@ class ProviderCollection(TFModel):
     profile_raw: RawResponse
     posts_raw: RawResponse | None = None  # single-page compatibility
     pages: list[PostsFetch] = Field(default_factory=list)
+    dataset_pages: list[DatasetPage] = Field(default_factory=list)
+    datasets: list[DatasetSummary] = Field(default_factory=list)
+    dataset_limits: dict[str, int] = Field(default_factory=dict)
     stop_reason: str | None = None
     error_code: str | None = None
     next_cursor: Optional[str] = Field(default=None, exclude=True, repr=False)
@@ -280,7 +315,8 @@ class XProvider(ABC):
         """Describe the source, retrieval time and hash of a raw payload."""
 
     def collect_username(
-        self, username: str, limit: int = 10, *, max_requests: int | None = None
+        self, username: str, limit: int = 10, *, max_requests: int | None = None,
+        dataset_limits: dict[str, int] | None = None,
     ) -> ProviderCollection:
         """Default orchestration for providers that support profile + posts.
 

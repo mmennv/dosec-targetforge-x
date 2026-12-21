@@ -255,6 +255,8 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "profile_entities_json": "TEXT NOT NULL DEFAULT '{}'",
     },
     "findings": {"verified_at": "TEXT"},
+    "investigations": {"dataset_limits_json": "TEXT NOT NULL DEFAULT '{}'"},
+    "collection_runs": {"datasets_json": "TEXT NOT NULL DEFAULT '[]'"},
     "posts": {
         "text_source": "TEXT",
         "references_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -366,13 +368,13 @@ class Repository:
         def _do(c: sqlite3.Connection) -> None:
             c.execute(
                 """INSERT INTO investigations
-                   (investigation_id, target_username, target_url, requested_limit, scope, status,
-                    provider, created_at, completed_at, notes_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (investigation_id, target_username, target_url, requested_limit, dataset_limits_json,
+                    scope, status, provider, created_at, completed_at, notes_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     inv.investigation_id, inv.target_username, inv.target_url, inv.requested_limit,
-                    inv.scope, inv.status.value, inv.provider, _iso(inv.created_at),
-                    _iso(inv.completed_at), _json(inv.notes),
+                    _json(inv.dataset_limits), inv.scope, inv.status.value, inv.provider,
+                    _iso(inv.created_at), _iso(inv.completed_at), _json(inv.notes),
                 ),
             )
 
@@ -434,6 +436,7 @@ class Repository:
             target_username=row["target_username"],
             target_url=row["target_url"],
             requested_limit=row["requested_limit"],
+            dataset_limits=_loads(row["dataset_limits_json"], {}) if "dataset_limits_json" in row.keys() else {},
             scope=row["scope"],
             status=InvestigationStatus(row["status"]),
             provider=row["provider"],
@@ -456,19 +459,20 @@ class Repository:
                 """INSERT INTO collection_runs
                    (run_id, investigation_id, provider, status, error_code, error_message, started_at,
                     finished_at, requested_limit, accounts_collected, posts_collected,
-                    interactions_collected, evidence_collected, limitations_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    interactions_collected, evidence_collected, datasets_json, limitations_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(run_id) DO UPDATE SET
                     provider=excluded.provider, status=excluded.status, error_code=excluded.error_code,
                     error_message=excluded.error_message, finished_at=excluded.finished_at,
                     accounts_collected=excluded.accounts_collected, posts_collected=excluded.posts_collected,
                     interactions_collected=excluded.interactions_collected,
-                    evidence_collected=excluded.evidence_collected, limitations_json=excluded.limitations_json""",
+                    evidence_collected=excluded.evidence_collected, datasets_json=excluded.datasets_json,
+                    limitations_json=excluded.limitations_json""",
                 (
                     run.run_id, run.investigation_id, run.provider, run.status.value, run.error_code,
                     run.error_message, _iso(run.started_at), _iso(run.finished_at), run.requested_limit,
                     run.accounts_collected, run.posts_collected, run.interactions_collected,
-                    run.evidence_collected, _json(run.limitations),
+                    run.evidence_collected, _json(run.datasets), _json(run.limitations),
                 ),
             )
 
@@ -505,6 +509,7 @@ class Repository:
             posts_collected=row["posts_collected"],
             interactions_collected=row["interactions_collected"],
             evidence_collected=row["evidence_collected"],
+            datasets=_loads(row["datasets_json"], []) if "datasets_json" in row.keys() else [],
             limitations=_loads(row["limitations_json"], []),
         )
 

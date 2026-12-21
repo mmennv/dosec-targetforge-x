@@ -96,6 +96,43 @@ def continuous_pages(pages: list[PageTrace]) -> bool:
     return True
 
 
+def continuous_dataset_pages(pages: list[PageTrace]) -> bool:
+    """Validate one non-post dataset cursor chain (search may start new base queries)."""
+
+    if not pages:
+        return False
+    seen: set[str] = set()
+    previous: Optional[PageTrace] = None
+    for i, page in enumerate(pages):
+        if (not page.dataset or page.dataset != pages[0].dataset
+                or page.run_id != pages[0].run_id or page.index < 0
+                or (previous is not None and page.index <= previous.index)):
+            return False
+        if len(set(page.post_ids)) != len(page.post_ids):
+            return False
+        if i == 0:
+            if page.cursor_in_sha256 is not None:
+                return False
+        elif page.cursor_in_sha256 != (previous.cursor_out_sha256 if previous else None):
+            return False
+        token = page.cursor_out_sha256
+        if token:
+            if page.stop_reason == "exhausted":
+                return False
+            if token in seen and not (page.stop_reason == "cursor_cycle" or
+                                      page.error_code in {"cursor_stalled", "cursor_cycle"}):
+                return False
+            seen.add(token)
+        if page.error_code and page.stop_reason in {"requested_limit", "exhausted"}:
+            return False
+        if page.error_code and i < len(pages) - 1:
+            return False
+        if bool(page.stop_reason) != (i == len(pages) - 1):
+            return False
+        previous = page
+    return True
+
+
 def build_report(
     repository: Repository,
     evidence_manager: EvidenceManager,
@@ -140,18 +177,29 @@ def build_report(
     )
     verified = {r.evidence_id: r for r in evidence if r.evidence_id in valid_ids}
     run_pages: dict[str, list[PageTrace]] = {}
+    all_run_pages: dict[str, list[PageTrace]] = {}
+    dataset_pages_by_run: dict[str, dict[str, list[PageTrace]]] = {}
     for record in evidence:
         if record.page:
-            run_pages.setdefault(record.page.run_id, []).append(record.page)
+            all_run_pages.setdefault(record.page.run_id, []).append(record.page)
+            if record.page.dataset:
+                dataset_pages_by_run.setdefault(record.page.run_id, {}).setdefault(
+                    record.page.dataset, []
+                ).append(record.page)
+            else:
+                run_pages.setdefault(record.page.run_id, []).append(record.page)
     # Compare in both directions. Dropping every response of an earlier run
-    # otherwise removes it from run_pages and bypasses the continuity check.
+    # otherwise removes it from the page map and bypasses the continuity check.
     expected_counts = {run.run_id: run.evidence_collected for run in runs}
     invalid_refs |= any(
-        not continuous_pages(group) or expected_counts.get(key) != len(group)
-        for key, group in run_pages.items()
+        not continuous_pages(run_pages.get(key, []))
+        or any(not continuous_dataset_pages(group)
+               for group in dataset_pages_by_run.get(key, {}).values())
+        or expected_counts.get(key) != len(group)
+        for key, group in all_run_pages.items()
     )
     if not any(r.representation == "legacy_unknown" for r in evidence):
-        invalid_refs |= any(count and key not in run_pages for key, count in expected_counts.items())
+        invalid_refs |= any(count and key not in all_run_pages for key, count in expected_counts.items())
     for item in [*accounts, *posts]:
         source = verified.get(item.evidence_id)
         if (not source or not source.page or source.provider != item.provider
@@ -358,6 +406,10 @@ def build_report(
     latest_run = runs[-1] if runs else None
     counts = repository.counts(investigation_id)
     latest_pages = run_pages.get(latest_run.run_id, []) if latest_run else []
+    latest_dataset_pages = [
+        page for group in (dataset_pages_by_run.get(latest_run.run_id, {}).values()
+                           if latest_run else []) for page in group
+    ]
     latest_records = [r for r in evidence if r.page and latest_run and r.page.run_id == latest_run.run_id]
     latest_ids = {r.evidence_id for r in latest_records}
     latest_posts = {key for page in latest_pages for key in page.post_ids}
@@ -378,6 +430,16 @@ def build_report(
     ])
     has_live_profile = bool(accounts)
     has_live_posts = bool(posts)
+    requested_datasets = investigation.dataset_limits or {}
+    recorded_datasets = latest_run.datasets if latest_run is not None else []
+    datasets_complete = all(
+        any(
+            isinstance(item, dict) and item.get("dataset") == name
+            and item.get("status") in {"collected", "empty"}
+            for item in recorded_datasets
+        )
+        for name in requested_datasets
+    ) if requested_datasets else True
     is_complete = (
         investigation.status == InvestigationStatus.FULL_LIVE_SUCCESS
         and has_live_profile
@@ -388,6 +450,7 @@ def build_report(
         and len(latest_posts) == latest_run.posts_collected >= 2
         and latest_posts == {p.post_id for p in posts if p.evidence_id in latest_ids}
         and any(i.source_post_id and latest_ids.intersection(i.evidence_ids) for i in interactions)
+        and datasets_complete
         and all_valid
     )
 
@@ -529,6 +592,8 @@ def build_report(
         "collection": {
             "latest_run": runs_dump[-1] if runs_dump else None,
             "runs": runs_dump,
+            "datasets": recorded_datasets,
+            "datasets_requested": requested_datasets,
             "records_collected": counts,
             "credit_usage": credit_usage,
         },
@@ -536,16 +601,20 @@ def build_report(
             "requested_limit": investigation.requested_limit,
             "posts_retained": len(posts),
             "latest_run_id": latest_run.run_id if latest_run else None,
-            "retrieved_pages": len(latest_pages),
+            "retrieved_pages": len(latest_pages) + len(latest_dataset_pages),
             "post_pages": max(0, len(latest_pages) - 1),
-            "page_ids": [page.page_id for page in latest_pages],
+            "dataset_pages": len(latest_dataset_pages),
+            "page_ids": [page.page_id for page in [*latest_pages, *latest_dataset_pages]],
             "response_pages": [
-                {"page_id": r.page.page_id, "role": "profile" if r.page.index == 0 else "posts",
+                {"page_id": r.page.page_id,
+                 "role": "profile" if r.page.index == 0 else (r.page.dataset or "posts"),
                  "evidence_id": r.evidence_id, "available_posts": r.page.available_count,
                  "retained_posts": len(r.page.post_ids), "error_code": r.page.error_code}
                 for r in latest_records
             ],
-            "pages_with_errors": sum(bool(p.error_code) for p in latest_pages),
+            "pages_with_errors": sum(
+                bool(p.error_code) for p in [*latest_pages, *latest_dataset_pages]
+            ),
             "available_distinct_posts": len(latest_posts),
             "latest_target_authored_posts": len(target_posts) if not invalid_refs else None,
             "latest_unconfirmed_author_posts": len(unconfirmed) if not invalid_refs else None,

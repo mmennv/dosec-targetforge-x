@@ -333,6 +333,7 @@ class PageTrace(TFModel):
 
     run_id: str = Field(min_length=1)
     index: int = Field(ge=0)
+    dataset: Optional[str] = None
     cursor_in_sha256: Optional[str] = None
     cursor_out_sha256: Optional[str] = None
     source_cursor_sha256: Optional[str] = None
@@ -390,6 +391,7 @@ class Investigation(TFModel):
     target_username: str
     target_url: Optional[str] = None
     requested_limit: int = Field(default=10, ge=1, le=100)
+    dataset_limits: dict[str, int] = Field(default_factory=dict)
     scope: Optional[str] = None
     status: InvestigationStatus = InvestigationStatus.CREATED
     provider: Optional[str] = None
@@ -412,6 +414,7 @@ class CollectionRun(TFModel):
     posts_collected: int = 0
     interactions_collected: int = 0
     evidence_collected: int = 0
+    datasets: list[dict[str, Any]] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
 
 

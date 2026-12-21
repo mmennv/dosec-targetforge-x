@@ -19,11 +19,39 @@ import {
 } from "../components/ui";
 
 const DEPTH_TIERS = [
-  { label: "Light", limit: 5, detail: "5 posts" },
-  { label: "Medium", limit: 10, detail: "10 posts" },
-  { label: "Recommended", limit: 25, detail: "25 posts" },
-  { label: "Deep", limit: 50, detail: "50 posts" },
+  { label: "Light", limit: 5, detail: "5 per dataset" },
+  { label: "Medium", limit: 10, detail: "10 per dataset" },
+  { label: "Recommended", limit: 25, detail: "25 per dataset" },
+  { label: "Deep", limit: 50, detail: "50 per dataset" },
 ];
+
+const COLLECTION_DATASETS = [
+  {
+    name: "posts",
+    label: "Posts",
+    detail: "Recent timeline posts authored by the target.",
+  },
+  {
+    name: "replies",
+    label: "Replies",
+    detail: "Recent replies authored by the target.",
+  },
+  {
+    name: "followers",
+    label: "Followers",
+    detail: "Public follower profiles, resolved via the target's numeric ID at run time.",
+  },
+  {
+    name: "following",
+    label: "Following",
+    detail: "Public following profiles, resolved via the target's numeric ID at run time.",
+  },
+  {
+    name: "search",
+    label: "Recent Search",
+    detail: "Recent-only to:/@/from: base queries — historical monthly search is disabled.",
+  },
+] as const;
 
 export function NewInvestigation() {
   const navigate = useNavigate();
@@ -89,6 +117,15 @@ export function NewInvestigation() {
       const result = await api.createInvestigation({
         username: normalizedInput,
         limit,
+        // Request all five bounded datasets at the selected limit by default.
+        // Search is recent-only; historical chunks are disabled server-side.
+        dataset_limits: {
+          posts: limit,
+          replies: limit,
+          followers: limit,
+          following: limit,
+          search: limit,
+        },
         scope: scope.trim() || undefined,
         target_url: normalized?.canonical_profile_url,
         provider_id: providerId || undefined,
@@ -105,7 +142,8 @@ export function NewInvestigation() {
     }
   }
 
-  const canStart = Boolean(normalized?.normalized_username) && !preflightError && !submitting;
+  const validLimit = Number.isInteger(limit) && limit >= 1 && limit <= 100;
+  const canStart = Boolean(normalized?.normalized_username) && validLimit && !preflightError && !submitting;
 
   return (
     <div className="flex flex-col gap-4">
@@ -144,7 +182,7 @@ export function NewInvestigation() {
           </div>
 
           <div>
-            <SectionTitle label="Maximum Posts" sub="bounded collection depth" />
+            <SectionTitle label="Dataset Limits" sub="one bounded maximum shared by all five datasets" />
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
               {DEPTH_TIERS.map((tier) => (
                 <SelectChip
@@ -157,7 +195,7 @@ export function NewInvestigation() {
               ))}
             </div>
             <div className="mt-2 flex items-center gap-2 text-xs" style={{ color: "var(--color-muted)" }}>
-              Exact limit
+              Exact per-dataset limit
               <input
                 type="number"
                 min={1}
@@ -169,6 +207,32 @@ export function NewInvestigation() {
               />
               (1–100)
             </div>
+            <Card className="mt-3">
+              <div className="flex flex-col gap-1.5">
+                {COLLECTION_DATASETS.map((dataset) => (
+                  <div key={dataset.name}
+                    className="flex flex-wrap items-baseline justify-between gap-2 rounded-md px-3 py-2"
+                    style={{ background: "var(--color-card-alt)" }}>
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold" style={{ color: "var(--color-body)" }}>
+                        {dataset.label}
+                      </span>
+                      <span className="ml-2 text-xs" style={{ color: "var(--color-muted)" }}>
+                        {dataset.detail}
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs" style={{ color: "var(--color-accent)" }}>
+                      max {validLimit ? limit : "—"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 text-xs" style={{ color: "var(--color-muted)" }}>
+                All five datasets are requested at the selected limit. Each response returned by the
+                provider may consume additional credits; missing, empty or failed datasets are
+                recorded honestly rather than replaced with old data.
+              </p>
+            </Card>
           </div>
 
           <div>
@@ -276,7 +340,8 @@ export function NewInvestigation() {
                   disabled={!canStart}
                 />
                 I deliberately start a new live collection for @{normalized?.normalized_username ?? "…"}
-                with maximum {limit} posts
+                with maximum {limit} items each for posts, replies, followers, following and recent
+                search (historical search disabled)
               </label>
               <PrimaryButton onClick={startCollection} disabled={!canStart || !confirmed || submitting}>
                 {submitting ? "Starting…" : "Start Investigation"}

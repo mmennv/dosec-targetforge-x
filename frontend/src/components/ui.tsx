@@ -11,6 +11,12 @@ const STATUS_TONES: Record<string, { label: string; bg: string; fg: string }> = 
   FULL_LIVE_SUCCESS: { label: "Live success", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
   PARTIAL_LIVE_SUCCESS: { label: "Partial live", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },
   RUNNING: { label: "Running", bg: "var(--color-danger)", fg: "var(--color-danger-ink)" },
+  collected: { label: "Collected", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
+  empty: { label: "Empty", bg: "var(--color-info)", fg: "var(--color-info-ink)" },
+  partial: { label: "Partial", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },
+  failed: { label: "Failed", bg: "var(--color-bad)", fg: "var(--color-bad-ink)" },
+  unavailable: { label: "Unavailable", bg: "var(--color-bad)", fg: "var(--color-bad-ink)" },
+  skipped: { label: "Skipped", bg: "var(--color-card-alt)", fg: "var(--color-muted)" },
 };
 
 export function StatusPill({ status }: { status: string }) {

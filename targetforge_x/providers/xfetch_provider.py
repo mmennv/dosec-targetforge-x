@@ -11,7 +11,11 @@ facts on 2026-12-17 from the official docs and pricing page:
   ``GET /v1/users/{id}/tweets`` (1 base + 1 per item, paginated via
   ``meta.pagination.next_token``) with a fallback to the aggregate's
   ``recent_tweets`` when the timeline endpoint is unavailable,
-  ``GET /v1/tweets/{id}`` (flat 1 credit).
+  ``GET /v1/users/{id}/tweets/replies`` (authored replies, paginated),
+  ``GET /v1/users/{id}/followers`` and ``/following`` (``mode=profiles`` or
+  ``mode=ids``, paginated), ``GET /v1/search/recent`` (recent-only, paginated;
+  no historical monthly chunks), and ``GET /v1/tweets/{id}`` (flat 1 credit).
+  Numeric user IDs are resolved at run time from the username profile call.
 - Errors: ``invalid_api_key`` / ``revoked_api_key`` (401), ``insufficient_credits``
   (402), ``rate_limited`` (429), ``endpoint_not_found`` (404),
   ``internal_error`` (500), ``service_unavailable`` (503).
@@ -38,6 +42,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Optional
 from urllib.parse import quote
@@ -58,12 +63,17 @@ from ..models import (
     utc_now,
 )
 from .base import (
+    DatasetPage,
+    DatasetSummary,
     NormalizedBundle,
+    Pagination,
     PostFetch,
     PostsFetch,
     ProfileFetch,
+    ProviderCollection,
     Provenance,
     ProviderAccessBlocked,
+    ProviderError,
     ProviderMalformedResponse,
     ProviderNotFound,
     ProviderRateLimited,
@@ -76,7 +86,21 @@ from .base import (
 DEFAULT_BASE_URL = "https://api.xfetch.io/v1"
 ENV_API_KEY = "XFETCH_API_KEY"
 ENV_BASE_URL = "XFETCH_BASE_URL"
-MAX_ATTEMPTS = 3
+# One physical attempt per logical request: no retry storms around failures or
+# rate limits. Callers decide explicitly whether a later request is allowed.
+MAX_ATTEMPTS = 1
+DATASETS = ("posts", "replies", "followers", "following", "search")
+ABORT_DATASET_CODES = {"rate_limited", "access_blocked", "invalid_api_key", "insufficient_credits"}
+ACTIVE_CAPABILITIES = {
+    CapabilityName.PROFILE,
+    CapabilityName.POSTS,
+    CapabilityName.POST_LOOKUP,
+    CapabilityName.INTERACTIONS,
+    CapabilityName.MEDIA,
+    CapabilityName.PUBLIC_METRICS,
+    CapabilityName.REPLIES,
+    CapabilityName.SEARCH,
+}
 
 CAPABILITY_REASONS = {
     CapabilityName.PROFILE: (
@@ -95,8 +119,10 @@ CAPABILITY_REASONS = {
     CapabilityName.PUBLIC_METRICS: (
         "like/retweet/reply/quote/bookmark/view counts where the source returns them."
     ),
-    CapabilityName.REPLIES: "GET /v1/users/{id}/tweets/replies includes reply posts.",
-    CapabilityName.SEARCH: "The /v1/search/recent endpoint is not exposed by the XProvider contract.",
+    CapabilityName.REPLIES: "GET /v1/users/{id}/tweets/replies (1 base + 1 per item; next_token pagination).",
+    CapabilityName.SEARCH: (
+        "GET /v1/search/recent (1 base + 1 per item; recent-only, no historical chunks; next_token pagination)."
+    ),
 }
 
 INTERACTIONS = [
@@ -319,6 +345,40 @@ def post_from_xfetch_tweet(
     )
 
 
+def _compact_user(user: dict[str, Any], account: Account, row_id: str) -> dict[str, Any]:
+    return {
+        "id": row_id,
+        "username": account.username,
+        "name": account.display_name,
+        "description": account.bio,
+        "verified": account.verified,
+        "protected": account.protected,
+        "profile_image_url": account.profile_image_url,
+        "created_at": account.created_at.isoformat() if account.created_at else None,
+        "metrics": dict(account.metrics),
+        "url": account.source_url,
+    }
+
+
+def _compact_post(post: Post) -> dict[str, Any]:
+    return {
+        "id": post.post_id,
+        "post_id": post.post_id,
+        "text": post.text,
+        "author_id": post.author_account_id,
+        "author_username": post.author_username,
+        "created_at": post.created_at.isoformat() if post.created_at else None,
+        "lang": post.lang,
+        "conversation_id": post.conversation_id,
+        "metrics": dict(post.metrics),
+        "in_reply_to_post_id": post.in_reply_to_post_id,
+        "quoted_post_id": post.quoted_post_id,
+        "reposted_post_id": post.reposted_post_id,
+        "is_reply": bool(post.in_reply_to_post_id),
+        "canonical_url": post.canonical_url,
+    }
+
+
 def _error_for(raw: RawResponse, body: dict[str, Any]) -> Any:
     code = body.get("code") if isinstance(body, dict) else None
     message = body.get("message") if isinstance(body, dict) else ""
@@ -398,29 +458,13 @@ class XFetchProvider(XProvider):
         caps = [
             capability(
                 name,
-                supported=bool(active and name in {
-                    CapabilityName.PROFILE, CapabilityName.POSTS, CapabilityName.POST_LOOKUP,
-                    CapabilityName.INTERACTIONS, CapabilityName.MEDIA,
-                    CapabilityName.PUBLIC_METRICS, CapabilityName.REPLIES,
-                }),
-                permitted=bool(active and name in {
-                    CapabilityName.PROFILE, CapabilityName.POSTS, CapabilityName.POST_LOOKUP,
-                    CapabilityName.INTERACTIONS, CapabilityName.MEDIA,
-                    CapabilityName.PUBLIC_METRICS, CapabilityName.REPLIES,
-                }),
+                supported=bool(active and name in ACTIVE_CAPABILITIES),
+                permitted=bool(active and name in ACTIVE_CAPABILITIES),
                 documented=True,
-                zero_cost=bool(active and name in {
-                    CapabilityName.PROFILE, CapabilityName.POSTS, CapabilityName.POST_LOOKUP,
-                    CapabilityName.INTERACTIONS, CapabilityName.MEDIA,
-                    CapabilityName.PUBLIC_METRICS, CapabilityName.REPLIES,
-                }),
+                zero_cost=bool(active and name in ACTIVE_CAPABILITIES),
                 reason=(
                     f"{CAPABILITY_REASONS[name]} Active with the configured xfetch key."
-                    if active and name in {
-                        CapabilityName.PROFILE, CapabilityName.POSTS, CapabilityName.POST_LOOKUP,
-                        CapabilityName.INTERACTIONS, CapabilityName.MEDIA,
-                        CapabilityName.PUBLIC_METRICS, CapabilityName.REPLIES,
-                    }
+                    if active and name in ACTIVE_CAPABILITIES
                     else f"{CAPABILITY_REASONS[name]} BLOCKED: {self._blocked_reason()}"
                 ),
             )
@@ -441,7 +485,10 @@ class XFetchProvider(XProvider):
                     else "No live collection is advertised without XFETCH_API_KEY."
                 ),
                 "Bounded usage: no auto top-ups, no plan changes, no paid operations. Free credits are "
-                "spent per response (profile 1; timeline 1 base + 1 per post).",
+                "spent per response (1 base + 1 per returned item per response; post lookup 1).",
+                "When explicitly requested, collection covers five bounded datasets: posts, replies, "
+                "followers, following and recent-only search. Numeric IDs are resolved at run time, "
+                "never hardcoded; historical monthly search chunks remain disabled.",
             ],
             limitations=[self._blocked_reason()] if not active else [
                 "Third-party relay: response fidelity is limited to what xfetch normalizes; "
@@ -457,8 +504,8 @@ class XFetchProvider(XProvider):
                 status=ProviderStatus.AVAILABLE,
                 checked_at=utc_now(),
                 detail=(
-                    "xfetch key configured; profile, timeline and post lookup are available "
-                    "against the xfetch relay."
+                    "xfetch key configured; profile, timeline, replies, followers, following, "
+                    "recent-only search and post lookup are available against the xfetch relay."
                 ),
             )
         return ProviderHealth(
@@ -539,6 +586,493 @@ class XFetchProvider(XProvider):
                 if credits.get("remaining") is not None:
                     raw.request_metadata["credits_remaining"] = credits["remaining"]
         return raw
+
+    # ------------------------------------------------------------------
+    # Full username collection (profile + bounded datasets, sequential)
+    # ------------------------------------------------------------------
+    class _BudgetExhausted(Exception):
+        pass
+
+    @contextmanager
+    def _request_budget(self, max_requests: Optional[int]):
+        """Count every logical HTTP call, including mocked/test transports."""
+
+        used = {"count": 0}
+        had_instance_attr = "_request" in self.__dict__
+        original = self._request
+
+        def wrapped(path, *args, **kwargs):
+            if max_requests is not None and used["count"] >= max_requests:
+                raise XFetchProvider._BudgetExhausted()
+            used["count"] += 1
+            return original(path, *args, **kwargs)
+
+        self._request = wrapped
+        try:
+            yield used
+        finally:
+            if had_instance_attr:
+                self._request = original
+            else:
+                del self._request
+
+    @staticmethod
+    def _normalize_dataset_limits(
+        dataset_limits: dict[str, int], limit: int
+    ) -> dict[str, int]:
+        if not isinstance(dataset_limits, dict):
+            raise ValueError("dataset_limits must be a mapping of dataset names to limits")
+        unknown = sorted(set(dataset_limits) - set(DATASETS))
+        if unknown:
+            raise ValueError(f"Unsupported dataset(s): {', '.join(unknown)}")
+        normalized: dict[str, int] = {}
+        for name in DATASETS:
+            if name not in dataset_limits:
+                continue
+            value = dataset_limits[name]
+            if type(value) is not int or not 1 <= value <= 100:
+                raise ValueError(f"Dataset limit for {name} must be an integer between 1 and 100")
+            normalized[name] = value
+        if not normalized:
+            raise ValueError("dataset_limits must request at least one dataset")
+        return normalized
+
+    @staticmethod
+    def _dataset_status(collected: int, failure: Optional[str]) -> str:
+        if failure == "request_budget_exhausted":
+            return "partial" if collected else "skipped"
+        if failure:
+            return "partial" if collected else "failed"
+        return "collected" if collected else "empty"
+
+    @staticmethod
+    def _failure_message(exc: BaseException) -> str:
+        if isinstance(exc, ProviderError):
+            return exc.message or exc.code
+        return f"{type(exc).__name__}: {exc}"
+
+    def _collect_post_pages(
+        self, dataset: str, username: str, limit: int
+    ) -> tuple[list[PostsFetch], list[Post], str, Optional[str], Optional[str]]:
+        """Collect one paginated post-shaped dataset with a unique-ID bound."""
+
+        state = Pagination(limit)
+        pages: list[PostsFetch] = []
+        distinct: dict[str, Post] = {}
+        captures: set[str] = set()
+        cursor: Optional[str] = None
+        stop: Optional[str] = None
+        failure: Optional[str] = None
+        message: Optional[str] = None
+
+        def fetch(cursor_value: Optional[str]) -> PostsFetch:
+            if dataset == "replies":
+                return self.get_replies(username, limit=limit, cursor=cursor_value)
+            return self.get_posts(username, limit=limit, cursor=cursor_value)
+
+        while not stop:
+            try:
+                page = fetch(cursor)
+            except XFetchProvider._BudgetExhausted:
+                failure, stop = "request_budget_exhausted", "page_limit"
+                message = "Request budget exhausted before the next page was requested."
+                break
+            except (ProviderError, OSError, httpx.TransportError) as exc:
+                failure = exc.code if isinstance(exc, ProviderError) else "transport_error"
+                message = self._failure_message(exc)
+                if (isinstance(exc, ProviderError) and isinstance(exc.response, RawResponse)):
+                    pages.append(PostsFetch(
+                        raw=exc.response, dataset=dataset, request_cursor=cursor,
+                        error_code=failure, partial=True,
+                    ))
+                stop = "page_error"
+                break
+            if page.raw.capture_id in captures:
+                failure, stop = "reused_response", "page_error"
+                message = "The provider returned a reused response capture."
+                break
+            captures.add(page.raw.capture_id)
+            page.request_cursor = cursor
+            if dataset != "posts":
+                page.dataset = dataset
+            pages.append(page)
+            cursor = page.next_cursor
+            stop = state.accept([p.post_id for p in page.posts], cursor, page.partial)
+            for post in page.posts:
+                if post.post_id in state.ids:
+                    distinct.setdefault(post.post_id, post)
+            if page.error_code:
+                failure, stop = page.error_code, "page_error"
+            elif stop == "cursor_cycle":
+                failure = stop
+            elif stop in {"incomplete_page", "page_limit"}:
+                failure = stop
+        return pages, list(distinct.values()), stop or "exhausted", failure, message
+
+    def _collect_member_pages(
+        self, dataset: str, username: str, limit: int
+    ) -> tuple[list[DatasetPage], list[dict[str, Any]], str, Optional[str], Optional[str]]:
+        state = Pagination(limit)
+        pages: list[DatasetPage] = []
+        distinct: dict[str, dict[str, Any]] = {}
+        captures: set[str] = set()
+        cursor: Optional[str] = None
+        stop: Optional[str] = None
+        failure: Optional[str] = None
+        message: Optional[str] = None
+
+        def fetch(cursor_value: Optional[str]) -> DatasetPage:
+            # Ask only for the remaining unique items to avoid over-fetching
+            # (and over-paying) on later pages.
+            remaining = max(1, limit - len(state.ids))
+            if dataset == "followers":
+                return self.get_followers(
+                    username, limit=remaining, cursor=cursor_value, mode="profiles"
+                )
+            return self.get_following(
+                username, limit=remaining, cursor=cursor_value, mode="profiles"
+            )
+
+        while not stop:
+            try:
+                page = fetch(cursor)
+            except XFetchProvider._BudgetExhausted:
+                failure, stop = "request_budget_exhausted", "page_limit"
+                message = "Request budget exhausted before the next page was requested."
+                break
+            except (ProviderError, OSError, httpx.TransportError) as exc:
+                failure = exc.code if isinstance(exc, ProviderError) else "transport_error"
+                message = self._failure_message(exc)
+                if isinstance(exc, ProviderError) and isinstance(exc.response, RawResponse):
+                    pages.append(DatasetPage(
+                        dataset=dataset, raw=exc.response, request_cursor=cursor,
+                        error_code=failure, partial=True,
+                    ))
+                stop = "page_error"
+                break
+            if page.raw.capture_id in captures:
+                failure, stop = "reused_response", "page_error"
+                message = "The provider returned a reused response capture."
+                break
+            captures.add(page.raw.capture_id)
+            page.request_cursor = cursor
+            pages.append(page)
+            cursor = page.next_cursor
+            stop = state.accept([item["id"] for item in page.items], cursor, page.partial)
+            for item in page.items:
+                if item["id"] in state.ids:
+                    distinct.setdefault(item["id"], item)
+            if page.error_code:
+                failure, stop = page.error_code, "page_error"
+            elif stop == "cursor_cycle":
+                failure = stop
+            elif stop in {"incomplete_page", "page_limit"}:
+                failure = stop
+        return pages, list(distinct.values()), stop or "exhausted", failure, message
+
+    def _collect_search_pages(
+        self, username: str, limit: int
+    ) -> tuple[list[DatasetPage], list[dict[str, Any]], str, Optional[str], Optional[str], list[str]]:
+        """Recent-only search over the three base queries from the reference tool.
+
+        No historical monthly ``since:``/``until:`` chunks are issued unless a
+        caller explicitly adds them in the future; here they are always disabled.
+        """
+
+        queries = [
+            f"to:{username}",
+            f"@{username}",
+            f"from:{username}",
+        ]
+        pages: list[DatasetPage] = []
+        distinct: dict[str, dict[str, Any]] = {}
+        executed: list[str] = []
+        captures: set[str] = set()
+        stop = "exhausted"
+        failure: Optional[str] = None
+        message: Optional[str] = None
+
+        for query in queries:
+            if failure or len(distinct) >= limit:
+                break
+            executed.append(query)
+            cursor: Optional[str] = None
+            seen_cursors: set[str] = set()
+            while len(distinct) < limit:
+                remaining = limit - len(distinct)
+                try:
+                    page = self.search_recent(query, limit=remaining, cursor=cursor)
+                except XFetchProvider._BudgetExhausted:
+                    failure, stop = "request_budget_exhausted", "page_limit"
+                    message = "Request budget exhausted before the next search page was requested."
+                    break
+                except (ProviderError, OSError, httpx.TransportError) as exc:
+                    failure = exc.code if isinstance(exc, ProviderError) else "transport_error"
+                    message = self._failure_message(exc)
+                    if isinstance(exc, ProviderError) and isinstance(exc.response, RawResponse):
+                        pages.append(DatasetPage(
+                            dataset="search", raw=exc.response, request_cursor=cursor,
+                            error_code=failure, partial=True,
+                        ))
+                    stop = "page_error"
+                    break
+                if page.raw.capture_id in captures:
+                    failure, stop = "reused_response", "page_error"
+                    message = "The provider returned a reused response capture."
+                    break
+                captures.add(page.raw.capture_id)
+                page.request_cursor = cursor
+                pages.append(page)
+                for item in page.items:
+                    if len(distinct) >= limit:
+                        break
+                    distinct.setdefault(item["id"], item)
+                if page.error_code:
+                    failure, stop = page.error_code, "page_error"
+                    break
+                cursor = page.next_cursor
+                if len(distinct) >= limit:
+                    stop = "requested_limit"
+                    break
+                if not cursor:
+                    stop = "exhausted"
+                    break
+                if cursor in seen_cursors:
+                    failure, stop = "cursor_cycle", "page_error"
+                    break
+                seen_cursors.add(cursor)
+                if page.partial and not cursor:
+                    failure, stop = "incomplete_page", "page_error"
+                    break
+        if len(distinct) >= limit:
+            stop = "requested_limit"
+        return pages, list(distinct.values()), stop, failure, message, executed
+
+    def _collect_datasets(
+        self, username: str, limit: int, *, max_requests: Optional[int],
+        dataset_limits: dict[str, int],
+    ) -> ProviderCollection:
+        requested = self._normalize_dataset_limits(dataset_limits, limit)
+        health = self.health()
+        if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
+            raise ProviderAccessBlocked(health.blocked_reason or health.detail)
+        allowed = {c.name for c in self.capabilities().capabilities
+                   if c.supported and c.permitted and c.documented and c.zero_cost}
+        if CapabilityName.PROFILE not in allowed:
+            raise ProviderAccessBlocked("Profile capability unavailable")
+
+        summaries: dict[str, DatasetSummary] = {}
+        dataset_pages: list[DatasetPage] = []
+        limitations: list[str] = []
+        pages: list[PostsFetch] = []
+        posts: list[Post] = []
+        posts_stop: Optional[str] = None
+        posts_error: Optional[str] = None
+
+        with self._request_budget(max_requests) as budget:
+            profile = self.get_profile(username)
+            if profile.account.protected:
+                raise ProviderAccessBlocked("Protected accounts are outside scope.")
+            if (not profile.account.username or
+                    profile.account.username.casefold() != username.casefold()):
+                raise ProviderMalformedResponse("Returned profile does not match the requested handle.")
+            abort_code: Optional[str] = None
+            abort_message: Optional[str] = None
+
+            for name in DATASETS:
+                if name not in requested:
+                    continue
+                requested_limit = requested[name]
+                if abort_code:
+                    summaries[name] = DatasetSummary(
+                        dataset=name, status="skipped", requested_limit=requested_limit,
+                        error_code=abort_code,
+                        error_message=f"Skipped after earlier {abort_code}: {abort_message}",
+                        stop_reason="aborted",
+                    )
+                    limitations.append(
+                        f"Dataset {name} was not collected: earlier dataset stopped with {abort_code}."
+                    )
+                    continue
+                if max_requests is not None and budget["count"] >= max_requests:
+                    summaries[name] = DatasetSummary(
+                        dataset=name, status="skipped", requested_limit=requested_limit,
+                        error_code="request_budget_exhausted",
+                        error_message=(
+                            f"Request budget of {max_requests} was exhausted before {name}."
+                        ),
+                        stop_reason="request_budget_exhausted",
+                    )
+                    limitations.append(
+                        f"Dataset {name} was skipped because the request limit of {max_requests} was reached."
+                    )
+                    continue
+
+                if name in {"posts", "replies"}:
+                    if CapabilityName.POSTS not in allowed or (
+                        name == "replies" and CapabilityName.REPLIES not in allowed
+                    ):
+                        summaries[name] = DatasetSummary(
+                            dataset=name, status="unavailable", requested_limit=requested_limit,
+                            error_code="not_supported",
+                            error_message=f"{name} capability is not permitted for this provider.",
+                        )
+                        limitations.append(f"Dataset {name} is unavailable for this provider.")
+                        continue
+                    collected_pages, collected_posts, stop, failure, message = (
+                        self._collect_post_pages(name, username, requested_limit)
+                    )
+                    items = [_compact_post(post) for post in collected_posts]
+                    if name == "posts":
+                        pages = collected_pages
+                        posts = collected_posts
+                        posts_stop = stop
+                        posts_error = failure
+                    else:
+                        for page in collected_pages:
+                            dataset_pages.append(DatasetPage(
+                                dataset="replies", raw=page.raw,
+                                items=[_compact_post(post) for post in page.posts],
+                                request_cursor=page.request_cursor,
+                                next_cursor=page.next_cursor,
+                                error_code=page.error_code,
+                                available_count=page.available_count,
+                                partial=page.partial,
+                            ))
+                    status = self._dataset_status(len(collected_posts), failure)
+                    summaries[name] = DatasetSummary(
+                        dataset=name, status=status, requested_limit=requested_limit,
+                        collected_count=len(collected_posts),
+                        returned_count=sum(
+                            page.available_count if page.available_count is not None
+                            else len(page.posts) for page in collected_pages
+                        ),
+                        stop_reason=stop, error_code=failure, error_message=message, items=items,
+                    )
+                    if failure in ABORT_DATASET_CODES:
+                        abort_code, abort_message = failure, message
+                elif name in {"followers", "following"}:
+                    collected_pages, collected_items, stop, failure, message = (
+                        self._collect_member_pages(name, username, requested_limit)
+                    )
+                    dataset_pages.extend(collected_pages)
+                    status = self._dataset_status(len(collected_items), failure)
+                    summaries[name] = DatasetSummary(
+                        dataset=name, status=status, requested_limit=requested_limit,
+                        collected_count=len(collected_items),
+                        returned_count=sum(
+                            page.available_count if page.available_count is not None
+                            else len(page.items) for page in collected_pages
+                        ),
+                        stop_reason=stop, error_code=failure, error_message=message,
+                        mode="profiles", items=collected_items,
+                    )
+                    if failure in ABORT_DATASET_CODES:
+                        abort_code, abort_message = failure, message
+                elif name == "search":
+                    if CapabilityName.SEARCH not in allowed:
+                        summaries[name] = DatasetSummary(
+                            dataset=name, status="unavailable", requested_limit=requested_limit,
+                            error_code="not_supported",
+                            error_message="Search capability is not permitted for this provider.",
+                        )
+                        limitations.append("Dataset search is unavailable for this provider.")
+                        continue
+                    collected_pages, collected_items, stop, failure, message, executed = (
+                        self._collect_search_pages(username, requested_limit)
+                    )
+                    dataset_pages.extend(collected_pages)
+                    status = self._dataset_status(len(collected_items), failure)
+                    summaries[name] = DatasetSummary(
+                        dataset=name, status=status, requested_limit=requested_limit,
+                        collected_count=len(collected_items),
+                        returned_count=sum(
+                            page.available_count if page.available_count is not None
+                            else len(page.items) for page in collected_pages
+                        ),
+                        stop_reason=stop, error_code=failure, error_message=message,
+                        query=" | ".join(executed) if executed else None,
+                        mode="recent_only", items=collected_items,
+                    )
+                    limitations.append(
+                        "Search used recent-only base queries (to:/@/from:) for the target handle; "
+                        "historical monthly search chunks are disabled."
+                    )
+                    if failure in ABORT_DATASET_CODES:
+                        abort_code, abort_message = failure, message
+
+        # Ensure requested datasets always have an explicit, honest outcome.
+        for name in requested:
+            if name not in summaries:
+                summaries[name] = DatasetSummary(
+                    dataset=name, status="skipped", requested_limit=requested[name],
+                    error_code="not_collected", error_message="Dataset was not attempted.",
+                )
+
+        ordered = [summaries[name] for name in DATASETS if name in summaries]
+        failed_datasets = [
+            item for item in ordered if item.status not in {"collected", "empty"}
+        ]
+        for item in failed_datasets:
+            if item.dataset == "posts":
+                continue
+            detail = item.error_code or item.status
+            if item.error_message and item.error_message != detail:
+                detail = f"{detail} — {item.error_message}"
+            limitations.append(
+                f"Dataset {item.dataset}: {item.status} ({detail})."
+            )
+
+        supported: list[InteractionType] = []
+        try:
+            subject = next(iter(posts), None)
+            if subject and not posts_error and CapabilityName.INTERACTIONS in allowed:
+                supported = self.get_supported_interactions(subject.post_id)
+        except ProviderError:
+            supported = []
+
+        posts_partial = bool(posts_error) or posts_stop in {"page_limit", "cursor_cycle"}
+        partial = (
+            posts_partial
+            or bool(profile.raw.serialization)
+            or any(p.raw.serialization for p in pages)
+            or any(p.raw.serialization for p in dataset_pages)
+            or bool(failed_datasets)
+        )
+        return ProviderCollection(
+            provider=self.provider_id,
+            account=profile.account,
+            organizations=profile.organizations,
+            posts=posts,
+            profile_raw=profile.raw,
+            posts_raw=pages[0].raw if pages else None,
+            pages=pages,
+            dataset_pages=dataset_pages,
+            datasets=ordered,
+            dataset_limits=requested,
+            stop_reason=posts_stop,
+            error_code=posts_error,
+            partial=partial,
+            supported_interactions=supported,
+            limitations=limitations,
+        )
+
+    def collect_username(
+        self, username: str, limit: int = 10, *, max_requests: int | None = None,
+        dataset_limits: dict[str, int] | None = None,
+    ) -> ProviderCollection:
+        if not dataset_limits:
+            # Backward-compatible default: the verified profile + timeline flow.
+            return super().collect_username(username, limit=limit, max_requests=max_requests)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if max_requests is not None and (
+            type(max_requests) is not int or not 1 <= max_requests <= 100
+        ):
+            raise ValueError("max_requests must be between 1 and 100")
+        return self._collect_datasets(
+            username, limit, max_requests=max_requests, dataset_limits=dataset_limits
+        )
 
     # ------------------------------------------------------------------
     # Provider contract
@@ -711,6 +1245,234 @@ class XFetchProvider(XProvider):
             ),
             partial=partial or bool(next_token and next_token == cursor),
         )
+
+    def get_replies(
+        self, username: str, limit: int = 10, cursor: Optional[str] = None
+    ) -> PostsFetch:
+        """Return reply posts authored by the target using the resolved numeric ID."""
+
+        if not self._active():
+            raise ProviderAccessBlocked(self._blocked_reason())
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        user_id, lookup_meta = self._resolve_user_id(username)
+        account_hint = Account(
+            account_id=user_id, username=username, provider=self.provider_id,
+            source_url=f"https://x.com/{username}",
+        )
+        params: dict[str, Any] = {}
+        if cursor:
+            params["next_token"] = cursor
+        raw = self._request(f"/users/{user_id}/tweets/replies", params=params)
+        payload = json.loads(raw.body.decode("utf-8"))
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            error = ProviderMalformedResponse("xfetch replies response has no data list")
+            error.response = raw
+            raise error
+        posts, incomplete = self._page_posts(data, raw, account_hint, limit)
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        if meta.get("pagination") is not None and not isinstance(meta["pagination"], dict):
+            incomplete = True
+        pagination = meta.get("pagination") if isinstance(meta.get("pagination"), dict) else {}
+        next_token = pagination.get("next_token")
+        if next_token is not None and not isinstance(next_token, str):
+            next_token = None
+            incomplete = True
+        if lookup_meta:
+            raw.request_metadata["prerequisite_lookup"] = lookup_meta
+        raw.request_metadata["dataset"] = "replies"
+        raw.entity_refs = [f"post:x:{post.post_id}" for post in posts if post.post_id]
+        partial = incomplete or bool(next_token and len(posts) < limit)
+        return PostsFetch(
+            raw=raw,
+            dataset="replies",
+            request_cursor=cursor,
+            next_cursor=next_token,
+            available_count=len(data),
+            posts=posts,
+            error_code="cursor_stalled" if next_token and next_token == cursor else (
+                "incomplete_page" if incomplete else None
+            ),
+            partial=partial or bool(next_token and next_token == cursor),
+        )
+
+    def _member_page(
+        self,
+        dataset: str,
+        username: str,
+        limit: int,
+        cursor: Optional[str],
+        mode: str,
+    ) -> DatasetPage:
+        if dataset not in {"followers", "following"}:
+            raise ValueError("dataset must be followers or following")
+        if mode not in {"ids", "profiles"}:
+            raise ValueError("mode must be ids or profiles")
+        if not self._active():
+            raise ProviderAccessBlocked(self._blocked_reason())
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        user_id, lookup_meta = self._resolve_user_id(username)
+        params: dict[str, Any] = {"mode": mode, "limit": limit}
+        if cursor:
+            params["next_token"] = cursor
+        raw = self._request(f"/users/{user_id}/{dataset}", params=params)
+        payload = json.loads(raw.body.decode("utf-8"))
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            error = ProviderMalformedResponse(f"xfetch {dataset} response has no data list")
+            error.response = raw
+            raise error
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        incomplete = False
+        for row in data:
+            if not isinstance(row, dict):
+                incomplete = True
+                continue
+            row_id = _source_id(row.get("id"))
+            if not row_id:
+                incomplete = True
+                continue
+            if row_id in seen:
+                continue
+            if len(items) >= limit:
+                break
+            seen.add(row_id)
+            if mode == "ids" or set(row.keys()) == {"id"}:
+                if mode == "profiles":
+                    incomplete = True
+                items.append({"id": row_id})
+            else:
+                account = account_from_xfetch_user(
+                    row, provider=self.provider_id, collected_at=raw.fetched_at
+                )
+                items.append(_compact_user(row, account, row_id))
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        if meta.get("pagination") is not None and not isinstance(meta["pagination"], dict):
+            incomplete = True
+        pagination = meta.get("pagination") if isinstance(meta.get("pagination"), dict) else {}
+        next_token = pagination.get("next_token")
+        if next_token is not None and not isinstance(next_token, str):
+            next_token = None
+            incomplete = True
+        if lookup_meta:
+            raw.request_metadata["prerequisite_lookup"] = lookup_meta
+        raw.request_metadata["dataset"] = dataset
+        raw.request_metadata["follower_mode"] = mode
+        raw.entity_refs = [f"account:x:{item['id']}" for item in items]
+        partial = incomplete or bool(next_token and len(items) < limit)
+        return DatasetPage(
+            dataset=dataset,
+            raw=raw,
+            items=items,
+            request_cursor=cursor,
+            next_cursor=next_token,
+            available_count=len(data),
+            error_code="cursor_stalled" if next_token and next_token == cursor else (
+                "incomplete_page" if incomplete else None
+            ),
+            partial=partial or bool(next_token and next_token == cursor),
+        )
+
+    def get_followers(
+        self,
+        username: str,
+        limit: int = 10,
+        cursor: Optional[str] = None,
+        *,
+        mode: str = "profiles",
+    ) -> DatasetPage:
+        return self._member_page("followers", username, limit, cursor, mode)
+
+    def get_following(
+        self,
+        username: str,
+        limit: int = 10,
+        cursor: Optional[str] = None,
+        *,
+        mode: str = "profiles",
+    ) -> DatasetPage:
+        return self._member_page("following", username, limit, cursor, mode)
+
+    def search_recent(
+        self,
+        query: str,
+        limit: int = 10,
+        cursor: Optional[str] = None,
+        *,
+        sort_order: str = "recency",
+    ) -> DatasetPage:
+        """Recent search only (no historical date chunks or monthly windows)."""
+
+        if not self._active():
+            raise ProviderAccessBlocked(self._blocked_reason())
+        query = (query or "").strip()
+        if not query or len(query) > 512:
+            raise ValueError("query must be between 1 and 512 characters")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if sort_order not in {"recency", "relevancy"}:
+            raise ValueError("sort_order must be recency or relevancy")
+        params: dict[str, Any] = {
+            "query": query,
+            "sort_order": sort_order,
+            "limit": min(limit, 20),
+        }
+        if cursor:
+            params["next_token"] = cursor
+        raw = self._request("/search/recent", params=params)
+        payload = json.loads(raw.body.decode("utf-8"))
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            error = ProviderMalformedResponse("xfetch search response has no data list")
+            error.response = raw
+            raise error
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        incomplete = False
+        for row in data:
+            if not isinstance(row, dict) or not _source_id(row.get("id")):
+                incomplete = True
+                continue
+            post = post_from_xfetch_tweet(
+                row, provider=self.provider_id, collected_at=raw.fetched_at
+            )
+            if not post.post_id or post.post_id in seen:
+                continue
+            if len(items) >= limit:
+                break
+            seen.add(post.post_id)
+            items.append(_compact_post(post))
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        if meta.get("pagination") is not None and not isinstance(meta["pagination"], dict):
+            incomplete = True
+        pagination = meta.get("pagination") if isinstance(meta.get("pagination"), dict) else {}
+        next_token = pagination.get("next_token")
+        if next_token is not None and not isinstance(next_token, str):
+            next_token = None
+            incomplete = True
+        raw.request_metadata["dataset"] = "search"
+        raw.request_metadata["search_query"] = query
+        raw.request_metadata["search_sort_order"] = sort_order
+        raw.entity_refs = [f"post:x:{item['id']}" for item in items]
+        partial = incomplete or bool(next_token and len(items) < limit)
+        return DatasetPage(
+            dataset="search",
+            raw=raw,
+            items=items,
+            request_cursor=cursor,
+            next_cursor=next_token,
+            available_count=len(data),
+            error_code="cursor_stalled" if next_token and next_token == cursor else (
+                "incomplete_page" if incomplete else None
+            ),
+            partial=partial or bool(next_token and next_token == cursor),
+        )
+
+    # Alias used by callers that think of the endpoint by its search role.
+    get_search = search_recent
 
     def _posts_from_aggregate(
         self,

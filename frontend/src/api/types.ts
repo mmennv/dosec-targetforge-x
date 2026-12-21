@@ -65,6 +65,22 @@ export interface EvidenceIntegrity {
   evidence_count?: number;
 }
 
+export type DatasetName = "posts" | "replies" | "followers" | "following" | "search";
+
+export interface DatasetSummary {
+  dataset: string;
+  status: string;
+  requested_limit?: number;
+  collected_count?: number;
+  returned_count?: number;
+  stop_reason?: string | null;
+  error_code?: string | null;
+  error_message?: string | null;
+  query?: string | null;
+  mode?: string | null;
+  items?: Record<string, unknown>[];
+}
+
 export interface Report {
   investigation_id: string;
   investigation: Record<string, unknown>;
@@ -140,6 +156,13 @@ export interface ConversationBundle {
 }
 
 export interface Preflight {
+  collection_plan?: {
+    default_datasets: string[];
+    per_dataset_limit: number;
+    search_mode: string;
+    historical_search_enabled: boolean;
+    note: string;
+  };
   normalization: {
     normalized_username: string;
     canonical_profile_url: string;

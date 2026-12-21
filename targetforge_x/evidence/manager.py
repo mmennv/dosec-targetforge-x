@@ -49,9 +49,14 @@ def _extension_for(content_type: Optional[str]) -> str:
 
 
 def metadata_digest(record: EvidenceRecord) -> str:
-    return sha256_bytes(canonical_json_bytes(
-        record.model_dump(mode="json", exclude={"metadata_sha256"})
-    ))
+    data = record.model_dump(mode="json", exclude={"metadata_sha256"})
+    # ``PageTrace.dataset`` was added for full-dataset collection. Older pages
+    # have no dataset field; omit the None default so legacy metadata digests
+    # remain byte-for-byte reproducible.
+    page = data.get("page")
+    if isinstance(page, dict) and page.get("dataset") is None:
+        page.pop("dataset", None)
+    return sha256_bytes(canonical_json_bytes(data))
 
 
 def metadata_valid(record: EvidenceRecord) -> bool:
@@ -151,7 +156,8 @@ class EvidenceManager:
                     "parser", "limit", "kind", "page", "fixture", "test_only",
                     # Provider source-accounting metadata (never credentials):
                     "request_id", "attempts", "credits_charged", "credits_remaining",
-                    "prerequisite_lookup", "aggregate_fallback",
+                    "prerequisite_lookup", "aggregate_fallback", "dataset",
+                    "follower_mode", "search_query", "search_sort_order",
                 }
             },
             notes=notes or [],

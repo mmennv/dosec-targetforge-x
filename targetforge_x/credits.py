@@ -137,7 +137,8 @@ def estimate_collection_cost(
                 ),
                 "documented_billing": (
                     "When active: 1 base credit + 1 credit per returned item per response "
-                    "(profile aggregate and timeline)."
+                    "(profile aggregate, timeline, replies, followers, following and recent search; "
+                    "post lookup is 1 credit)."
                 ),
                 "reference_observation": last_xfetch,
                 "basis": [
@@ -156,12 +157,13 @@ def estimate_collection_cost(
             "uncertainty": (
                 "Exact credit consumption cannot be estimated before collection: xfetch bills "
                 "1 base credit + 1 credit per item returned in each response. The profile "
-                "aggregate response includes recent tweets and the timeline page size is "
-                "controlled by the source, not only by the requested post limit."
+                "aggregate response includes recent tweets and each dataset page size is "
+                "controlled by the source, not only by the requested limit."
             ),
             "documented_billing": (
                 "1 base credit + 1 credit per returned item per response "
-                "(profile aggregate and timeline); post lookup is 1 credit."
+                "(profile aggregate, timeline, replies, followers, following and recent search); "
+                "post lookup is 1 credit."
             ),
             "reference_observation": last_xfetch,
             "basis": [

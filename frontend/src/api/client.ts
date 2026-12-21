@@ -123,9 +123,11 @@ export const api = {
   createInvestigation: (payload: {
     username: string;
     limit: number;
+    dataset_limits?: Record<string, number>;
     target_url?: string;
     scope?: string;
     provider_id?: string;
+    idempotency_key?: string;
   }) =>
     request<import("./types").InvestigationOutcome>(
       "/api/v1/investigations",

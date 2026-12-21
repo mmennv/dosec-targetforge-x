@@ -91,6 +91,7 @@ class Application:
         scope: Optional[str] = None,
         provider_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        dataset_limits: Optional[dict[str, int]] = None,
     ) -> InvestigationOutcome:
         return self.collection.investigate(
             username,
@@ -99,6 +100,7 @@ class Application:
             scope=scope,
             provider_id=provider_id,
             idempotency_key=idempotency_key,
+            dataset_limits=dataset_limits,
         )
 
     @property
@@ -341,19 +343,31 @@ class Application:
             "balance_refreshed_by_network": False,
             "existing_investigations": existing_items,
             "same_username_reopen_available": bool(existing_items),
+            "collection_plan": {
+                "default_datasets": ["posts", "replies", "followers", "following", "search"],
+                "per_dataset_limit": limit,
+                "search_mode": "recent_only",
+                "historical_search_enabled": False,
+                "note": (
+                    "The dashboard requests all five bounded datasets at the selected limit by "
+                    "default. Search uses recent-only base queries; historical monthly chunks are "
+                    "disabled."
+                ),
+            },
             "permitted_scope": (
-                "Public X profile and recent public posts for the target handle only, through a "
-                "permitted provider (xfetch relay requires XFETCH_API_KEY). No private accounts, "
-                "no scraping/bypass, no unofficial mirrors, no paid operations. Data is collected "
-                "only after an explicit live-start action; reopening stored investigations never "
-                "calls a provider."
+                "Public X profile plus bounded public posts, replies, followers, following and "
+                "recent-only search for the target handle only, through a permitted provider "
+                "(xfetch relay requires XFETCH_API_KEY). No private accounts, no scraping/bypass, "
+                "no unofficial mirrors, no paid operations. Data is collected only after an "
+                "explicit live-start action; reopening stored investigations never calls a provider."
             ),
             "credit_warning": (
                 "Starting a live investigation can spend xfetch credits. The last recorded balance "
                 "is not refreshed online. When pricing depends on returned items the exact cost is "
                 "unknown before collection; the request limit and credit budget bound the request "
-                "count, not per-item charges. Duplicate live submissions are blocked by idempotency "
-                "key and cooldown."
+                "count, not per-item charges across the profile, posts, replies, followers, "
+                "following and search responses. Duplicate live submissions are blocked by "
+                "idempotency key and cooldown."
             ),
         }
 

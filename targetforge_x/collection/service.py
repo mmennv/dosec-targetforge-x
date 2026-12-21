@@ -32,6 +32,7 @@ from ..models import (
 )
 from ..models.entities import PageTrace, TFModel
 from ..providers.base import (
+    DatasetSummary,
     PostsFetch,
     ProviderCollection,
     ProviderError,
@@ -76,6 +77,10 @@ class InvestigationOutcome(TFModel):
     capability_matrix: list[ProviderCapabilityReport] = Field(default_factory=list)
 
 
+DATASET_NAMES = ("posts", "replies", "followers", "following", "search")
+DATASET_CLEAN_STATUSES = {"collected", "empty"}
+
+
 class CollectionService:
     """Creates investigations, attempts permitted collection and records status honestly."""
 
@@ -106,9 +111,11 @@ class CollectionService:
         scope: Optional[str] = None,
         provider_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        dataset_limits: Optional[dict[str, int]] = None,
     ) -> InvestigationOutcome:
         username = validate_username(target_username)
         limit = validate_limit(limit)
+        normalized_datasets = self._validate_dataset_limits(dataset_limits)
         if provider_id:
             try:
                 self.router.get(provider_id)
@@ -122,6 +129,7 @@ class CollectionService:
             target_username=username,
             target_url=normalize_target_url(target_url, username) or f"https://x.com/{username}",
             requested_limit=limit,
+            dataset_limits=normalized_datasets,
             scope=scope,
         )
         self.repo.create_investigation(investigation)
@@ -157,6 +165,25 @@ class CollectionService:
         return self._run_collection(
             investigation, provider_id=provider_id, max_requests=max_requests
         )
+
+    @staticmethod
+    def _validate_dataset_limits(dataset_limits: Optional[dict[str, int]]) -> dict[str, int]:
+        if dataset_limits is None:
+            return {}
+        if not isinstance(dataset_limits, dict):
+            raise ValueError("dataset_limits must be a mapping of dataset names to limits")
+        unknown = sorted(set(dataset_limits) - set(DATASET_NAMES))
+        if unknown:
+            raise ValueError(f"Unsupported dataset(s): {', '.join(str(item) for item in unknown)}")
+        normalized: dict[str, int] = {}
+        for name in DATASET_NAMES:
+            if name not in dataset_limits:
+                continue
+            value = dataset_limits[name]
+            if type(value) is not int or not 1 <= value <= 100:
+                raise ValueError(f"Dataset limit for {name} must be an integer between 1 and 100")
+            normalized[name] = value
+        return normalized
 
     # ------------------------------------------------------------------
     # Live-start guards (local only; no network and no credentials)
@@ -316,6 +343,8 @@ class CollectionService:
         for provider in candidates:
             try:
                 collect_kwargs = {"max_requests": max_requests} if max_requests is not None else {}
+                if investigation.dataset_limits:
+                    collect_kwargs["dataset_limits"] = dict(investigation.dataset_limits)
                 collection = provider.collect_username(
                     investigation.target_username, limit=investigation.requested_limit, **collect_kwargs
                 )
@@ -390,15 +419,145 @@ class CollectionService:
     # ------------------------------------------------------------------
     # Persistence of a successful collection
     # ------------------------------------------------------------------
+    @staticmethod
+    def _complete_dataset_summaries(
+        investigation: Investigation, collection: ProviderCollection
+    ) -> None:
+        requested = investigation.dataset_limits or {}
+        if not requested:
+            return
+        existing = {item.dataset for item in collection.datasets}
+        for name in DATASET_NAMES:
+            if name not in requested or name in existing:
+                continue
+            collection.datasets.append(DatasetSummary(
+                dataset=name, status="unavailable", requested_limit=requested[name],
+                error_code="not_collected",
+                error_message="The selected provider did not return this requested dataset.",
+            ))
+            collection.partial = True
+            collection.limitations.append(
+                f"Requested dataset {name} was not returned by provider {collection.provider}."
+            )
+
+    def _record_dataset_pages(
+        self, investigation: Investigation, provider: XProvider,
+        collection: ProviderCollection, run_id: str, rollback: ExitStack, *, start_index: int,
+    ) -> list[Any]:
+        pages = list(collection.dataset_pages)
+        if not pages:
+            return []
+        inv_id = investigation.investigation_id
+        captures = {collection.profile_raw.capture_id}
+        captures.update(page.raw.capture_id for page in collection.pages)
+        if not collection.pages and collection.posts_raw is not None:
+            captures.add(collection.posts_raw.capture_id)
+        last_position: dict[str, int] = {}
+        for position, page in enumerate(pages):
+            last_position[page.dataset] = position
+        expected_by_dataset: dict[str, Optional[str]] = {}
+        seen_by_dataset: dict[str, set[str]] = {}
+        records = []
+        for offset, page in enumerate(pages):
+            if page.dataset not in DATASET_NAMES or page.dataset == "posts":
+                raise ProviderMalformedResponse("Invalid dataset response label")
+            raw = page.raw
+            if not isinstance(raw, RawResponse) or not (raw.source_url or raw.endpoint):
+                raise ProviderMalformedResponse("Missing source attribution")
+            failed = bool(page.error_code and not page.items)
+            if not failed and (not raw.body or (raw.http_status is not None and
+                                               not 200 <= raw.http_status < 300)):
+                raise ProviderMalformedResponse("Invalid source response")
+            if raw.capture_id in captures:
+                raise ProviderMalformedResponse("A response cannot be reused as an extra page")
+            captures.add(raw.capture_id)
+            if raw.serialization:
+                collection.partial = True
+                collection.limitations.append("Parsed serialization only. Original bytes unavailable.")
+            expected = expected_by_dataset.get(page.dataset)
+            if page.request_cursor != expected:
+                raise ProviderMalformedResponse("Discontinuous dataset response sequence")
+            token = page.request_cursor if page.error_code == "cursor_stalled" else page.next_cursor
+            seen = seen_by_dataset.setdefault(page.dataset, set())
+            if token and token in seen:
+                page.error_code = page.error_code or "cursor_cycle"
+            last = offset == last_position[page.dataset]
+            if page.error_code and not last:
+                raise ProviderMalformedResponse("Response after terminal dataset page error")
+            if token:
+                seen.add(token)
+            expected_by_dataset[page.dataset] = token
+            if page.error_code:
+                collection.partial = True
+            if page.partial:
+                collection.partial = True
+            stop_reason = page.stop_reason
+            if not stop_reason:
+                if page.error_code:
+                    stop_reason = "page_error"
+                elif token:
+                    stop_reason = "requested_limit"
+                elif page.partial:
+                    stop_reason = "incomplete_page"
+                else:
+                    stop_reason = "exhausted"
+            trace = PageTrace(
+                run_id=run_id,
+                index=start_index + offset,
+                dataset=page.dataset,
+                cursor_in_sha256=cursor_hash(page.request_cursor),
+                cursor_out_sha256=cursor_hash(token),
+                error_code=page.error_code,
+                available_count=(
+                    page.available_count if page.available_count is not None
+                    else None if page.error_code else len(page.items)
+                ),
+                stop_reason=stop_reason if last else None,
+            )
+            if raw.entity_refs:
+                refs = list(raw.entity_refs)
+            elif page.dataset == "search":
+                refs = [f"post:x:{item.get('id')}" for item in page.items if item.get("id")]
+            else:
+                refs = [f"account:x:{item.get('id')}" for item in page.items if item.get("id")]
+            record = self.evidence.record_response(
+                investigation_id=inv_id, provider=provider.provider_id, raw=raw, page=trace,
+                persist=False, entity_refs=unique_strings(refs), missing_fields=[],
+            )
+            rollback.callback(self.evidence.resolve_path(record).unlink, missing_ok=True)
+            if not self.evidence.verify(record).valid:
+                raise EvidenceIntegrityError("Response verification failed")
+            records.append(record)
+        return records
+
     def _finalize_run(
         self, investigation: Investigation, provider: XProvider, collection: ProviderCollection,
         run: CollectionRun, counts: dict[str, int], conn: sqlite3.Connection,
     ) -> tuple[Investigation, CollectionRun]:
         has_account = counts.get("accounts", 0) > 0
         has_posts = counts.get("posts", 0) > 0
+        requested_datasets = investigation.dataset_limits or {}
+        missing_datasets = [
+            item for item in collection.datasets
+            if item.dataset in requested_datasets and item.status not in DATASET_CLEAN_STATUSES
+        ]
+        datasets_complete = (
+            all(
+                any(item.dataset == name and item.status in DATASET_CLEAN_STATUSES
+                    for item in collection.datasets)
+                for name in requested_datasets
+            )
+            if requested_datasets else True
+        )
         if collection.partial and collection.stop_reason:
             collection.limitations.append(f"Collection stopped at {collection.stop_reason}.")
-        if has_account and counts["posts"] >= 2 and counts["post_edges"] and not collection.partial:
+        for item in missing_datasets:
+            detail = item.error_code or item.status
+            collection.limitations.append(
+                f"Requested dataset {item.dataset} was not fully collected: {item.status} ({detail})."
+            )
+        if (has_account and counts["posts"] >= 2 and counts["post_edges"]
+                and not collection.partial and datasets_complete):
             status = CollectionStatus.FULL_LIVE_SUCCESS
             investigation_status = InvestigationStatus.FULL_LIVE_SUCCESS
             error_code = None
@@ -406,12 +565,24 @@ class CollectionService:
         elif has_account or has_posts:
             status = CollectionStatus.PARTIAL_LIVE_SUCCESS
             investigation_status = InvestigationStatus.PARTIAL_LIVE_SUCCESS
-            error_code = collection.error_code or "partial_collection"
-            error_message = (
-                "Only part of the required live dataset was collected. "
-                f"Retained {counts['posts']} distinct posts and "
-                f"{counts['evidence']} responses. See source and pagination limitations."
+            error_code = collection.error_code or (
+                "missing_datasets" if requested_datasets and not datasets_complete
+                else "partial_collection"
             )
+            if requested_datasets and not datasets_complete:
+                names = ", ".join(f"{item.dataset}={item.status}" for item in missing_datasets)
+                error_message = (
+                    "Only part of the requested live datasets was collected. "
+                    f"Missing or incomplete datasets: {names or 'requested dataset absent'}. "
+                    f"Retained {counts['posts']} distinct posts and "
+                    f"{counts['evidence']} responses. See source and pagination limitations."
+                )
+            else:
+                error_message = (
+                    "Only part of the required live dataset was collected. "
+                    f"Retained {counts['posts']} distinct posts and "
+                    f"{counts['evidence']} responses. See source and pagination limitations."
+                )
         else:
             status = CollectionStatus.FAILED
             investigation_status = InvestigationStatus.FAILED
@@ -437,6 +608,7 @@ class CollectionService:
                 "posts_collected": counts.get("posts", 0),
                 "interactions_collected": counts.get("interactions", 0),
                 "evidence_collected": counts.get("evidence", 0),
+                "datasets": [item.model_dump(mode="json") for item in collection.datasets],
                 "limitations": limitations,
             }
         )
@@ -465,6 +637,7 @@ class CollectionService:
         run_id: str, conn: sqlite3.Connection, rollback: ExitStack,
     ) -> dict[str, int]:
         inv_id = investigation.investigation_id
+        self._complete_dataset_summaries(investigation, collection)
         profile_raw = collection.profile_raw
         account = collection.account.model_copy(deep=True)
         if account.protected:
@@ -654,6 +827,9 @@ class CollectionService:
             if not self.evidence.verify(record).valid:
                 raise EvidenceIntegrityError("Response verification failed")
             records.append(record)
+        records.extend(self._record_dataset_pages(
+            investigation, provider, collection, run_id, rollback, start_index=len(traces)
+        ))
         findings = analyze_exposure(inv_id, [account], posts, organizations)
 
         for record in records:

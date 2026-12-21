@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Report } from "../api/types";
+import type { DatasetSummary, Report } from "../api/types";
 import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, SectionTitle, StatusPill, Timestamp } from "../components/ui";
 
 interface RunRow {
@@ -47,8 +47,16 @@ export function InvestigationDetail() {
   const integrity = report.evidence_integrity;
   const limitations = (report.limitations as string[]) ?? [];
   const runs = (collection.runs as RunRow[]) ?? [];
+  const datasets = (collection.datasets as DatasetSummary[] | undefined) ?? [];
+  const requestedDatasets =
+    (collection.datasets_requested as Record<string, number> | undefined) ?? {};
+  const datasetLimits =
+    (investigation.dataset_limits as Record<string, number> | undefined) ?? {};
   const target = String(investigation.target_username ?? "—");
   const status = report.report_status;
+  const datasetLimitText = Object.keys(datasetLimits).length > 0
+    ? Object.entries(datasetLimits).map(([name, value]) => `${name} ${value}`).join(" · ")
+    : "Legacy profile + posts only";
 
   const phases = [
     { label: "Scope stored", done: true, note: `@${target} · limit ${String(investigation.requested_limit ?? "—")}` },
@@ -120,12 +128,70 @@ export function InvestigationDetail() {
           </div>
 
           <div>
+            <SectionTitle label="Collected Datasets" sub="latest run — statuses exactly as stored" />
+            <Card>
+              {datasets.length === 0 ? (
+                <EmptyState
+                  title="No per-dataset collection plan recorded"
+                  note="This investigation used the legacy profile + posts collection path. Missing datasets are not fabricated or backfilled from old JSON."
+                />
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {datasets.map((dataset) => {
+                    const requested = dataset.requested_limit
+                      ?? requestedDatasets[dataset.dataset]
+                      ?? "—";
+                    const details = [
+                      dataset.stop_reason ? `stop: ${dataset.stop_reason}` : null,
+                      dataset.mode ? `mode: ${dataset.mode}` : null,
+                      dataset.query ? `query: ${dataset.query}` : null,
+                    ].filter(Boolean).join(" · ");
+                    return (
+                      <div key={dataset.dataset}
+                        className="rounded-md px-3 py-2"
+                        style={{ background: "var(--color-card-alt)" }}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="min-w-28 text-xs font-semibold capitalize"
+                            style={{ color: "var(--color-body)" }}>
+                            {dataset.dataset.replaceAll("_", " ")}
+                          </span>
+                          <StatusPill status={dataset.status} />
+                          <span className="ml-auto font-mono text-xs"
+                            style={{ color: "var(--color-ink)" }}>
+                            {dataset.collected_count ?? 0} collected / {requested} requested
+                          </span>
+                        </div>
+                        {(details || dataset.error_message || dataset.error_code) && (
+                          <div className="mt-1.5 text-xs" style={{ color: "var(--color-muted)" }}>
+                            {details}
+                            {dataset.error_code && (
+                              <span className="ml-2 font-mono" style={{ color: "var(--color-warn-ink)" }}>
+                                {dataset.error_code}
+                              </span>
+                            )}
+                            {dataset.error_message && (
+                              <div className="mt-0.5" style={{ color: "var(--color-subtle)" }}>
+                                {dataset.error_message}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          </div>
+
+          <div>
             <SectionTitle label="Stored Metadata" />
             <Card>
               <dl className="grid grid-cols-1 gap-x-6 md:grid-cols-2">
                 <KV label="Created"><Timestamp value={String(investigation.created_at ?? "")} /></KV>
                 <KV label="Completed"><Timestamp value={String(investigation.completed_at ?? "")} /></KV>
                 <KV label="Requested limit">{String(investigation.requested_limit ?? "—")}</KV>
+                <KV label="Dataset limits">{datasetLimitText}</KV>
                 <KV label="Provider">{String(investigation.provider ?? "—")}</KV>
                 <KV label="Status">{String(investigation.status ?? "—")}</KV>
                 <KV label="Complete for scope">{report.is_complete ? "Yes" : "No"}</KV>

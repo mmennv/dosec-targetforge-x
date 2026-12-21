@@ -19,6 +19,10 @@ from ..evidence.manager import EvidenceIntegrityError
 class InvestigationCreate(TFModel):
     username: str = Field(..., min_length=1, max_length=2048, description="Public X handle or profile URL")
     limit: int = Field(default=10, ge=1, le=100, description="Maximum posts requested")
+    dataset_limits: Optional[dict[str, int]] = Field(
+        default=None,
+        description="Optional bounded per-dataset limits (posts, replies, followers, following, search).",
+    )
     target_url: Optional[str] = Field(default=None, max_length=2048)
     scope: Optional[str] = Field(default=None, max_length=2000)
     provider_id: Optional[str] = Field(default=None, max_length=128)
@@ -86,6 +90,7 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
                 scope=payload.scope,
                 provider_id=payload.provider_id,
                 idempotency_key=payload.idempotency_key,
+                dataset_limits=payload.dataset_limits,
             )
         except LiveGuardError as exc:
             raise HTTPException(
