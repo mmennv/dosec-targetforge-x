@@ -49,8 +49,7 @@ class Settings:
     db_path: Path
     reports_dir: Path
     live_credit_budget: Optional[int] = None
-    # Profile (1) + five bounded dataset requests (posts/replies/followers/
-    # following/search) fits comfortably; pagination is still capped at 20.
+    # General ceiling. Bounded xfetch investigations further cap this at seven.
     live_max_requests: int = 20
     live_cooldown_seconds: int = 5
 

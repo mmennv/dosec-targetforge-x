@@ -16,7 +16,7 @@ from pydantic import Field
 from ..analysis.exposure import analyze_exposure
 from ..config import Settings
 from ..credits import estimate_collection_cost, evaluate_live_limits
-from ..evidence.hashing import cursor_hash, normalized_digest, response_id
+from ..evidence.hashing import canonical_json_bytes, cursor_hash, normalized_digest, response_id, sha256_bytes
 from ..evidence.manager import EvidenceIntegrityError, EvidenceManager
 from ..models import (
     Post,
@@ -77,8 +77,9 @@ class InvestigationOutcome(TFModel):
     capability_matrix: list[ProviderCapabilityReport] = Field(default_factory=list)
 
 
-DATASET_NAMES = ("posts", "replies", "followers", "following", "search")
-DATASET_CLEAN_STATUSES = {"collected", "empty"}
+DATASET_NAMES = ("profile", "posts", "replies", "followers", "following", "mentions", "media")
+DATASET_PAGES = {*DATASET_NAMES, "search", "followers_lookup", "following_lookup"}
+DATASET_CLEAN_STATUSES = {"completed", "collected", "empty"}
 
 
 class CollectionService:
@@ -116,6 +117,8 @@ class CollectionService:
         username = validate_username(target_username)
         limit = validate_limit(limit)
         normalized_datasets = self._validate_dataset_limits(dataset_limits)
+        if normalized_datasets and (limit > 10 or normalized_datasets.get("posts", limit) > limit):
+            raise ValueError("Bounded posts must fit the requested limit of at most ten")
         if provider_id:
             try:
                 self.router.get(provider_id)
@@ -172,6 +175,14 @@ class CollectionService:
             return {}
         if not isinstance(dataset_limits, dict):
             raise ValueError("dataset_limits must be a mapping of dataset names to limits")
+        dataset_limits = dict(dataset_limits)
+        # Previous clients sent a recent search scope instead of named derived datasets.
+        if "search" in dataset_limits:
+            search = dataset_limits.pop("search")
+            if type(search) is not int or not 1 <= search <= 10:
+                raise ValueError("Invalid search limit")
+            dataset_limits.setdefault("mentions", search)
+            dataset_limits.setdefault("media", search)
         unknown = sorted(set(dataset_limits) - set(DATASET_NAMES))
         if unknown:
             raise ValueError(f"Unsupported dataset(s): {', '.join(str(item) for item in unknown)}")
@@ -180,8 +191,8 @@ class CollectionService:
             if name not in dataset_limits:
                 continue
             value = dataset_limits[name]
-            if type(value) is not int or not 1 <= value <= 100:
-                raise ValueError(f"Dataset limit for {name} must be an integer between 1 and 100")
+            if type(value) is not int or not 1 <= value <= (1 if name == "profile" else 10):
+                raise ValueError(f"Invalid bounded dataset limit for {name}")
             normalized[name] = value
         return normalized
 
@@ -345,6 +356,8 @@ class CollectionService:
                 collect_kwargs = {"max_requests": max_requests} if max_requests is not None else {}
                 if investigation.dataset_limits:
                     collect_kwargs["dataset_limits"] = dict(investigation.dataset_limits)
+                    if provider.provider_id == "xfetch-api-v1":
+                        collect_kwargs["credit_budget"] = self.settings.live_credit_budget
                 collection = provider.collect_username(
                     investigation.target_username, limit=investigation.requested_limit, **collect_kwargs
                 )
@@ -389,6 +402,10 @@ class CollectionService:
                 "status": CollectionStatus.FAILED,
                 "error_code": next(iter(causes.values())).code if len(causes) == 1 else "all_providers_failed",
                 "error_message": message or "All providers failed",
+                "datasets": self._uncollected(
+                    investigation, next(iter(causes.values())).code,
+                    "rate_limited" if any(e.code == "rate_limited" for e in causes.values()) else "failed"
+                ) if causes else [],
                 "finished_at": finished,
                 "limitations": [message or "All providers failed"],
             }
@@ -459,7 +476,7 @@ class CollectionService:
         seen_by_dataset: dict[str, set[str]] = {}
         records = []
         for offset, page in enumerate(pages):
-            if page.dataset not in DATASET_NAMES or page.dataset == "posts":
+            if page.dataset not in DATASET_PAGES or page.dataset == "posts":
                 raise ProviderMalformedResponse("Invalid dataset response label")
             raw = page.raw
             if not isinstance(raw, RawResponse) or not (raw.source_url or raw.endpoint):
@@ -516,7 +533,7 @@ class CollectionService:
             )
             if raw.entity_refs:
                 refs = list(raw.entity_refs)
-            elif page.dataset == "search":
+            elif page.dataset in {"search", "mentions", "replies"}:
                 refs = [f"post:x:{item.get('id')}" for item in page.items if item.get("id")]
             else:
                 refs = [f"account:x:{item.get('id')}" for item in page.items if item.get("id")]
@@ -796,6 +813,22 @@ class CollectionService:
         interactions = derive_interactions([account], posts)
         by_ref = {edge.support_ref(): edge for edge in interactions}
         records = []
+        # Resolve only captures from this invocation. Bind the complete normalized
+        # dataset manifest to the profile evidence before writing any files.
+        manifest = None
+        if collection.datasets:
+            sources = [*responses, *(p.raw for p in collection.dataset_pages)]
+            ids = {raw.capture_id: response_id(inv_id, f"{run_id}:{index}")
+                   for index, raw in enumerate(sources)}
+            for dataset in collection.datasets:
+                for item in dataset.items:
+                    captures = item.pop("captures", [])
+                    if not captures or any(ref not in ids for ref in captures):
+                        raise ProviderMalformedResponse("Dataset has no same-run evidence")
+                    item["evidence_ids"] = [ids[ref] for ref in captures]
+            manifest = sha256_bytes(canonical_json_bytes(
+                [d.model_dump(mode="json") for d in collection.datasets]
+            ))
         for raw, trace, items in zip(responses, traces, observations, strict=True):
             eid = response_id(inv_id, trace.page_id)
             refs = ([account_node, *(organization_node_id(org.organization_id) for org in organizations)]
@@ -822,6 +855,7 @@ class CollectionService:
                 investigation_id=inv_id, provider=provider.provider_id, raw=raw, page=trace,
                 persist=False, entity_refs=unique_strings(refs), missing_fields=missing,
                 normalized_hashes=hashes, edge_sources=edge_sources,
+                dataset_digest=manifest if trace.index == 0 else None,
             )
             rollback.callback(self.evidence.resolve_path(record).unlink, missing_ok=True)
             if not self.evidence.verify(record).valid:
@@ -880,6 +914,14 @@ class CollectionService:
             return providers[0].provider_id
         return "none"
 
+    @staticmethod
+    def _uncollected(investigation, code, status):
+        return [
+            DatasetSummary(dataset=name, requested_limit=n, error_code=code,
+                           status=status if name == "profile" else "unavailable").model_dump(mode="json")
+            for name, n in investigation.dataset_limits.items()
+        ]
+
     def _finish_blocked(
         self, investigation: Investigation, run: CollectionRun, provider_label: str, message: str
     ) -> InvestigationOutcome:
@@ -889,6 +931,7 @@ class CollectionService:
                 "provider": provider_label,
                 "status": CollectionStatus.BLOCKED,
                 "error_code": "access_blocked",
+                "datasets": self._uncollected(investigation, "access_blocked", "unavailable"),
                 "error_message": message,
                 "finished_at": finished,
                 "limitations": [message],
@@ -933,6 +976,7 @@ class CollectionService:
                 "provider": provider_id,
                 "status": CollectionStatus.FAILED,
                 "error_code": "internal_error",
+                "datasets": self._uncollected(investigation, "internal_error", "failed"),
                 "error_message": message,
                 "finished_at": finished,
                 "limitations": [message],

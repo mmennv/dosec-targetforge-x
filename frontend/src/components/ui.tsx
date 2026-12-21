@@ -11,6 +11,8 @@ const STATUS_TONES: Record<string, { label: string; bg: string; fg: string }> = 
   FULL_LIVE_SUCCESS: { label: "Live success", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
   PARTIAL_LIVE_SUCCESS: { label: "Partial live", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },
   RUNNING: { label: "Running", bg: "var(--color-danger)", fg: "var(--color-danger-ink)" },
+  completed: { label: "Completed", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
+  rate_limited: { label: "Rate limited", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },
   collected: { label: "Collected", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
   empty: { label: "Empty", bg: "var(--color-info)", fg: "var(--color-info-ink)" },
   partial: { label: "Partial", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },

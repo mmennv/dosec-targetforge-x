@@ -21,36 +21,16 @@ import {
 const DEPTH_TIERS = [
   { label: "Light", limit: 5, detail: "5 per dataset" },
   { label: "Medium", limit: 10, detail: "10 per dataset" },
-  { label: "Recommended", limit: 25, detail: "25 per dataset" },
-  { label: "Deep", limit: 50, detail: "50 per dataset" },
 ];
 
 const COLLECTION_DATASETS = [
-  {
-    name: "posts",
-    label: "Posts",
-    detail: "Recent timeline posts authored by the target.",
-  },
-  {
-    name: "replies",
-    label: "Replies",
-    detail: "Recent replies authored by the target.",
-  },
-  {
-    name: "followers",
-    label: "Followers",
-    detail: "Public follower profiles, resolved via the target's numeric ID at run time.",
-  },
-  {
-    name: "following",
-    label: "Following",
-    detail: "Public following profiles, resolved via the target's numeric ID at run time.",
-  },
-  {
-    name: "search",
-    label: "Recent Search",
-    detail: "Recent-only to:/@/from: base queries — historical monthly search is disabled.",
-  },
+  { name: "profile", label: "Profile", detail: "Public handle and numeric ID from a fresh lookup." },
+  { name: "posts", label: "Posts", detail: "Recent results with a matching author ID." },
+  { name: "replies", label: "Replies", detail: "Authored and received, distinguished by source fields." },
+  { name: "followers", label: "Followers", detail: "Member IDs and available names. Requires scoped review." },
+  { name: "following", label: "Following", detail: "Member IDs and available names. Requires scoped review." },
+  { name: "mentions", label: "Mentions", detail: "Explicit incoming and outgoing entities." },
+  { name: "media", label: "Media", detail: "Post attachments and public URLs where supplied." },
 ] as const;
 
 export function NewInvestigation() {
@@ -71,15 +51,21 @@ export function NewInvestigation() {
 
   useEffect(() => {
     api.capabilities()
-      .then((body) => setCapabilities(body.providers))
+      .then((body) => {
+        setCapabilities(body.providers);
+        if (body.providers.some(item => item.provider_id === "xfetch-api-v1")) {
+          setProviderId("xfetch-api-v1");
+        }
+      })
       .catch(() => setCapabilities([]));
   }, []);
 
   const normalizedInput = username.trim();
   useEffect(() => {
+    setConfirmed(false);
     const value = normalizedInput;
     const id = ++requestRef.current;
-    if (!value || value.length < 2) {
+    if (!value || !Number.isInteger(limit) || limit < 1 || limit > 10) {
       setPreflight(null);
       setPreflightError(null);
       setPreflightLoading(false);
@@ -110,6 +96,7 @@ export function NewInvestigation() {
   const reusable = preflight?.same_username_reopen_available === true;
 
   async function startCollection() {
+    setConfirmed(false);
     setSubmitting(true);
     setSubmitError(null);
     setOutcome(null);
@@ -117,18 +104,12 @@ export function NewInvestigation() {
       const result = await api.createInvestigation({
         username: normalizedInput,
         limit,
-        // Request all five bounded datasets at the selected limit by default.
-        // Search is recent-only; historical chunks are disabled server-side.
-        dataset_limits: {
-          posts: limit,
-          replies: limit,
-          followers: limit,
-          following: limit,
-          search: limit,
-        },
+        idempotency_key: crypto.randomUUID(),
+        dataset_limits: Object.fromEntries(COLLECTION_DATASETS.map(({ name }) =>
+          [name, name === "profile" ? 1 : limit])),
         scope: scope.trim() || undefined,
         target_url: normalized?.canonical_profile_url,
-        provider_id: providerId || undefined,
+        provider_id: providerId || "xfetch-api-v1",
       });
       setOutcome(result);
       const investigationId = result.investigation?.investigation_id;
@@ -142,8 +123,10 @@ export function NewInvestigation() {
     }
   }
 
-  const validLimit = Number.isInteger(limit) && limit >= 1 && limit <= 100;
-  const canStart = Boolean(normalized?.normalized_username) && validLimit && !preflightError && !submitting;
+  const validLimit = Number.isInteger(limit) && limit >= 1 && limit <= 10;
+  const canStart = Boolean(normalized?.normalized_username) && validLimit &&
+    !preflightError && !submitting && !preflightLoading && preflight?.live_start_possible === true &&
+    preflight.provider_id === "xfetch-api-v1" && (!providerId || providerId === "xfetch-api-v1");
 
   return (
     <div className="flex flex-col gap-4">
@@ -182,7 +165,7 @@ export function NewInvestigation() {
           </div>
 
           <div>
-            <SectionTitle label="Dataset Limits" sub="one bounded maximum shared by all five datasets" />
+            <SectionTitle label="Dataset Limits" sub="one profile and up to ten items per dataset" />
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
               {DEPTH_TIERS.map((tier) => (
                 <SelectChip
@@ -199,13 +182,13 @@ export function NewInvestigation() {
               <input
                 type="number"
                 min={1}
-                max={100}
+                max={10}
                 value={limit}
                 onChange={(event) => setLimit(Number(event.target.value))}
                 className="w-20 rounded-md px-2 py-1"
                 style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
               />
-              (1–100)
+              (1–10)
             </div>
             <Card className="mt-3">
               <div className="flex flex-col gap-1.5">
@@ -222,15 +205,15 @@ export function NewInvestigation() {
                       </span>
                     </div>
                     <span className="font-mono text-xs" style={{ color: "var(--color-accent)" }}>
-                      max {validLimit ? limit : "—"}
+                      max {dataset.name === "profile" ? 1 : validLimit ? limit : "—"}
                     </span>
                   </div>
                 ))}
               </div>
               <p className="mt-2 text-xs" style={{ color: "var(--color-muted)" }}>
-                All five datasets are requested at the selected limit. Each response returned by the
-                provider may consume additional credits; missing, empty or failed datasets are
-                recorded honestly rather than replaced with old data.
+                Recent search is a sample. Replies, mentions and media may be incomplete.
+                Up to 3 requests and 23 credits without audience approval, or 7 requests and
+                49 credits with approval, at published rates. No retries or historical pages.
               </p>
             </Card>
           </div>
@@ -293,7 +276,7 @@ export function NewInvestigation() {
                   className="w-full rounded-md px-2 py-2 text-sm"
                   style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
                 >
-                  <option value="">Auto — first permitted provider</option>
+                  <option value="">Auto — xfetch</option>
                   {capabilities.map((cap) => (
                     <option key={cap.provider_id} value={cap.provider_id}>
                       {cap.provider_id} — {cap.status}
@@ -321,11 +304,8 @@ export function NewInvestigation() {
           <Card>
             <div className="rounded-md px-3 py-2 text-xs"
               style={{ background: "var(--color-canvas-deep)", color: "var(--color-muted)" }}>
-              A new live collection may consume provider credits and is subject to backend
-              guards: bounded request counts, per-username duplicate cooldown and an explicit
-              permitted provider. Without a permitted live provider the request is honestly
-              recorded as BLOCKED — it never fabricates data. Background queues are not
-              supported: every collection is explicitly initiated and confirmed.
+              Collection uses xfetch credits. Each run needs a fresh confirmation.
+              Duplicate submissions are blocked. Missing credentials disable the start button.
             </div>
             <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
               <label className="flex items-center gap-2 text-sm" style={{ color: "var(--color-body)" }}>
@@ -339,9 +319,8 @@ export function NewInvestigation() {
                   }}
                   disabled={!canStart}
                 />
-                I deliberately start a new live collection for @{normalized?.normalized_username ?? "…"}
-                with maximum {limit} items each for posts, replies, followers, following and recent
-                search (historical search disabled)
+                I deliberately start a new live collection for @{normalized?.normalized_username ?? "…"}{" "}
+                with up to {limit} items per dataset (public records only)
               </label>
               <PrimaryButton onClick={startCollection} disabled={!canStart || !confirmed || submitting}>
                 {submitting ? "Starting…" : "Start Investigation"}
@@ -385,7 +364,15 @@ export function NewInvestigation() {
                   <KV label="Canonical profile URL">
                     <span className="break-all">{normalized?.canonical_profile_url}</span>
                   </KV>
-                  <KV label="Cost estimate">{preflight.estimate?.label ?? "—"}</KV>
+                  <KV label="Published rate estimate">{3 + 2 * limit} credits for profile and searches,
+                    up to {9 + 4 * limit} with approved lists</KV>
+                  {!canStart && !submitting && !preflightLoading && (
+                    <KV label="Live collection">
+                      {!capabilities.some(c => c.provider_id === "xfetch-api-v1")
+                        ? "Unavailable — XFETCH_API_KEY is missing on the backend."
+                        : "Unavailable — check xfetch selection, permissions and local limits."}
+                    </KV>
+                  )}
                   <KV label="Recorded balance">
                     {preflight.last_known_balance?.credits_remaining ?? "—"} credits
                     (historical — never refreshed online)

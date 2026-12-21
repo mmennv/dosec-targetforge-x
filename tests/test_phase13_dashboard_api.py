@@ -969,6 +969,11 @@ def _mock_live_app(tmp_path, monkeypatch, *, cooldown: str = "60", max_requests:
 
     def mocked_request(path: str, params: Any = None, *args: Any, **kwargs: Any):
         calls.append((path, params))
+        if path.startswith("/users/by-username/"):
+            responses[:] = [
+                FakeResponse(200, {"data": data, "meta": {"credits": {"charged": cost, "remaining": 100}}})
+                for data, cost in [(user, 1), (timeline, 3), ([], 1)]
+            ]
         return _serve(provider, path, params, responses)
 
     provider._request = mocked_request

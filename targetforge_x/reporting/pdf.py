@@ -113,6 +113,9 @@ def write_pdf(report: dict[str, Any], path: str | Path) -> Path:
         f"evidence={counts.get('evidence', 0)}, graph nodes={metadata.get('node_count', 0)}, "
         f"graph edges={metadata.get('edge_count', 0)}."
     )
+    for dataset in report.get("collection", {}).get("datasets", []):
+        p(f"{dataset['dataset']} | {dataset['status']} | {dataset['collected_count']} collected "
+          f"of {dataset['requested_limit']} requested | {dataset.get('error_code') or 'within sample'}", small)
     p(report.get("source_attribution", {}).get("data_policy", ""), small)
     for provider in report.get("source_attribution", {}).get("providers", []):
         p(f"Provider {provider.get('provider_id')}: {provider.get('status')} | {provider.get('display_name')}", small)

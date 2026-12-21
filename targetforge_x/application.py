@@ -149,6 +149,7 @@ class Application:
         return {
             "investigation_id": investigation_id,
             "has_snapshots": bool(snapshots),
+            "sample_graph": self.report(investigation_id)["collection"].get("sample_graph"),
             "snapshots": snapshots,
             "comparison": comparison,
             "live_status": (
@@ -344,14 +345,16 @@ class Application:
             "existing_investigations": existing_items,
             "same_username_reopen_available": bool(existing_items),
             "collection_plan": {
-                "default_datasets": ["posts", "replies", "followers", "following", "search"],
-                "per_dataset_limit": limit,
+                "default_datasets": ["profile", "posts", "replies", "followers", "following", "mentions", "media"],
+                "per_dataset_limit": min(10, limit),
+                "max_requests": min(7, limits["effective_max_requests"]),
+                "max_credits_at_published_rates": min(9 + 4 * min(limit, 10), self.settings.live_credit_budget or 49),
+                "audience_review_required": True,
                 "search_mode": "recent_only",
                 "historical_search_enabled": False,
                 "note": (
-                    "The dashboard requests all five bounded datasets at the selected limit by "
-                    "default. Search uses recent-only base queries; historical monthly chunks are "
-                    "disabled."
+                    "One profile, two recent searches, and up to four reviewed audience reads. "
+                    "At most ten items per dataset. No historical search or retries."
                 ),
             },
             "permitted_scope": (

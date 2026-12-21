@@ -6,7 +6,7 @@ import { GraphView } from "../components/GraphView";
 import { Card, Chip, EmptyState, ErrorBox, Loading, MetricCard, SectionTitle, StatusPill } from "../components/ui";
 
 type Mode = "corrected" | "original" | "comparison";
-type Tab = "content" | "conversation" | "follow";
+type Tab = "content" | "conversation" | "follow" | "sample";
 
 export function NetworkIntelligence() {
   const { investigationId } = useParams();
@@ -26,6 +26,9 @@ export function NetworkIntelligence() {
     if (!investigationId) return;
     let cancelled = false;
     setLoading(true);
+    setGraph(null);
+    setComparison(null);
+    setTab("content");
     setError(null);
     Promise.all([
       api.graphComparison(investigationId).catch(() => null),
@@ -78,8 +81,7 @@ export function NetworkIntelligence() {
           Network Intelligence
         </h1>
         <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-          Three independent graph modes: content relationships, conversations, and the
-          follow network. Every edge carries evidence references — nothing is inferred.
+          Content, conversations, follow snapshots and verified recent observations are shown separately.
         </p>
       </header>
 
@@ -89,12 +91,16 @@ export function NetworkIntelligence() {
             ["content", "Content Graph"],
             ["conversation", "Conversation Graph"],
             ["follow", "Follow Network"],
+            ...(network?.sample_graph ? [["sample", "Recent observations"]] : []),
           ] as [Tab, string][]
         ).map(([key, label]) => (
           <Chip key={key} label={label} active={tab === key} onClick={() => setTab(key)} />
         ))}
       </div>
 
+      {tab === "sample" && Boolean(network?.sample_graph) && (
+        <GraphView graph={network?.sample_graph as GraphDocument} height={520} />
+      )}
       {tab === "content" && (
         <>
           <SectionTitle
@@ -193,8 +199,8 @@ export function NetworkIntelligence() {
             </div>
           ) : (
             <EmptyState
-              title="Follower member lists not collected"
-              note="No follow snapshots are stored for this investigation. A follower count of N never means N known follower identities — no synthetic edges are built from profile metrics."
+              title="No separate follow snapshots"
+              note="Bounded xfetch results appear in Recent observations when available. Profile totals cannot identify members."
             />
           )}
         </>

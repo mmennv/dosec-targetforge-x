@@ -7,10 +7,10 @@ from typing import Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from ..application import Application
-from ..collection.service import LiveGuardError
+from ..collection.service import DATASET_NAMES, LiveGuardError
 from ..config import APP_NAME, APP_VERSION, SCHEMA_VERSION
 from ..models.entities import TFModel
 from ..evidence.manager import EvidenceIntegrityError
@@ -18,10 +18,10 @@ from ..evidence.manager import EvidenceIntegrityError
 
 class InvestigationCreate(TFModel):
     username: str = Field(..., min_length=1, max_length=2048, description="Public X handle or profile URL")
-    limit: int = Field(default=10, ge=1, le=100, description="Maximum posts requested")
-    dataset_limits: Optional[dict[str, int]] = Field(
+    limit: StrictInt = Field(default=10, ge=1, le=100, description="Maximum posts requested")
+    dataset_limits: Optional[dict[str, StrictInt]] = Field(
         default=None,
-        description="Optional bounded per-dataset limits (posts, replies, followers, following, search).",
+        description="Profile (1), posts, replies, followers, following, mentions and media (1–10).",
     )
     target_url: Optional[str] = Field(default=None, max_length=2048)
     scope: Optional[str] = Field(default=None, max_length=2000)
@@ -83,14 +83,22 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
     def create_investigation(payload: InvestigationCreate, request: Request) -> dict[str, Any]:
         application = _app(request)
         try:
+            limits = payload.dataset_limits
+            selected = payload.provider_id
+            if selected in (None, "xfetch-api-v1") and any(
+                p.provider_id == "xfetch-api-v1" for p in application.router.providers()
+            ):
+                selected = "xfetch-api-v1"
+                if not limits:
+                    limits = {name: 1 if name == "profile" else payload.limit for name in DATASET_NAMES}
             outcome = application.investigate(
                 payload.username,
                 limit=payload.limit,
                 target_url=payload.target_url,
                 scope=payload.scope,
-                provider_id=payload.provider_id,
+                provider_id=selected,
                 idempotency_key=payload.idempotency_key,
-                dataset_limits=payload.dataset_limits,
+                dataset_limits=limits,
             )
         except LiveGuardError as exc:
             raise HTTPException(

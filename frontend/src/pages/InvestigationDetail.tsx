@@ -132,8 +132,8 @@ export function InvestigationDetail() {
             <Card>
               {datasets.length === 0 ? (
                 <EmptyState
-                  title="No per-dataset collection plan recorded"
-                  note="This investigation used the legacy profile + posts collection path. Missing datasets are not fabricated or backfilled from old JSON."
+                  title="No verified dataset details available"
+                  note="Check the latest run and evidence verification. Legacy investigations may only have profile and post records."
                 />
               ) : (
                 <div className="flex flex-col gap-2">
@@ -161,6 +161,26 @@ export function InvestigationDetail() {
                             {dataset.collected_count ?? 0} collected / {requested} requested
                           </span>
                         </div>
+                        {Boolean(dataset.items?.length) && (
+                          <details className="mt-2 text-xs">
+                            <summary className="cursor-pointer">Inspect records and evidence</summary>
+                            {dataset.items?.map((item, index) => (
+                              <dl key={index} className="my-2 border-t py-2">
+                                {Object.entries(item).map(([field, value]) => (
+                                  <div key={field} className="grid grid-cols-3 gap-2 py-0.5">
+                                    <dt className="break-words">{field.replaceAll("_", " ")}</dt>
+                                    <dd className="col-span-2 break-all" dir="auto">
+                                      {field === "url" && typeof value === "string" && /^https?:\/\//.test(value)
+                                        ? <a href={value} rel="noopener noreferrer" target="_blank">{value}</a>
+                                        : value == null ? "Unknown" : typeof value === "object"
+                                        ? JSON.stringify(value) : String(value)}
+                                    </dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            ))}
+                          </details>
+                        )}
                         {(details || dataset.error_message || dataset.error_code) && (
                           <div className="mt-1.5 text-xs" style={{ color: "var(--color-muted)" }}>
                             {details}

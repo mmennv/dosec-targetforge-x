@@ -104,6 +104,7 @@ class EvidenceManager:
         endpoint: Optional[str] = None,
         page: PageTrace | None = None,
         normalized_hashes: dict[str, str] | None = None,
+        dataset_digest: str | None = None,
         edge_sources: dict[str, list[str]] | None = None,
         persist: bool = True,
     ) -> EvidenceRecord:
@@ -162,6 +163,8 @@ class EvidenceManager:
             },
             notes=notes or [],
         )
+        if dataset_digest is not None:
+            record.request_metadata["datasets_sha256_v1"] = dataset_digest
         if normalized_hashes is not None:
             # Only the collection service may supply these, never transport metadata.
             record.request_metadata["normalized_sha256_v1"] = normalized_hashes
@@ -268,12 +271,21 @@ class EvidenceManager:
                 retained.setdefault(item.evidence_id, {})[key] = normalized_digest(item)
                 keys.add(key)
         checks = []
+        manifests = {
+            run.run_id: sha256_bytes(canonical_json_bytes(run.datasets))
+            for run in self.repo.list_collection_runs(investigation_id)
+        }
         for record in evidence:
             check = self.verify(record)
             checks.append(check)
             if record.representation != "legacy_unknown":
                 check.metadata_valid = metadata_valid(record)
             if not check.valid:
+                continue
+            manifest = record.request_metadata.get("datasets_sha256_v1")
+            if manifest is not None and (not record.page or manifests.get(record.page.run_id) != manifest):
+                check.valid = check.normalized_valid = False
+                check.reason = "Normalized dataset manifest SHA-256 mismatch"
                 continue
             unreadable = record.page and (accounts is None if record.page.index == 0 else posts is None)
             expected = record.request_metadata.get("normalized_sha256_v1")

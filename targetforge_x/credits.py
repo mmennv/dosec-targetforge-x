@@ -136,9 +136,8 @@ def estimate_collection_cost(
                     "reason, but no live collection can start."
                 ),
                 "documented_billing": (
-                    "When active: 1 base credit + 1 credit per returned item per response "
-                    "(profile aggregate, timeline, replies, followers, following and recent search; "
-                    "post lookup is 1 credit)."
+                    "Flat profile lookup 1 credit. Recent search and user batches cost 1 plus "
+                    "1 per result. Reviewed ID pages cost 1 plus 1 per 50 IDs."
                 ),
                 "reference_observation": last_xfetch,
                 "basis": [
@@ -155,15 +154,12 @@ def estimate_collection_cost(
             "requested_limit": limit,
             "depends_on_returned_items": True,
             "uncertainty": (
-                "Exact credit consumption cannot be estimated before collection: xfetch bills "
-                "1 base credit + 1 credit per item returned in each response. The profile "
-                "aggregate response includes recent tweets and each dataset page size is "
-                "controlled by the source, not only by the requested limit."
+                "Actual usage depends on returned records. The bounded workflow reserves "
+                "the published maximum per request. Legacy timeline page sizes vary."
             ),
             "documented_billing": (
-                "1 base credit + 1 credit per returned item per response "
-                "(profile aggregate, timeline, replies, followers, following and recent search); "
-                "post lookup is 1 credit."
+                "Flat profile lookup 1 credit. Recent search and batch enrichment cost "
+                "1 base credit + 1 credit per returned item. ID lists cost 1 plus 1 per 50 IDs."
             ),
             "reference_observation": last_xfetch,
             "basis": [

@@ -22,6 +22,7 @@ from ..collection.normalizer import (
 from ..config import APP_VERSION, SCHEMA_VERSION
 from ..evidence.manager import EvidenceManager
 from ..graph import build_graph
+from ..graph.datasets import sample_graph
 from ..models import (
     FindingClassification,
     InteractionType,
@@ -247,6 +248,16 @@ def build_report(
         origin = verified[edge.evidence_ids[0]].page
         if set(edge.evidence_ids) != support.get((origin.run_id, ref)):
             invalid_refs = True
+    # Only newly sealed manifests have per-row evidence references. Historical
+    # summaries remain distinct and cannot feed the bounded sample graph.
+    for run in runs:
+        if not any(r.page and r.page.run_id == run.run_id
+                   and "datasets_sha256_v1" in r.request_metadata for r in verified.values()):
+            continue
+        run_ids = {r.evidence_id for r in verified.values() if r.page and r.page.run_id == run.run_id}
+        if any(not item.get("evidence_ids") or not set(item["evidence_ids"]) <= run_ids
+               for dataset in run.datasets for item in dataset.get("items", [])):
+            invalid_refs = True
     if len(verified) != len(evidence):
         invalid_refs = True
     if invalid_refs:
@@ -432,10 +443,12 @@ def build_report(
     has_live_posts = bool(posts)
     requested_datasets = investigation.dataset_limits or {}
     recorded_datasets = latest_run.datasets if latest_run is not None else []
+    if evidence and not all_valid:
+        recorded_datasets = []
     datasets_complete = all(
         any(
             isinstance(item, dict) and item.get("dataset") == name
-            and item.get("status") in {"collected", "empty"}
+            and item.get("status") in {"completed", "collected", "empty"}
             for item in recorded_datasets
         )
         for name in requested_datasets
@@ -539,6 +552,9 @@ def build_report(
         )
 
     runs_dump = [_dump(run) for run in runs]
+    if evidence and not all_valid:
+        for run_row in runs_dump:
+            run_row["datasets"] = []
     def attributed(item):
         row = _dump(item)
         source = verified.get(item.evidence_id)
@@ -593,6 +609,11 @@ def build_report(
             "latest_run": runs_dump[-1] if runs_dump else None,
             "runs": runs_dump,
             "datasets": recorded_datasets,
+            "sample_graph": (
+                sample_graph(recorded_datasets, latest_records)
+                if all_valid and any(r.request_metadata.get("datasets_sha256_v1") for r in latest_records)
+                else None
+            ),
             "datasets_requested": requested_datasets,
             "records_collected": counts,
             "credit_usage": credit_usage,

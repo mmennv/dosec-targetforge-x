@@ -251,6 +251,15 @@ def build_csv_files(report: dict[str, Any]) -> dict[str, str]:
     ]
     files["graph_nodes.csv"] = _csv_text(GRAPH_NODE_COLUMNS, node_rows)
     files["graph_edges.csv"] = _csv_text(GRAPH_EDGE_COLUMNS, edge_rows)
+    collection = report.get("collection", {})
+    if collection.get("datasets"):
+        files["datasets.csv"] = _csv_text(
+            ["investigation_id", "dataset", "status", "count", "error_code", "item_json"],
+            (dict(investigation_id=investigation_id, dataset=d["dataset"], status=d["status"],
+                  count=d["collected_count"], error_code=d.get("error_code"),
+                  item_json=_json_text(item) if item else "")
+             for d in collection["datasets"] for item in (d.get("items") or [None])),
+        )
     return files
 
 

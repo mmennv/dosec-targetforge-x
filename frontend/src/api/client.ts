@@ -19,7 +19,7 @@ async function request<T>(
   init?: RequestInit,
 ): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    headers: { "Content-Type": "application/json", ...init?.headers },
     ...init,
   });
   if (!response.ok) {
@@ -31,7 +31,8 @@ async function request<T>(
     }
     const detail =
       typeof body === "object" && body !== null && "detail" in body
-        ? String((body as { detail: unknown }).detail)
+        ? String((body as { detail: { message?: string } }).detail?.message ??
+            (body as { detail: unknown }).detail)
         : `${response.status} ${response.statusText}`;
     throw new ApiError(response.status, detail, body);
   }
