@@ -68,6 +68,9 @@ def panel(store):
     ):
         try:
             batch = companion.collect(store, scope, approval=token)
+        except companion.LookupFailure as exc:
+            st.error(str(exc))
+            return
         except (ValueError, OSError, sqlite3.Error):
             st.error(
                 "Run blocked, interrupted or output unusable. Check stored snapshots. No retry attempted."

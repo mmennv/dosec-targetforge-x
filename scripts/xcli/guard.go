@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 )
 
-const identity = "TargetForge-x-cli/0.5.0-guard1"
+const identity = "TargetForge-x-cli/0.5.0-guard2"
 const maxPage = 8 << 20
 
 type onePage struct {
@@ -41,6 +41,10 @@ func (p *onePage) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	// Never let http.Client follow a redirect or process a challenge as data.
 	defer resp.Body.Close()
+	// Preserve the status for rate-limit and access diagnostics. Never pass an error page to the parser.
+	if resp.StatusCode >= 400 && resp.StatusCode <= 599 {
+		return &http.Response{StatusCode: resp.StatusCode, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+	}
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Encoding") != "" {
 		return nil, errors.New("public page unavailable")
 	}

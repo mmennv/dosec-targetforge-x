@@ -8,8 +8,8 @@ from datetime import datetime, timezone
 from ..network.analytics import analyze, build_follow_graph
 from ..network.evidence import capture, digest
 from ..network.models import NetworkBundle, NetworkSnapshot
-from .content import content_graph, freshness, image_info, timeline
-from .schema import MAX_FILE, numeric, read_rows, timestamp
+from .content import content_graph, freshness, image_info, static_image, timeline
+from .schema import MAX_FILE, numeric, provisional_profile, read_rows, timestamp
 
 LIMITS = [
     "Local x-cli v0.5.0 format. Identity, scope and collection time are supplied claims.",
@@ -37,7 +37,13 @@ class Preview:
 
 
 def _validate(subject, files):
-    numeric(subject)
+    if subject is None:
+        if sorted(f.kind for f in files) not in (["profile"], ["avatar", "profile"]):
+            raise ValueError("Partial snapshots allow one profile and an optional local avatar only")
+    else:
+        numeric(subject)
+        if any(f.kind == "avatar" for f in files):
+            raise ValueError("Avatar uploads require an isolated partial snapshot")
     if any(not isinstance(f.raw, bytes) for f in files):
         raise ValueError("Only uploaded bytes are accepted")
     if not 1 <= len(files) <= 24 or sum(len(f.raw) for f in files) > 20 * 1024 * 1024:
@@ -52,9 +58,9 @@ def _validate(subject, files):
             or ".." in f.name
         ):
             raise ValueError("Only plain upload names are supported")
-        if f.kind not in LISTS | {"profile", "timeline", "media", "photo"}:
+        if f.kind not in LISTS | {"profile", "timeline", "media", "photo", "avatar"}:
             raise ValueError("Unexpected import type")
-        if f.kind != "photo" and not f.name.lower().endswith((".json", ".jsonl")):
+        if f.kind not in {"photo","avatar"} and not f.name.lower().endswith((".json", ".jsonl")):
             raise ValueError("Expected .json or .jsonl")
         if f.kind in LISTS:
             numeric(f.owner)
@@ -84,8 +90,14 @@ def preview(subject, uploads, collected_at=None, *, imported_at=None, companion=
         source_url = run.validate_output(subject, files, now)
         companion = run.model_dump(mode="json")
         identity = digest([identity, companion])
+    partial = subject is None
     sid = "local_" + identity
-    iid = "import_" + subject
+    if partial:
+        fmt, provisional = provisional_profile(next(f.raw for f in files if f.kind == "profile"))
+        source_url = provisional.sources[0]
+        iid = f"partial_{provisional.id}_{identity}"
+    else:
+        iid = "import_" + subject
     report = dict(
         schema="x-cli-import-v1",
         source="x-cli local export",
@@ -151,12 +163,46 @@ def preview(subject, uploads, collected_at=None, *, imported_at=None, companion=
             size=len(f.raw),
             content_sha256=digest(f.raw),
             normalized_sha256=digest(normalized),
-            source_url=source_url,
-            retrieved_at=companion["finished_at"] if companion else now,
+            source_url=None if f.kind == "avatar" else source_url,
+            retrieved_at=companion["finished_at"] if companion else (collected_at if partial else now),
             **details,
         )
+        if partial:
+            item["imported_at"] = now
+            if f.kind == "avatar":
+                item["retrieved_at"] = None
         item["metadata_sha256"] = digest([iid, sid, collected_at, item])
         report["evidence"].append(item)
+
+    if partial:
+        report.update(
+            schema="x-cli-partial-v1", completeness="PARTIAL", provisional_handle=provisional.id,
+            content_graph=None, freshness=None,
+            limitations=[
+                "Provisional handle only. No verified numeric account ID or links to other snapshots.",
+                "No posts or member lists collected. Missing counts are unknown.",
+                "The hashes verify local integrity. They do not authenticate the source.",
+            ],
+        )
+        if not companion:
+            report["limitations"].append("Uploaded metadata. Capture time is unknown unless declared.")
+        else:
+            report["limitations"].append("The approved request ID scope does not identify this result.")
+        for f in files:
+            eid = "file_" + digest([sid, f.kind])
+            if f.kind == "profile":
+                normalized = report["profile"] = dict(
+                    provisional.model_dump(exclude_none=True), evidence_id=eid
+                )
+                receipt(f, eid, fmt, normalized, input_rows=1, coverage="partial")
+            else:
+                if not provisional.profile_image:
+                    raise ValueError("No profile image reference in this export")
+                image = static_image(f.name, f.raw)
+                report["avatar"] = dict(image, evidence_id=eid)
+                report["limitations"].append("Local image supplied by the analyst. Attribution unverified.")
+                receipt(f, eid, image["mime"], image)
+        return Preview(report, files, None, digest(report))
 
     for f in files:
         if f.kind == "photo":
@@ -302,7 +348,7 @@ class ImportStore:
         try:
             retained = json.loads(row["report_json"])
             batch = preview(
-                iid.removeprefix("import_"),
+                None if iid.startswith("partial_") else iid.removeprefix("import_"),
                 [Upload(k, n, b, o) for _, k, o, n, b, *_ in stored],
                 row["collected_at"],
                 imported_at=row["imported_at"],

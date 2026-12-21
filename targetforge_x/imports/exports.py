@@ -34,6 +34,9 @@ def _csv(r):
                 }
             ],
         ),
+        ("completeness", [{"status":"PARTIAL", "numeric_account_id":None,
+                           "posts":"Not collected", "follow_lists":"Not collected"}]
+                         if r.get("completeness") == "PARTIAL" else []),
         ("companion", [r.get("companion")]),
         ("network_evidence", r["network_evidence"]),
         ("evidence", r["evidence"]),
@@ -41,7 +44,7 @@ def _csv(r):
         ("post", r["posts"]),
         ("media", r["media"]),
         ("list_member", r["members"]),
-        ("content_edge", r["content_graph"]["edges"]),
+        ("content_edge", (r["content_graph"] or {}).get("edges", [])),
         ("network", [r["network"]]),
         ("follow_edge", (r["follow_graph"] or {}).get("edges", [])),
     ):
@@ -79,9 +82,16 @@ def _pdf(r):
         line(item)
     if r["profile"]:
         line("Profile", "Heading2")
-        line(f"@{r['profile']['username']} | {r['profile']['name']} | {r['profile']['metrics']}")
-    line("Timeline", "Heading2")
-    line(str(r["freshness"]))
+        metrics = r["profile"]["metrics"] or "Unknown"
+        line(f"@{r['profile']['username']} | {r['profile']['name']} | {metrics}")
+    if r.get("completeness") == "PARTIAL":
+        line("PARTIAL | Numeric account ID unknown", "Heading2")
+        line(r["profile"].get("description") or "")
+        line(r["profile"]["sources"][0])
+        line("Posts, followers and following lists not collected")
+    else:
+        line("Timeline", "Heading2")
+        line(str(r["freshness"]))
     for p in r["posts"]:
         line(
             f"{p['id']} | {(p.get('author') or {}).get('username', 'Unknown')} | "

@@ -245,3 +245,27 @@ def read_rows(raw, kind):
         if any(r.role != role for r in records):
             raise ValueError("Role mismatch or missing role")
     return fmt, records, error
+
+
+def provisional_profile(raw):
+    """A single Tier 0 web identity claim, isolated from numeric subjects."""
+    from ..collection.identity import normalize_target_username
+
+    fmt, records, failure = read_rows(raw, "profile")
+    if len(records) != 1 or failure:
+        raise ValueError("Expected one profile without an error trailer")
+    profile = records[0]
+    handle = normalize_target_username(profile.username).lower()
+    source = "https://x.com/" + handle
+    if (
+        profile.rest_id is not None
+        or not profile.name.strip()
+        or profile.tier != 0
+        or profile.surfaces != ["s8"]
+        or len(profile.sources) != 1
+        or profile.sources[0].lower() != source
+        or (profile.url or "").lower() != source
+        or any(v != "s8" for v in profile.via.values())
+    ):
+        raise ValueError("Expected matching Tier 0 profile URL, handle and s8 source without rest_id")
+    return fmt, profile

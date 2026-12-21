@@ -15,7 +15,7 @@ The additional Go transport accepts one exact HTTPS GET for the approved handle,
 strips upstream headers, identifies itself, uses direct HTTP/1.1 over TLS with no
 connection reuse and refuses redirects, other statuses and encoded responses.
 The body limit is 8 MiB. No credentials or guest access. Thin pages, throttling,
-login walls, missing identities and unsupported rows can yield no usable output.
+login walls, missing handle evidence and unsupported rows can yield no usable output.
 No attempts to work around these failures. A tool license or a public URL does
 not authorize automated access. Verify applicable X permission and retention
 rights independently before configuring a review. No permission ships here.
@@ -27,8 +27,16 @@ repository root, with a new destination outside this repository, run
 
 ```sh
 .venv/bin/python scripts/build_xcli.py
-export TARGETFORGE_XCLI_BIN="$HOME/.local/opt/targetforge-xcli-0.5.0-guard1/x"
+export TARGETFORGE_XCLI_BIN="$HOME/.local/opt/targetforge-xcli-0.5.0-guard2/x"
 ```
+
+Phase 19.1 uses five SHA-256-pinned external files from
+~/Desktop/x-cli-main/x. Override the source root with --parser-source.
+The guarded build applies the reviewed public metadata parser in the temporary
+checkout only. It tests both the parser and the HTTP restrictions. The resulting
+directory includes x-src, which can serve as --parser-source for a rebuild.
+The old executable cannot be reused for a new approval. Existing guard1
+receipts still replay locally. See [partial profiles](phase19.1.md).
 
 The installer fetches the pinned tag, checks its commit, runs local Go guard
 tests and builds with a temporary overlay, CGO disabled, trimpath and read-only
@@ -82,7 +90,8 @@ Only complete successful CLI output is eligible. Phase 17 validates JSON/JSONL,
 preserves exact stdout, its SHA-256, metadata and normalized digests. The local
 execution window is distinct from publication dates. No raw HTTP body is archived.
 The companion requires tier 0, surface s8, matching source page and numeric actor
-identity. Media uses timeline --media to preserve explicit parent posts. This
+identity for full results. A narrowly validated metadata-only response can
+instead become an isolated provisional snapshot. Media uses timeline --media to preserve explicit parent posts. This
 also retains the source post text. No standalone attribution or downloads.
 No merging of runs, inferred original authors or claims of completeness.
 

@@ -1,6 +1,7 @@
 """Optional one-shot public-page companion. No binary discovery, sessions or provider fallback."""
 
 import hashlib
+import json
 import os
 import selectors
 import signal
@@ -16,9 +17,40 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from ..collection.identity import normalize_target_username
 from ..network.evidence import digest
-from .schema import MAX_FILE, numeric, read_rows
+from .schema import MAX_FILE, numeric, provisional_profile, read_rows
 
-VERSION = "0.5.0-guard1"
+VERSION = "0.5.0-guard2"
+PARTIAL_NOTE = "s8: partial profile: metadata only, structured profile unavailable"
+
+
+class LookupFailure(ValueError):
+    """A fixed diagnostic safe to display without reflecting child output."""
+
+
+def _failure(code, raw):
+    if code == 5:
+        return LookupFailure("Companion failed. Rate limited. No retry.")
+    if code == 4:
+        return LookupFailure("Companion failed. Access restricted.")
+    if code == 6:
+        return LookupFailure("Companion failed. Upstream reported not found. Account status unverified.")
+    if code == 8:
+        return LookupFailure("Companion failed. Network or transport unavailable.")
+    try:
+        failure = json.loads(raw)
+        if (
+            failure.get("kind") == "error"
+            and failure.get("code") == code
+            and str(failure.get("reason")).startswith(
+                ("public profile unavailable: HTTP 401 ", "public profile unavailable: HTTP 403 ")
+            )
+        ):
+            return LookupFailure("Companion failed. Access restricted.")
+    except (ValueError, RecursionError, AttributeError):
+        pass
+    return LookupFailure("Companion failed. Inconclusive response. No partial rows imported.")
+
+
 TIMEOUT = 12
 MAX_STDERR = 65536
 MAX_BINARY = 40 << 20
@@ -71,7 +103,7 @@ class Review(Scope):
 
 class Receipt(BaseModel):
     model_config = Scope.model_config
-    version: Literal["0.5.0-guard1"]
+    version: Literal["0.5.0-guard1", "0.5.0-guard2"]
     review: Review
     started_at: AwareDatetime
     finished_at: AwareDatetime
@@ -81,7 +113,7 @@ class Receipt(BaseModel):
         if (
             not self.started_at <= self.finished_at <= datetime.fromisoformat(imported_at)
             or self.started_at >= review.expires_at
-            or subject != review.subject
+            or (subject is not None and subject != review.subject)
             or not all((review.public_verified, review.platform_authorized, review.retention_authorized))
             or len(files) != 1
         ):
@@ -90,6 +122,17 @@ class Receipt(BaseModel):
         f = files[0]
         if f.kind != kind or f.name != review.operation + ".jsonl":
             raise ValueError("Companion output mismatch")
+        if subject is None:
+            if kind != "profile" or self.version != VERSION:
+                raise ValueError("Only guarded profile metadata can be provisional")
+            _, partial = provisional_profile(f.raw)
+            if (
+                partial.id != review.handle
+                or partial.missed != [PARTIAL_NOTE]
+                or partial.sources != ["https://x.com/" + review.handle]
+            ):
+                raise ValueError("Unconfirmed provisional profile origin")
+            return partial.sources[0]
         _, rows, error = read_rows(f.raw, kind)
         if error or len(rows) > review.limit:
             raise ValueError("Incomplete or excessive companion output")
@@ -220,8 +263,9 @@ def _run(data, scope):
                                 raise ValueError("Companion output limit exceeded.")
                             if pipe is proc.stdout:
                                 out.extend(chunk)
-                if proc.wait(timeout=max(0, deadline - time.monotonic())):
-                    raise ValueError("Companion failed. No partial rows were imported.")
+                code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+                if code:
+                    raise _failure(code, out)
                 return bytes(out)
             except (TimeoutError, subprocess.TimeoutExpired):
                 raise ValueError("Companion timed out.") from None
@@ -253,5 +297,11 @@ def collect(store, scope, *, approval):
     file = Upload(
         "profile" if scope.operation == "profile" else "timeline", scope.operation + ".jsonl", raw
     )
-    batch = preview(scope.subject, [file], companion=receipt.model_dump(mode="json"))
+    subject = scope.subject
+    if scope.operation == "profile":
+        _, rows, _ = read_rows(raw, "profile")
+        if len(rows) == 1 and rows[0].rest_id is None:
+            # The pre-approved request ID is not evidence of the returned account ID.
+            subject = None
+    batch = preview(subject, [file], companion=receipt.model_dump(mode="json"))
     return store.load(*store.save(batch, permitted=True))

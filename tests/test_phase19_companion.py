@@ -53,7 +53,7 @@ def scope(op="profile", limit=1):
 def authorize(store, monkeypatch, plan=None, **changes):
     plan = plan or scope()
     path = store.repo.db_path.parent / "mock x"
-    path.write_bytes(bytes.fromhex("cffaedfe") + b"TargetForge-x-cli/0.5.0-guard1")
+    path.write_bytes(bytes.fromhex("cffaedfe") + b"TargetForge-x-cli/0.5.0-guard2")
     path.chmod(0o500)
     monkeypatch.setenv("TARGETFORGE_XCLI_BIN", str(path))
     review = dict(

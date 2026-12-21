@@ -35,6 +35,12 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
+## Phase 19.1 — Partial profiles
+
+Open **New Investigation → Import local x-cli files → Partial profile (no numeric ID)**
+to review a saved Tier 0 export. Provisional profiles have no network, posts or
+numeric identity. See [offline import and guard2](docs/phase19.1.md).
+
 ## Phase 19 — Optional local x-cli companion
 
 Open **New Investigation → Local x-cli companion** to preview one public profile

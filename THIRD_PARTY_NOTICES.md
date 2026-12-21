@@ -252,3 +252,9 @@ No new upstream implementation or transport was copied.
   in scripts/xcli. The December 18, 2026 modification limits the transport
   to one identified public page GET. No warranty. See docs/phase19.md before
   redistribution or remote use of the modified program.
+
+Phase 19.1 (December 18, 2026) applies the reviewed external profile parser and
+its tests only in the separate x-cli build. The guard now passes sanitized HTTP
+failure status codes without response bodies to the classifier. Rebuilding the
+external program requires the pinned upstream source, the five reviewed external
+inputs, this guard and build procedure. See docs/phase19.1.md.

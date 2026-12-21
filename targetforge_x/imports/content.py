@@ -12,10 +12,18 @@ def image_info(name, raw, slots):
     match = re.fullmatch(r"([1-9][0-9]{0,19})-([1-8])\.(jpe?g|png|webp)", name, re.I)
     if not match:
         raise ValueError("Expected a photo named POSTID-POSITION.jpg, .png or .webp")
-    post_id, index, ext = match.groups()
+    post_id, index, _ = match.groups()
     key = post_id, int(index)
     if key not in slots or slots[key]["type"] != "photo" or slots[key].get("file"):
         raise ValueError("No unique embedded photo at the supplied post and position")
+    return dict(static_image(name, raw), post_id=post_id, position=key[1],
+                link_basis="Operator-supplied download name and embedded media position")
+
+
+def static_image(name, raw):
+    ext = name.rsplit(".", 1)[-1].lower()
+    if ext not in {"jpg", "jpeg", "png", "webp"}:
+        raise ValueError("Expected a static JPEG, PNG or WebP")
     try:
         with Image.open(BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as img:
             if img.width * img.height > 12_000_000 or getattr(img, "is_animated", False):
@@ -29,14 +37,11 @@ def image_info(name, raw, slots):
                 raise ValueError("Unsupported image dimensions")
             return {
                 "name": name,
-                "post_id": post_id,
-                "position": key[1],
                 "mime": Image.MIME[img.format],
                 "size": len(raw),
                 "sha256": digest(raw),
                 "width": img.width,
                 "height": img.height,
-                "link_basis": "Operator-supplied download name and embedded media position",
             }
     except (OSError, SyntaxError, Image.DecompressionBombError, ValueError, EOFError, OverflowError):
         raise ValueError("Unsupported, mismatched, oversized or damaged image") from None
