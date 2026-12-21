@@ -1,0 +1,191 @@
+// Typed contracts for the TargetForge FastAPI backend.
+// Fields the UI renders are typed explicitly; unknown fields pass through as-is.
+
+export type ProviderStatusValue =
+  | "AVAILABLE"
+  | "PARTIAL"
+  | "BLOCKED"
+  | "UNAVAILABLE";
+
+export interface ProviderCapability {
+  name: string;
+  supported: boolean;
+  permitted: boolean;
+  documented: boolean;
+  zero_cost: boolean;
+  reason: string;
+}
+
+export interface ProviderCapabilityReport {
+  provider_id: string;
+  display_name: string;
+  status: ProviderStatusValue;
+  source_kind: string;
+  capabilities: ProviderCapability[];
+  notes: string[];
+  limitations: string[];
+  checked_at: string;
+}
+
+export interface ProviderHealth {
+  provider_id: string;
+  status: ProviderStatusValue;
+  checked_at: string;
+  detail: string;
+  blocked_reason?: string | null;
+}
+
+export interface InvestigationSummary {
+  investigation_id: string;
+  target_username: string;
+  target_url: string;
+  requested_limit: number;
+  status: string;
+  provider: string;
+  created_at: string;
+  completed_at?: string | null;
+  records_collected?: {
+    accounts: number;
+    posts: number;
+    interactions: number;
+    evidence: number;
+  };
+  report_status?: string;
+  is_complete?: boolean;
+  evidence_integrity?: string;
+  credits?: {
+    total_charged: number | null;
+    latest_remaining: number | null;
+  };
+}
+
+export interface EvidenceIntegrity {
+  status: string;
+  verified_count?: number;
+  evidence_count?: number;
+}
+
+export interface Report {
+  investigation_id: string;
+  investigation: Record<string, unknown>;
+  report_status: string;
+  is_complete: boolean;
+  collection: Record<string, unknown>;
+  accounts: Record<string, unknown>[];
+  posts: Record<string, unknown>[];
+  graph: GraphDocument;
+  graph_original?: GraphDocument;
+  evidence: Record<string, unknown>[];
+  evidence_integrity: EvidenceIntegrity;
+  coverage?: Record<string, unknown>;
+  findings?: Record<string, unknown>[];
+  analysis?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface GraphNode {
+  id: string;
+  type: string;
+  label: string;
+  observed: boolean;
+  collected: boolean;
+  placeholder: boolean;
+  evidence_ids: string[];
+  source_urls: string[];
+  properties: Record<string, unknown>;
+}
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  type: string;
+  label: string;
+  category: string;
+  evidence_ids: string[];
+  source_urls: string[];
+  verification_status?: string;
+  source_published_at?: string | null;
+  observed_at?: string | null;
+  retrieved_at?: string | null;
+  properties: Record<string, unknown>;
+}
+
+export interface GraphMetadata {
+  graph_kind?: string;
+  node_count: number;
+  edge_count: number;
+  node_counts: Record<string, number>;
+  edge_counts: Record<string, number>;
+  edge_category_counts?: Record<string, number>;
+  connected_components?: number;
+  every_edge_has_evidence: boolean;
+  edge_verification?: string;
+  placeholder_nodes?: number;
+  coverage_note?: string;
+  [key: string]: unknown;
+}
+
+export interface GraphDocument {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  metadata: GraphMetadata;
+}
+
+export interface ConversationBundle {
+  investigation_id: string;
+  report_status: string;
+  summary: Record<string, unknown>;
+  graph: GraphDocument;
+}
+
+export interface Preflight {
+  normalization: {
+    normalized_username: string;
+    canonical_profile_url: string;
+    [key: string]: unknown;
+  };
+  providers: Record<string, unknown>[];
+  estimate: {
+    estimate_available: boolean;
+    label: string;
+    minimum_credits?: number | null;
+    maximum_credits?: number | null;
+  };
+  last_known_balance?: {
+    credits_remaining: number | null;
+  };
+  existing_investigations?: Record<string, unknown>[];
+  same_username_reopen_available?: boolean;
+  limits?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface InvestigationOutcome {
+  investigation: {
+    investigation_id: string;
+    status: string;
+    target_username: string;
+    [key: string]: unknown;
+  };
+  counts?: {
+    accounts: number;
+    posts: number;
+    evidence: number;
+  };
+  limitations?: string[];
+  [key: string]: unknown;
+}
+
+export interface CreditsLedger {
+  total_verified_charged?: number | null;
+  latest_remaining?: number | null;
+  last_observation?: {
+    credits_remaining: number;
+    retrieved_at: string;
+    provider: string;
+  } | null;
+  balance_refreshed_by_network: boolean;
+  providers?: string[];
+  [key: string]: unknown;
+}

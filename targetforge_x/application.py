@@ -110,6 +110,52 @@ class Application:
         from .network.pilot import preflight
         return preflight(self, investigation_id, direction, limit)
 
+    def network_bundles(self, investigation_id: str) -> dict[str, Any]:
+        """Read-only follow-network snapshots, analytics and comparison.
+
+        Live follower/following collection stays blocked server-side (Phase 18:
+        no issued review is configured). Offline imported snapshots are loaded
+        and analyzed without any provider call.
+        """
+
+        if self.repository.get_investigation(investigation_id) is None:
+            raise KeyError(investigation_id)
+        from .network.analytics import analyze, build_follow_graph, compare
+        from .network.storage import NetworkStore
+
+        store = NetworkStore(self.repository)
+        snapshot_ids = store.list_ids(investigation_id)
+        bundles = []
+        snapshots = []
+        for snapshot_id in snapshot_ids:
+            bundle = store.load(investigation_id, snapshot_id)
+            bundles.append(bundle)
+            snapshots.append(
+                {
+                    "snapshot_id": snapshot_id,
+                    "investigation_id": investigation_id,
+                    "summary": analyze(bundle),
+                    "graph": build_follow_graph(bundle),
+                }
+            )
+        comparison = None
+        if len(bundles) >= 2:
+            try:
+                comparison = compare(bundles[0], bundles[1])
+            except ValueError as exc:
+                comparison = {"unavailable": str(exc)}
+        return {
+            "investigation_id": investigation_id,
+            "has_snapshots": bool(snapshots),
+            "snapshots": snapshots,
+            "comparison": comparison,
+            "live_status": (
+                "Live followers/following ID collection remains BLOCKED: no scoped, "
+                "issued review is configured (Phase 18). Stored snapshots and local "
+                "imports are read-only and never call a provider."
+            ),
+        }
+
     def collect_network(self, investigation_id, direction, limit, *, approval):
         from .providers.base import ProviderAccessBlocked
         from .providers.xfetch_provider import XFetchProvider

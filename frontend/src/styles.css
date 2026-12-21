@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens — temporary neutral analyst palette.
+ * The final visual system will be applied from the reference description
+ * (colors, typography, spacing) in one pass; every component consumes these
+ * tokens so the palette can be replaced without touching component code.
+ */
+@theme {
+  --color-ink: #0f172a;
+  --color-body: #1e293b;
+  --color-muted: #475569;
+  --color-subtle: #64748b;
+  --color-line: #d8e0ea;
+  --color-card: #ffffff;
+  --color-canvas: #f3f6fb;
+  --color-sidebar: #0f172a;
+  --color-sidebar-ink: #e2e8f0;
+  --color-sidebar-muted: #94a3b8;
+  --color-accent: #2563eb;
+  --color-accent-soft: #dbeafe;
+  --color-ok: #15803d;
+  --color-ok-bg: #dcfce7;
+  --color-warn: #b45309;
+  --color-warn-bg: #fef3c7;
+  --color-danger: #b91c1c;
+  --color-danger-bg: #fee2e2;
+  --color-info: #1d4ed8;
+  --color-info-bg: #dbeafe;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-body);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

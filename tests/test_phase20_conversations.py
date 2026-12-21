@@ -236,3 +236,38 @@ def test_historical_missing_investigation_is_404(historical: HistoricalEnv):
         == 404
     )
     assert historical.net_calls == []
+
+
+def test_network_bundles_endpoint_is_read_only_and_honest(historical: HistoricalEnv):
+    body = historical.client.get(f"/api/v1/investigations/{HIST_ID}/network")
+    assert body.status_code == 200
+    bundle = body.json()
+    assert bundle["has_snapshots"] is False
+    assert bundle["snapshots"] == [] and bundle["comparison"] is None
+    assert "BLOCKED" in bundle["live_status"]
+    assert historical.net_calls == []
+
+
+def test_network_preflight_endpoint_returns_blockers_without_collection(
+    historical: HistoricalEnv,
+):
+    response = historical.client.get(
+        f"/api/v1/investigations/{HIST_ID}/network/preflight",
+        params={"direction": "followers", "limit": 10},
+    )
+    assert response.status_code == 200
+    proposal = response.json()
+    assert proposal["direction"] == "followers"
+    assert proposal["provider_ready"] is False
+    assert proposal["review"]["reference"] is None
+    assert proposal["blockers"], "The blocked pilot must report its blockers"
+    assert historical.net_calls == []
+
+    assert (
+        historical.client.get(
+            f"/api/v1/investigations/{HIST_ID}/network/preflight",
+            params={"direction": "sideways", "limit": 10},
+        ).status_code
+        == 422
+    )
+    assert historical.net_calls == []

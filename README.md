@@ -47,6 +47,18 @@ Conversation intelligence is available through the API: threads, reply
 attribution and an evidence-linked conversation graph built only from collected
 posts. See [replies and conversations](docs/phase20-conversations.md).
 
+## Phase 20 — React frontend
+
+A React + TypeScript + Vite + Tailwind workspace lives in `frontend/` and talks
+to the FastAPI REST API (dev proxy, no CORS setup needed). All nine screens are
+wired to real stored data; the Streamlit dashboard remains available as a
+fallback until parity is validated. See [the frontend guide](docs/phase20-frontend.md):
+
+```sh
+.venv/bin/python -m uvicorn "targetforge_x.api.app:create_app" --factory --host 127.0.0.1 --port 8000
+cd frontend && npm install && npm run dev   # http://127.0.0.1:5173
+```
+
 ## Phase 19.1 — Partial profiles
 
 Open **New Investigation → Import local x-cli files → Partial profile (no numeric ID)**

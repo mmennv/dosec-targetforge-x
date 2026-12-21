@@ -1,0 +1,181 @@
+import { NavLink, Outlet, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
+import type { CreditsLedger, InvestigationSummary } from "../api/types";
+import { StatusPill } from "./ui";
+
+const NAV = [
+  { to: "/", label: "Dashboard", end: true },
+  { to: "/new", label: "New Investigation" },
+  { to: "/providers", label: "Provider Management" },
+];
+
+const INVESTIGATION_NAV = [
+  { path: "detail", label: "Investigation Details" },
+  { path: "profile", label: "Unified Profile" },
+  { path: "posts", label: "Posts Explorer" },
+  { path: "conversations", label: "Replies & Conversations" },
+  { path: "network", label: "Network Intelligence" },
+  { path: "evidence", label: "Evidence Center" },
+  { path: "reports", label: "Reports" },
+];
+
+export function Layout() {
+  const { investigationId } = useParams();
+  const [investigations, setInvestigations] = useState<InvestigationSummary[]>([]);
+  const [ledger, setLedger] = useState<CreditsLedger | null>(null);
+  const [providers, setProviders] = useState<
+    { provider_id: string; status: string }[]
+  >([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      api.listInvestigations().then((r) => r.investigations),
+      api.credits().catch(() => null),
+      api.capabilities().then((r) => r.health.map((h) => ({
+        provider_id: h.provider_id,
+        status: h.status,
+      }))).catch(() => []),
+    ])
+      .then(([inv, led, prov]) => {
+        if (cancelled) return;
+        setInvestigations(inv);
+        setLedger(led);
+        setProviders(prov);
+      })
+      .catch((exc: Error) => {
+        if (!cancelled) setError(exc.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <div className="flex h-full">
+      <aside className="flex h-full w-60 shrink-0 flex-col gap-1 overflow-y-auto px-3 py-4"
+        style={{ background: "var(--color-sidebar)", color: "var(--color-sidebar-ink)" }}>
+        <div className="px-2 pb-3">
+          <div className="text-base font-bold tracking-tight" style={{ color: "#f8fafc" }}>
+            DoSec TargetForge
+          </div>
+          <div className="text-xs" style={{ color: "var(--color-sidebar-muted)" }}>
+            X OSINT · evidence-backed · offline-first
+          </div>
+        </div>
+        <nav className="flex flex-col gap-0.5">
+          {NAV.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                `rounded-md px-2 py-1.5 text-sm ${
+                  isActive
+                    ? "font-semibold text-white"
+                    : "hover:text-white"
+                }`
+              }
+              style={({ isActive }) => ({
+                background: isActive ? "var(--color-accent)" : undefined,
+                color: isActive ? "#ffffff" : "var(--color-sidebar-muted)",
+              })}
+            >
+              {item.label}
+            </NavLink>
+          ))}
+        </nav>
+        {investigations.length > 0 && (
+          <>
+            <div className="mt-4 px-2 text-[11px] font-semibold uppercase tracking-wide"
+              style={{ color: "var(--color-sidebar-muted)" }}>
+              Stored investigations
+            </div>
+            <nav className="flex flex-col gap-0.5">
+              {investigations.map((inv) => {
+                const active = inv.investigation_id === investigationId;
+                return (
+                  <NavLink
+                    key={inv.investigation_id}
+                    to={`/investigations/${inv.investigation_id}/detail`}
+                    className="truncate rounded-md px-2 py-1 text-sm"
+                    style={{
+                      background: active ? "rgba(37,99,235,.35)" : undefined,
+                      color: active ? "#ffffff" : "var(--color-sidebar-muted)",
+                    }}
+                    title={`${inv.target_username} · ${inv.status}`}
+                  >
+                    <span className="font-medium" style={{ color: active ? "#fff" : "var(--color-sidebar-ink)" }}>
+                      @{inv.target_username}
+                    </span>{" "}
+                    <span className="text-xs" style={{ color: "var(--color-sidebar-muted)" }}>
+                      {inv.status}
+                    </span>
+                  </NavLink>
+                );
+              })}
+            </nav>
+          </>
+        )}
+        <div className="mt-auto px-2 pt-4 text-[11px]" style={{ color: "var(--color-sidebar-muted)" }}>
+          <div className="font-semibold" style={{ color: "var(--color-sidebar-ink)" }}>Recorded credits</div>
+          {ledger?.last_observation ? (
+            <div>
+              {ledger.last_observation.credits_remaining} remaining ·{" "}
+              {new Date(ledger.last_observation.retrieved_at).toISOString().slice(0, 10)}
+              <br />
+              historical snapshot — never refreshed online
+            </div>
+          ) : (
+            <div>No recorded credit observation.</div>
+          )}
+          {providers.length > 0 && (
+            <div className="mt-3 flex flex-col gap-1">
+              {providers.map((p) => (
+                <div key={p.provider_id} className="flex items-center gap-1.5">
+                  <StatusPill status={p.status} />
+                  <span className="truncate font-mono text-[10px]">{p.provider_id}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <main className="flex h-full min-w-0 flex-1 flex-col">
+        {investigationId && (
+          <div className="flex items-center gap-1 overflow-x-auto border-b px-4 py-2"
+            style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}>
+            {INVESTIGATION_NAV.map((item) => (
+              <NavLink
+                key={item.path}
+                to={`/investigations/${investigationId}/${item.path}`}
+                className={({ isActive }) =>
+                  `whitespace-nowrap rounded-md px-2.5 py-1 text-sm ${
+                    isActive ? "font-semibold" : ""
+                  }`
+                }
+                style={({ isActive }) => ({
+                  background: isActive ? "var(--color-accent-soft)" : undefined,
+                  color: isActive ? "var(--color-ink)" : "var(--color-muted)",
+                })}
+              >
+                {item.label}
+              </NavLink>
+            ))}
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          {error && (
+            <div className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+              Backend unavailable or returned an error: {error}
+            </div>
+          )}
+          <Outlet />
+        </div>
+      </main>
+    </div>
+  );
+}

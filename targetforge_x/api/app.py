@@ -193,6 +193,27 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         _require_investigation(request, investigation_id)
         return application.conversation_bundle(investigation_id)
 
+    @app.get("/api/v1/investigations/{investigation_id}/network")
+    def get_network(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return application.network_bundles(investigation_id)
+
+    @app.get("/api/v1/investigations/{investigation_id}/network/preflight")
+    def get_network_preflight(
+        investigation_id: str,
+        request: Request,
+        direction: Literal["followers", "following"] = Query(...),
+        limit: int = Query(default=10, ge=1, le=25),
+    ) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        try:
+            proposal = application.network_preflight(investigation_id, direction, limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return proposal.model_dump(mode="json")
+
     @app.get("/api/v1/investigations/{investigation_id}/evidence")
     def list_evidence(investigation_id: str, request: Request) -> dict[str, Any]:
         application = _app(request)
