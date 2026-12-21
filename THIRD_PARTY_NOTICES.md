@@ -258,3 +258,11 @@ its tests only in the separate x-cli build. The guard now passes sanitized HTTP
 failure status codes without response bodies to the classifier. Rebuilding the
 external program requires the pinned upstream source, the five reviewed external
 inputs, this guard and build procedure. See docs/phase19.1.md.
+
+## Optional dependency · twscrape (MIT)
+
+- [twscrape 0.21.1](https://github.com/vladkens/twscrape) © Vladislav Pronskiy,
+  MIT licensed. Used only as an installable dependency in the isolated
+  `.venv-twscrape` environment. No twscrape source is copied into TargetForge.
+  Live capabilities are permission-gated and disabled until an independently
+  authorized access method is approved. See docs/phase20-twscrape.md.

@@ -27,3 +27,6 @@ reports/*
 *.key
 *.log
 *.egg-info/
+
+# Isolated twscrape environment (Phase B; never committed)
+.venv-twscrape/

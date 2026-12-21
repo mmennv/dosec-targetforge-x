@@ -35,6 +35,14 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
+## Phase 20 — twscrape (local setup verified, live gated)
+
+`twscrape==0.21.1` is installed in an isolated `.venv-twscrape` environment and
+its import, API surface and config validation are verified locally. No live X
+request was made and no account pool or cookie is used. The provider adapter
+remains permission-gated/disabled until an independently authorized access
+method is approved. See the [compatibility and capability report](docs/phase20-twscrape.md).
+
 ## Phase 19.1 — Partial profiles
 
 Open **New Investigation → Import local x-cli files → Partial profile (no numeric ID)**
