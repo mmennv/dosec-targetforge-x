@@ -43,6 +43,10 @@ request was made and no account pool or cookie is used. The provider adapter
 remains permission-gated/disabled until an independently authorized access
 method is approved. See the [compatibility and capability report](docs/phase20-twscrape.md).
 
+Conversation intelligence is available through the API: threads, reply
+attribution and an evidence-linked conversation graph built only from collected
+posts. See [replies and conversations](docs/phase20-conversations.md).
+
 ## Phase 19.1 — Partial profiles
 
 Open **New Investigation → Import local x-cli files → Partial profile (no numeric ID)**
