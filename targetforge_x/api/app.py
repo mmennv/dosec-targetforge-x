@@ -187,6 +187,12 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
             }
         return bundle["graph"]
 
+    @app.get("/api/v1/investigations/{investigation_id}/conversations")
+    def get_conversations(investigation_id: str, request: Request) -> dict[str, Any]:
+        application = _app(request)
+        _require_investigation(request, investigation_id)
+        return application.conversation_bundle(investigation_id)
+
     @app.get("/api/v1/investigations/{investigation_id}/evidence")
     def list_evidence(investigation_id: str, request: Request) -> dict[str, Any]:
         application = _app(request)

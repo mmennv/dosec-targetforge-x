@@ -394,6 +394,36 @@ class Application:
             "corrections": corrections,
         }
 
+    def conversation_bundle(self, investigation_id: str) -> dict[str, Any]:
+        """Conversation intelligence: thread summary and evidence-linked graph.
+
+        Built only from collected post rows whose evidence verified locally.
+        Uncollected parents and other-user replies are reported as unavailable
+        or placeholder nodes — never fabricated.
+        """
+
+        from .analysis.conversations import analyze_conversations
+        from .graph.conversations import build_conversation_graph
+
+        accounts = self.repository.list_accounts(investigation_id)
+        posts = self.repository.list_posts(investigation_id)
+        verification = self.verify_evidence(investigation_id)
+        valid_ids = {item.evidence_id for item in verification if item.valid}
+        records = {
+            record.evidence_id: record
+            for record in self.repository.list_evidence(investigation_id)
+            if record.evidence_id in valid_ids
+        }
+        report = self.report(investigation_id)
+        return {
+            "investigation_id": investigation_id,
+            "report_status": report["report_status"],
+            "summary": analyze_conversations(accounts, posts),
+            "graph": build_conversation_graph(
+                accounts, posts, investigation_id=investigation_id, verified_evidence=records
+            ),
+        }
+
     def evidence_bundle(self, investigation_id: str) -> dict[str, Any]:
         report = self.report(investigation_id)
         return {
