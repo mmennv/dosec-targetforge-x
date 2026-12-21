@@ -54,14 +54,19 @@ export function Layout() {
   }, []);
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full" style={{ background: "var(--color-canvas)" }}>
       <aside className="flex h-full w-60 shrink-0 flex-col gap-1 overflow-y-auto px-3 py-4"
         style={{ background: "var(--color-sidebar)", color: "var(--color-sidebar-ink)" }}>
         <div className="px-2 pb-3">
-          <div className="text-base font-bold tracking-tight" style={{ color: "#f8fafc" }}>
-            DoSec TargetForge
+          <div className="text-lg font-extrabold leading-none tracking-tight"
+            style={{ color: "#ffffff" }}>
+            DO<span style={{ color: "var(--color-coral)" }}>SEC</span>
           </div>
-          <div className="text-xs" style={{ color: "var(--color-sidebar-muted)" }}>
+          <div className="mt-1 text-sm font-bold uppercase tracking-widest"
+            style={{ color: "var(--color-sidebar-muted)" }}>
+            TargetForge
+          </div>
+          <div className="mt-1 text-[11px]" style={{ color: "var(--color-sidebar-muted)" }}>
             X OSINT · evidence-backed · offline-first
           </div>
         </div>
@@ -73,14 +78,12 @@ export function Layout() {
               end={item.end}
               className={({ isActive }) =>
                 `rounded-md px-2 py-1.5 text-sm ${
-                  isActive
-                    ? "font-semibold text-white"
-                    : "hover:text-white"
+                  isActive ? "font-semibold" : "hover:text-white"
                 }`
               }
               style={({ isActive }) => ({
                 background: isActive ? "var(--color-accent)" : undefined,
-                color: isActive ? "#ffffff" : "var(--color-sidebar-muted)",
+                color: isActive ? "var(--color-accent-ink)" : "var(--color-sidebar-muted)",
               })}
             >
               {item.label}
@@ -102,12 +105,13 @@ export function Layout() {
                     to={`/investigations/${inv.investigation_id}/detail`}
                     className="truncate rounded-md px-2 py-1 text-sm"
                     style={{
-                      background: active ? "rgba(37,99,235,.35)" : undefined,
-                      color: active ? "#ffffff" : "var(--color-sidebar-muted)",
+                      background: active ? "var(--color-select)" : undefined,
+                      color: active ? "var(--color-select-ink)" : "var(--color-sidebar-muted)",
                     }}
                     title={`${inv.target_username} · ${inv.status}`}
                   >
-                    <span className="font-medium" style={{ color: active ? "#fff" : "var(--color-sidebar-ink)" }}>
+                    <span className="font-medium"
+                      style={{ color: active ? "var(--color-select-ink)" : "var(--color-sidebar-ink)" }}>
                       @{inv.target_username}
                     </span>{" "}
                     <span className="text-xs" style={{ color: "var(--color-sidebar-muted)" }}>
@@ -147,7 +151,7 @@ export function Layout() {
       <main className="flex h-full min-w-0 flex-1 flex-col">
         {investigationId && (
           <div className="flex items-center gap-1 overflow-x-auto border-b px-4 py-2"
-            style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}>
+            style={{ borderColor: "var(--color-line)", background: "var(--color-canvas-deep)" }}>
             {INVESTIGATION_NAV.map((item) => (
               <NavLink
                 key={item.path}
@@ -158,8 +162,8 @@ export function Layout() {
                   }`
                 }
                 style={({ isActive }) => ({
-                  background: isActive ? "var(--color-accent-soft)" : undefined,
-                  color: isActive ? "var(--color-ink)" : "var(--color-muted)",
+                  background: isActive ? "var(--color-accent)" : undefined,
+                  color: isActive ? "var(--color-accent-ink)" : "var(--color-muted)",
                 })}
               >
                 {item.label}
@@ -169,7 +173,8 @@ export function Layout() {
         )}
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           {error && (
-            <div className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <div className="mb-4 rounded-lg px-4 py-3 text-sm"
+              style={{ background: "var(--color-bad)", color: "var(--color-bad-ink)" }}>
               Backend unavailable or returned an error: {error}
             </div>
           )}

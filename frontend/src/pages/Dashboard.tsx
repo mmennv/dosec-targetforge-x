@@ -1,10 +1,20 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, formatUtc } from "../api/client";
 import type { CreditsLedger, InvestigationSummary, ProviderHealth } from "../api/types";
-import { Card, EmptyState, ErrorBox, Loading, MetricCard, StatusPill } from "../components/ui";
+import {
+  Card,
+  EmptyState,
+  ErrorBox,
+  Loading,
+  MetricCard,
+  PrimaryButton,
+  SectionTitle,
+  StatusPill,
+} from "../components/ui";
 
 export function Dashboard() {
+  const navigate = useNavigate();
   const [investigations, setInvestigations] = useState<InvestigationSummary[]>([]);
   const [ledger, setLedger] = useState<CreditsLedger | null>(null);
   const [health, setHealth] = useState<ProviderHealth[]>([]);
@@ -42,27 +52,51 @@ export function Dashboard() {
     (total, inv) => total + (inv.records_collected?.accounts ?? 0),
     0,
   );
+  const storedPosts = investigations.reduce(
+    (total, inv) => total + (inv.records_collected?.posts ?? 0),
+    0,
+  );
+  const storedInteractions = investigations.reduce(
+    (total, inv) => total + (inv.records_collected?.interactions ?? 0),
+    0,
+  );
   const verifiedEvidence = investigations.filter(
     (inv) => inv.evidence_integrity === "VERIFIED",
   ).length;
 
   return (
     <div className="flex flex-col gap-5">
-      <header>
-        <h1 className="text-xl font-bold" style={{ color: "var(--color-ink)" }}>
-          Overview
-        </h1>
-        <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-          Stored investigations, verified evidence and provider availability — read from
-          retained records only. Nothing on this page contacts a provider or refreshes a
-          credit balance.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold" style={{ color: "var(--color-ink)" }}>
+            {"\u2022"} Target Subject Discovery
+          </h1>
+          <p className="text-sm" style={{ color: "var(--color-muted)" }}>
+            Stored investigations, verified evidence and provider availability — read from
+            retained records only. Nothing on this page contacts a provider or refreshes a
+            credit balance.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Link
+            to="/providers"
+            className="rounded-md px-3 py-1.5 text-sm font-medium"
+            style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
+          >
+            Provider Status
+          </Link>
+          <PrimaryButton onClick={() => navigate("/new")}>New Investigation</PrimaryButton>
+        </div>
       </header>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <MetricCard label="Investigations" value={investigations.length} />
-        <MetricCard label="Stored accounts" value={storedAccounts} />
-        <MetricCard label="Evidence-verified" value={`${verifiedEvidence}/${investigations.length}`} />
+        <MetricCard label="Investigations" value={investigations.length} hint="Stored SQLite rows" />
+        <MetricCard label="Stored accounts" value={storedAccounts} hint={`${storedPosts} posts · ${storedInteractions} interactions`} />
+        <MetricCard
+          label="Evidence-verified"
+          value={`${verifiedEvidence}/${investigations.length}`}
+          hint="Investigations with intact evidence"
+        />
         <MetricCard
           label="Last known credits"
           value={ledger?.last_observation?.credits_remaining ?? "—"}
@@ -75,73 +109,107 @@ export function Dashboard() {
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <Card
-          title="Recent investigations"
-          subtitle="Stored SQLite rows and their report status — no live refresh."
-          className="lg:col-span-2"
-        >
-          {investigations.length === 0 ? (
-            <EmptyState
-              title="No investigations stored yet"
-              note="Open a stored investigation from the sidebar or start from New Investigation."
-            />
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-[11px] uppercase tracking-wide"
-                  style={{ color: "var(--color-subtle)" }}>
-                  <th className="py-1.5 pr-2 font-semibold">Target</th>
-                  <th className="py-1.5 pr-2 font-semibold">Status</th>
-                  <th className="py-1.5 pr-2 font-semibold">Provider</th>
-                  <th className="py-1.5 pr-2 font-semibold">Records</th>
-                  <th className="py-1.5 pr-2 font-semibold">Evidence</th>
-                  <th className="py-1.5 font-semibold">Created</th>
-                </tr>
-              </thead>
-              <tbody>
-                {investigations.map((inv) => (
-                  <tr key={inv.investigation_id} className="border-t"
-                    style={{ borderColor: "var(--color-line)" }}>
-                    <td className="py-1.5 pr-2">
-                      <Link
-                        to={`/investigations/${inv.investigation_id}/detail`}
-                        className="font-medium"
-                      >
-                        @{inv.target_username}
-                      </Link>
-                    </td>
-                    <td className="py-1.5 pr-2"><StatusPill status={inv.status} /></td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{inv.provider}</td>
-                    <td className="py-1.5 pr-2 text-xs" style={{ color: "var(--color-muted)" }}>
-                      {inv.records_collected
-                        ? `${inv.records_collected.posts} posts · ${inv.records_collected.evidence} evidence`
-                        : "—"}
-                    </td>
-                    <td className="py-1.5 pr-2">
-                      <StatusPill status={inv.evidence_integrity ?? "—"} />
-                    </td>
-                    <td className="py-1.5 text-xs" style={{ color: "var(--color-muted)" }}>
-                      {formatUtc(inv.created_at)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Card>
+        <div className="lg:col-span-2">
+          <SectionTitle
+            label="Recent Investigations"
+            sub="stored SQLite rows and their report status — no live refresh"
+          />
+          <Card>
+            {investigations.length === 0 ? (
+              <EmptyState
+                title="No investigations stored yet"
+                note="Open a stored investigation from the sidebar or start from New Investigation."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-[11px] uppercase tracking-wide"
+                      style={{ color: "var(--color-subtle)" }}>
+                      <th className="py-1.5 pr-2 font-semibold">Target</th>
+                      <th className="py-1.5 pr-2 font-semibold">Status</th>
+                      <th className="py-1.5 pr-2 font-semibold">Provider</th>
+                      <th className="py-1.5 pr-2 font-semibold">Records</th>
+                      <th className="py-1.5 pr-2 font-semibold">Evidence</th>
+                      <th className="py-1.5 font-semibold">Created</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {investigations.map((inv) => (
+                      <tr key={inv.investigation_id} className="border-t"
+                        style={{ borderColor: "var(--color-line)" }}>
+                        <td className="py-2 pr-2">
+                          <Link
+                            to={`/investigations/${inv.investigation_id}/detail`}
+                            className="font-semibold"
+                          >
+                            @{inv.target_username}
+                          </Link>
+                          <div className="font-mono text-[11px]" style={{ color: "var(--color-subtle)" }}>
+                            {inv.investigation_id}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-2"><StatusPill status={inv.status} /></td>
+                        <td className="py-2 pr-2 font-mono text-xs">{inv.provider}</td>
+                        <td className="py-2 pr-2 text-xs" style={{ color: "var(--color-muted)" }}>
+                          {inv.records_collected
+                            ? `${inv.records_collected.posts} posts · ${inv.records_collected.evidence} evidence`
+                            : "—"}
+                        </td>
+                        <td className="py-2 pr-2">
+                          <StatusPill status={inv.evidence_integrity ?? "—"} />
+                        </td>
+                        <td className="py-2 text-xs" style={{ color: "var(--color-muted)" }}>
+                          {formatUtc(inv.created_at)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
 
-        <div className="flex flex-col gap-5">
-          <Card
-            title="Provider availability"
-            subtitle="Capability status as declared by each registered provider."
-          >
+        <div className="flex flex-col gap-1">
+          <SectionTitle label="Live Intelligence" sub="collected data" />
+          <Card>
+            <div className="flex flex-col gap-2">
+              {[
+                ["Investigations", investigations.length],
+                ["Stored accounts", storedAccounts],
+                ["Stored posts", storedPosts],
+                ["Interactions", storedInteractions],
+                ["Verified evidence", `${verifiedEvidence}/${investigations.length}`],
+              ].map(([label, value]) => (
+                <div key={String(label)} className="flex items-baseline justify-between rounded-md px-3 py-2"
+                  style={{ background: "var(--color-card-alt)" }}>
+                  <span className="text-[11px] font-semibold uppercase tracking-wide"
+                    style={{ color: "var(--color-muted)" }}>
+                    {label}
+                  </span>
+                  <span className="text-2xl font-bold" style={{ color: "var(--color-ink)" }}>
+                    {value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          <SectionTitle label="Provider Availability" sub="declared capability status" />
+          <Card>
             {health.length === 0 ? (
               <EmptyState title="No providers registered" />
             ) : (
               <ul className="flex flex-col gap-2">
-                {health.map((provider) => (
-                  <li key={provider.provider_id} className="text-sm">
+                {health.map((provider, index) => (
+                  <li key={provider.provider_id} className="rounded-md px-3 py-2 text-sm"
+                    style={{ background: "var(--color-card-alt)" }}>
                     <div className="flex items-center gap-2">
+                      <span className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                        style={{ background: "var(--color-canvas)", color: "var(--color-subtle)" }}>
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
                       <StatusPill status={provider.status} />
                       <span className="font-mono text-xs">{provider.provider_id}</span>
                     </div>
@@ -152,12 +220,13 @@ export function Dashboard() {
                 ))}
               </ul>
             )}
-            <Link to="/providers" className="mt-2 inline-block text-xs font-medium">
+            <Link to="/providers" className="mt-3 inline-block text-xs font-medium">
               Provider Management →
             </Link>
           </Card>
 
-          <Card title="Recorded credits" subtitle="Read from retained evidence only.">
+          <SectionTitle label="Recorded Credits" sub="from retained evidence only" />
+          <Card>
             {ledger?.last_observation ? (
               <div className="text-sm">
                 <div className="text-2xl font-bold" style={{ color: "var(--color-ink)" }}>

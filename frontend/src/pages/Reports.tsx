@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, formatUtc } from "../api/client";
-import { Card, EmptyState, ErrorBox, Loading } from "../components/ui";
+import { Card, EmptyState, ErrorBox, Loading, SectionTitle } from "../components/ui";
 
 interface Artifact {
   file_name: string;
@@ -59,7 +59,9 @@ export function Reports() {
           note="Generate exports from the backend (or the fallback dashboard) to populate this list."
         />
       ) : (
-        <Card title={`Generated report artifacts (${artifacts.length})`}>
+        <>
+          <SectionTitle label="Generated Report Artifacts" sub={`${artifacts.length} stored version(s) — read-only`} />
+          <Card>
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>
@@ -84,8 +86,8 @@ export function Reports() {
                   <td className="py-1.5">
                     <a
                       href={api.reportFileUrl(investigationId ?? "", artifact.relative_path)}
-                      className="rounded-md px-2 py-1 text-xs font-semibold text-white"
-                      style={{ background: "var(--color-accent)" }}
+                      className="rounded-md px-2 py-1 text-xs font-semibold"
+                      style={{ background: "var(--color-accent)", color: "var(--color-accent-ink)" }}
                       download
                     >
                       Download
@@ -95,7 +97,8 @@ export function Reports() {
               ))}
             </tbody>
           </table>
-        </Card>
+          </Card>
+        </>
       )}
     </div>
   );

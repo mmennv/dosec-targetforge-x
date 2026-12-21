@@ -1,21 +1,22 @@
 import type { ReactNode } from "react";
 
 const STATUS_TONES: Record<string, { label: string; bg: string; fg: string }> = {
-  AVAILABLE: { label: "Available", bg: "var(--color-ok-bg)", fg: "var(--color-ok)" },
-  PARTIAL: { label: "Partial", bg: "var(--color-warn-bg)", fg: "var(--color-warn)" },
-  BLOCKED: { label: "Blocked", bg: "var(--color-danger-bg)", fg: "var(--color-danger)" },
-  UNAVAILABLE: { label: "Unavailable", bg: "var(--color-danger-bg)", fg: "var(--color-danger)" },
-  VERIFIED: { label: "Verified", bg: "var(--color-ok-bg)", fg: "var(--color-ok)" },
-  FAILED: { label: "Failed", bg: "var(--color-danger-bg)", fg: "var(--color-danger)" },
-  OBSERVED: { label: "Observed", bg: "var(--color-info-bg)", fg: "var(--color-info)" },
-  FULL_LIVE_SUCCESS: { label: "Live success", bg: "var(--color-ok-bg)", fg: "var(--color-ok)" },
-  PARTIAL_LIVE_SUCCESS: { label: "Partial live", bg: "var(--color-warn-bg)", fg: "var(--color-warn)" },
+  AVAILABLE: { label: "Available", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
+  PARTIAL: { label: "Partial", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },
+  BLOCKED: { label: "Blocked", bg: "var(--color-bad)", fg: "var(--color-bad-ink)" },
+  UNAVAILABLE: { label: "Unavailable", bg: "var(--color-bad)", fg: "var(--color-bad-ink)" },
+  VERIFIED: { label: "Verified", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
+  FAILED: { label: "Failed", bg: "var(--color-bad)", fg: "var(--color-bad-ink)" },
+  OBSERVED: { label: "Observed", bg: "var(--color-info)", fg: "var(--color-info-ink)" },
+  FULL_LIVE_SUCCESS: { label: "Live success", bg: "var(--color-ok)", fg: "var(--color-ok-ink)" },
+  PARTIAL_LIVE_SUCCESS: { label: "Partial live", bg: "var(--color-warn)", fg: "var(--color-warn-ink)" },
+  RUNNING: { label: "Running", bg: "var(--color-danger)", fg: "var(--color-danger-ink)" },
 };
 
 export function StatusPill({ status }: { status: string }) {
   const tone = STATUS_TONES[status] ?? {
     label: status.replaceAll("_", " "),
-    bg: "#f1f5f9",
+    bg: "var(--color-card-alt)",
     fg: "var(--color-muted)",
   };
   return (
@@ -29,6 +30,7 @@ export function StatusPill({ status }: { status: string }) {
   );
 }
 
+/** Flat dark panel — the reference's borderless card. */
 export function Card({
   title,
   subtitle,
@@ -42,8 +44,8 @@ export function Card({
 }) {
   return (
     <section
-      className={`rounded-xl border bg-white p-4 ${className}`}
-      style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
+      className={`rounded-lg p-4 ${className}`}
+      style={{ background: "var(--color-card)" }}
     >
       {title && (
         <header className="mb-2">
@@ -58,6 +60,16 @@ export function Card({
   );
 }
 
+/** Section header with the reference's "•" prefix. */
+export function SectionTitle({ label, sub }: { label: string; sub?: string }) {
+  return (
+    <div className="tf-section">
+      <span>{label}</span>
+      {sub && <span className="tf-section-sub">{sub}</span>}
+    </div>
+  );
+}
+
 export function MetricCard({
   label,
   value,
@@ -68,15 +80,19 @@ export function MetricCard({
   hint?: ReactNode;
 }) {
   return (
-    <div className="rounded-xl border bg-white px-4 py-3"
-      style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}>
-      <div className="text-xs font-medium uppercase tracking-wide" style={{ color: "var(--color-muted)" }}>
+    <div className="rounded-lg px-4 py-3"
+      style={{ background: "var(--color-card)" }}>
+      <div className="text-[11px] font-semibold uppercase tracking-wide"
+        style={{ color: "var(--color-muted)" }}>
         {label}
       </div>
-      <div className="mt-0.5 break-words text-xl font-semibold" style={{ color: "var(--color-ink)" }}>
+      <div className="mt-0.5 break-words text-xl font-bold"
+        style={{ color: "var(--color-ink)" }}>
         {value}
       </div>
-      {hint && <div className="mt-0.5 text-xs" style={{ color: "var(--color-subtle)" }}>{hint}</div>}
+      {hint && (
+        <div className="mt-0.5 text-xs" style={{ color: "var(--color-subtle)" }}>{hint}</div>
+      )}
     </div>
   );
 }
@@ -91,7 +107,8 @@ export function Loading() {
 
 export function ErrorBox({ error }: { error: string }) {
   return (
-    <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+    <div className="rounded-lg px-4 py-3 text-sm"
+      style={{ background: "var(--color-bad)", color: "var(--color-bad-ink)" }}>
       {error}
     </div>
   );
@@ -99,8 +116,8 @@ export function ErrorBox({ error }: { error: string }) {
 
 export function EmptyState({ title, note }: { title: string; note?: string }) {
   return (
-    <div className="rounded-xl border border-dashed px-4 py-8 text-center"
-      style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}>
+    <div className="rounded-lg border border-dashed px-4 py-8 text-center"
+      style={{ borderColor: "var(--color-line-strong)", background: "var(--color-card)" }}>
       <div className="text-sm font-semibold" style={{ color: "var(--color-ink)" }}>{title}</div>
       {note && (
         <div className="mx-auto mt-1 max-w-xl text-xs" style={{ color: "var(--color-muted)" }}>
@@ -114,7 +131,8 @@ export function EmptyState({ title, note }: { title: string; note?: string }) {
 export function KV({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="py-1.5">
-      <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>
+      <dt className="text-[11px] font-semibold uppercase tracking-wide"
+        style={{ color: "var(--color-subtle)" }}>
         {label}
       </dt>
       <dd className="mt-0.5 break-words text-sm" style={{ color: "var(--color-body)" }}>{children}</dd>
@@ -154,5 +172,112 @@ export function SourceLinks({ urls, limit = 2 }: { urls?: string[] | null; limit
         </span>
       )}
     </span>
+  );
+}
+
+/** Primary brick button. */
+export function PrimaryButton({
+  children,
+  onClick,
+  disabled,
+  type = "button",
+  className = "",
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  type?: "button" | "submit";
+  className?: string;
+}) {
+  return (
+    <button
+      type={type}
+      onClick={onClick}
+      disabled={disabled}
+      className={`rounded-md px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+      style={{ background: "var(--color-accent)", color: "var(--color-accent-ink)" }}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Secondary gray button. */
+export function SecondaryButton({
+  children,
+  onClick,
+  disabled,
+  className = "",
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-50 ${className}`}
+      style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Selectable chip: coral when active (reference "ALL" chip), flat otherwise. */
+export function Chip({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-full px-3 py-1 text-xs font-semibold"
+      style={
+        active
+          ? { background: "var(--color-coral)", color: "var(--color-coral-ink)" }
+          : { background: "var(--color-card-alt)", color: "var(--color-muted)" }
+      }
+    >
+      {label}
+    </button>
+  );
+}
+
+/** Navy selected-option chip (reference "RECOMMENDED"). */
+export function SelectChip({
+  label,
+  active,
+  onClick,
+  detail,
+}: {
+  label: string;
+  active: boolean;
+  onClick?: () => void;
+  detail?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-md px-3 py-2 text-left"
+      style={
+        active
+          ? { background: "var(--color-select)", color: "var(--color-select-ink)" }
+          : { background: "var(--color-card-alt)", color: "var(--color-muted)" }
+      }
+    >
+      <div className="text-xs font-bold uppercase tracking-wide">{label}</div>
+      {detail && <div className="text-[11px] opacity-80">{detail}</div>}
+    </button>
   );
 }

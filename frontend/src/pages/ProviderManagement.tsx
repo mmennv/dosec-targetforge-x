@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, formatUtc } from "../api/client";
 import type { ProviderCapabilityReport } from "../api/types";
-import { Card, EmptyState, ErrorBox, Loading, StatusPill } from "../components/ui";
+import { Card, EmptyState, ErrorBox, Loading, SectionTitle, StatusPill } from "../components/ui";
 
 function CapabilityRow({
   report,
@@ -9,15 +9,13 @@ function CapabilityRow({
   report: ProviderCapabilityReport;
 }) {
   return (
-    <Card
-      title={
-        <span className="flex items-center gap-2">
-          <StatusPill status={report.status} />
-          <span className="font-mono text-sm">{report.provider_id}</span>
-        </span>
-      }
-      subtitle={report.display_name}
-    >
+    <>
+      <SectionTitle label="Provider" sub={`${report.provider_id} — ${report.display_name}`} />
+      <Card>
+      <div className="mb-3 flex items-center gap-2">
+        <StatusPill status={report.status} />
+        <span className="font-mono text-sm">{report.provider_id}</span>
+      </div>
       <div className="mb-3 flex flex-wrap gap-2">
         {report.notes.map((note) => (
           <span key={note} className="rounded-md px-2 py-1 text-[11px]"
@@ -53,8 +51,8 @@ function CapabilityRow({
       </table>
       {report.limitations.length > 0 && (
         <div className="mt-3 rounded-md border px-3 py-2 text-xs"
-          style={{ borderColor: "var(--color-warn-bg)", background: "var(--color-warn-bg)",
-                   color: "var(--color-warn)" }}>
+          style={{ borderColor: "var(--color-warn)", background: "var(--color-warn)",
+                   color: "var(--color-warn-ink)" }}>
           {report.limitations.map((limitation) => (
             <p key={limitation} className="mb-1 last:mb-0">{limitation}</p>
           ))}
@@ -63,7 +61,8 @@ function CapabilityRow({
       <div className="mt-2 text-[11px]" style={{ color: "var(--color-subtle)" }}>
         Checked {formatUtc(report.checked_at)} · source kind: {report.source_kind}
       </div>
-    </Card>
+      </Card>
+    </>
   );
 }
 

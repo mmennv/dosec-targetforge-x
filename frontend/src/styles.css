@@ -1,35 +1,52 @@
 @import "tailwindcss";
 
 /*
- * Design tokens — temporary neutral analyst palette.
- * The final visual system will be applied from the reference description
- * (colors, typography, spacing) in one pass; every component consumes these
- * tokens so the palette can be replaced without touching component code.
+ * TargetForge design tokens — measured from the approved reference screenshots
+ * (docs/phase20-design-spec.md). Dark warm theme: brick-red primary, coral
+ * highlight, navy selected states.
  */
 @theme {
-  --color-ink: #0f172a;
-  --color-body: #1e293b;
-  --color-muted: #475569;
-  --color-subtle: #64748b;
-  --color-line: #d8e0ea;
-  --color-card: #ffffff;
-  --color-canvas: #f3f6fb;
-  --color-sidebar: #0f172a;
-  --color-sidebar-ink: #e2e8f0;
-  --color-sidebar-muted: #94a3b8;
-  --color-accent: #2563eb;
-  --color-accent-soft: #dbeafe;
-  --color-ok: #15803d;
-  --color-ok-bg: #dcfce7;
-  --color-warn: #b45309;
-  --color-warn-bg: #fef3c7;
-  --color-danger: #b91c1c;
-  --color-danger-bg: #fee2e2;
-  --color-info: #1d4ed8;
-  --color-info-bg: #dbeafe;
+  --color-canvas: #191514;
+  --color-canvas-deep: #0f0d0c;
+  --color-card: #1b1918;
+  --color-card-alt: #201c1b;
+  --color-line: #2a2624;
+  --color-line-strong: #37312e;
 
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
+  --color-ink: #f2f1ef;
+  --color-body: #d8d4d2;
+  --color-muted: #a49f9d;
+  --color-subtle: #8a8583;
+
+  --color-accent: #3c201e;
+  --color-accent-hover: #4a2825;
+  --color-accent-soft: #2a1c1a;
+  --color-accent-ink: #e8dbd8;
+
+  --color-danger: #441d19;
+  --color-danger-ink: #f6cfcb;
+
+  --color-select: #253459;
+  --color-select-ink: #a9c2ec;
+
+  --color-coral: #e67771;
+  --color-coral-ink: #f6d4d1;
+
+  --color-ok: #4c6b52;
+  --color-ok-ink: #b7d6b4;
+  --color-warn: #6b5a33;
+  --color-warn-ink: #e7cf8f;
+  --color-bad: #63302c;
+  --color-bad-ink: #eaa9a4;
+  --color-info: #3a4d75;
+  --color-info-ink: #b8cdf0;
+
+  --color-sidebar: #171312;
+  --color-sidebar-ink: #e6e2e0;
+  --color-sidebar-muted: #8f8a87;
+
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
@@ -50,7 +67,7 @@ body {
 }
 
 a {
-  color: var(--color-accent);
+  color: var(--color-select-ink);
   text-decoration: none;
 }
 a:hover {
@@ -63,6 +80,43 @@ pre {
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-coral);
   outline-offset: 2px;
+}
+
+/* Reference-style scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3330 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #3a3330;
+  border-radius: 4px;
+}
+
+/* Section headers with the reference's leading bullet */
+.tf-section {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 1.1rem 0 0.55rem 0;
+  color: var(--color-body);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.tf-section::before {
+  content: "•";
+  color: var(--color-coral);
+}
+.tf-section .tf-section-sub {
+  color: var(--color-subtle);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: none;
 }

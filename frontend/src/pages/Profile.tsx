@@ -71,13 +71,13 @@ export function Profile() {
                   <span>@{String(account.username ?? "—")}</span>
                   {account.verified && (
                     <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                      style={{ background: "var(--color-info-bg)", color: "var(--color-info)" }}>
+                      style={{ background: "var(--color-info)", color: "var(--color-info-ink)" }}>
                       verified
                     </span>
                   )}
                   {account.protected && (
                     <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                      style={{ background: "var(--color-warn-bg)", color: "var(--color-warn)" }}>
+                      style={{ background: "var(--color-warn)", color: "var(--color-warn-ink)" }}>
                       protected
                     </span>
                   )}

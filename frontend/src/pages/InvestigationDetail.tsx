@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { Report } from "../api/types";
-import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, StatusPill, Timestamp } from "../components/ui";
+import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, SectionTitle, StatusPill, Timestamp } from "../components/ui";
+
+interface RunRow {
+  run_id?: string;
+  status?: string;
+  provider?: string;
+  error_code?: string | null;
+}
 
 export function InvestigationDetail() {
   const { investigationId } = useParams();
@@ -36,87 +43,190 @@ export function InvestigationDetail() {
 
   const investigation = report.investigation as Record<string, unknown>;
   const collection = report.collection as Record<string, unknown>;
-  const records = collection.records_collected as
-    | Record<string, number>
-    | undefined;
+  const records = (collection.records_collected as Record<string, number> | undefined) ?? {};
   const integrity = report.evidence_integrity;
   const limitations = (report.limitations as string[]) ?? [];
+  const runs = (collection.runs as RunRow[]) ?? [];
   const target = String(investigation.target_username ?? "—");
+  const status = report.report_status;
+
+  const phases = [
+    { label: "Scope stored", done: true, note: `@${target} · limit ${String(investigation.requested_limit ?? "—")}` },
+    {
+      label: "Collection",
+      done: status !== "BLOCKED",
+      note: `provider ${String(investigation.provider ?? "—")} · ${status}`,
+      running: status === "RUNNING",
+    },
+    { label: "Evidence integrity", done: integrity.status === "VERIFIED", note: integrity.status },
+    { label: "Analysis", done: status === "FULL_LIVE_SUCCESS", note: "content, corrections, conversations" },
+    { label: "Relationship graph", done: status === "FULL_LIVE_SUCCESS", note: `${report.graph.metadata.edge_count} edges recorded` },
+    { label: "Findings", done: true, note: "classifications require analyst review" },
+    { label: "Generated reports", done: true, note: "listed read-only on the Reports screen" },
+  ];
 
   return (
     <div className="flex flex-col gap-5">
-      <header>
-        <h1 className="text-xl font-bold" style={{ color: "var(--color-ink)" }}>
-          Investigation · @{target}
-        </h1>
-        <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-          {investigationId} · {String(investigation.provider ?? "—")}
-        </p>
-      </header>
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <MetricCard label="Status" value={<StatusPill status={report.report_status} />} />
-        <MetricCard label="Evidence integrity" value={<StatusPill status={integrity.status} />} />
-        <MetricCard label="Accounts" value={records?.accounts ?? 0} />
-        <MetricCard label="Posts" value={records?.posts ?? 0} />
-        <MetricCard label="Interactions" value={records?.interactions ?? 0} />
-        <MetricCard label="Evidence records" value={records?.evidence ?? 0} />
-        <MetricCard label="Complete for scope" value={report.is_complete ? "Yes" : "No"} />
-        <MetricCard
-          label="Target URL"
-          value={<span className="text-sm">{String(investigation.target_url ?? "—")}</span>}
-        />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <header>
+          <h1 className="text-xl font-bold" style={{ color: "var(--color-ink)" }}>
+            • Target Subject · {investigationId}
+          </h1>
+          <p className="text-sm" style={{ color: "var(--color-muted)" }}>
+            @{target} · {String(investigation.provider ?? "—")}
+          </p>
+        </header>
+        <div className="flex items-center gap-2">
+          <StatusPill status={status} />
+          <StatusPill status={integrity.status} />
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card title="Stored metadata">
-          <dl>
-            <KV label="Created"><Timestamp value={String(investigation.created_at ?? "")} /></KV>
-            <KV label="Completed"><Timestamp value={String(investigation.completed_at ?? "")} /></KV>
-            <KV label="Requested limit">{String(investigation.requested_limit ?? "—")}</KV>
-            <KV label="Provider">{String(investigation.provider ?? "—")}</KV>
-            <KV label="Status">{String(investigation.status ?? "—")}</KV>
-          </dl>
-        </Card>
-        <Card
-          title="Collection runs"
-          subtitle="Per-run status and recorded error conditions, exactly as stored."
-        >
-          {(() => {
-            const runs = (collection.runs as Record<string, unknown>[]) ?? [];
-            if (runs.length === 0) {
-              return <EmptyState title="No collection runs recorded" />;
-            }
-            return (
-              <ul className="flex flex-col gap-2 text-sm">
-                {runs.map((run, index) => (
-                  <li key={String(run.run_id ?? index)} className="flex items-center gap-2">
-                    <StatusPill status={String(run.status ?? "—")} />
-                    <span className="text-xs" style={{ color: "var(--color-muted)" }}>
-                      {String(run.run_id ?? "")} · {String(run.provider ?? "")} ·{" "}
-                      {String(run.error_code ?? "no error code")}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+        <div className="flex flex-col gap-5 xl:col-span-2">
+          <div>
+            <SectionTitle label="Pipeline Phases" sub="stored workflow state — never fabricated" />
+            <Card>
+              <ol className="flex flex-col gap-1.5">
+                {phases.map((phase) => (
+                  <li key={phase.label}
+                    className="flex items-center gap-3 rounded-md px-3 py-2"
+                    style={{
+                      background: phase.done ? "var(--color-accent)" : "var(--color-card-alt)",
+                    }}>
+                    <span className="w-40 shrink-0 text-sm font-semibold"
+                      style={{ color: phase.done ? "var(--color-accent-ink)" : "var(--color-muted)" }}>
+                      {phase.label}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-xs"
+                      style={{ color: phase.done ? "var(--color-accent-ink)" : "var(--color-subtle)" }}>
+                      {phase.note}
+                    </span>
+                    <span className="text-xs"
+                      style={{ color: phase.done ? "var(--color-accent-ink)" : "var(--color-subtle)" }}>
+                      {phase.done ? "✓" : "·"}
                     </span>
                   </li>
                 ))}
-              </ul>
-            );
-          })()}
-        </Card>
-      </div>
+              </ol>
+            </Card>
+          </div>
 
-      <Card title="Known limitations" subtitle="Stored with the investigation — never removed.">
-        {limitations.length === 0 ? (
-          <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-            No limitations recorded.
-          </p>
-        ) : (
-          <ul className="list-inside list-disc text-sm" style={{ color: "var(--color-body)" }}>
-            {limitations.map((limitation) => (
-              <li key={limitation} className="py-0.5">{limitation}</li>
-            ))}
-          </ul>
-        )}
-      </Card>
+          <div className="grid grid-cols-2 gap-3">
+            <MetricCard label="Accounts" value={records.accounts ?? 0} />
+            <MetricCard label="Posts" value={records.posts ?? 0} />
+            <MetricCard label="Interactions" value={records.interactions ?? 0} />
+            <MetricCard label="Evidence records" value={records.evidence ?? 0} />
+          </div>
+
+          <div>
+            <SectionTitle label="Stored Metadata" />
+            <Card>
+              <dl className="grid grid-cols-1 gap-x-6 md:grid-cols-2">
+                <KV label="Created"><Timestamp value={String(investigation.created_at ?? "")} /></KV>
+                <KV label="Completed"><Timestamp value={String(investigation.completed_at ?? "")} /></KV>
+                <KV label="Requested limit">{String(investigation.requested_limit ?? "—")}</KV>
+                <KV label="Provider">{String(investigation.provider ?? "—")}</KV>
+                <KV label="Status">{String(investigation.status ?? "—")}</KV>
+                <KV label="Complete for scope">{report.is_complete ? "Yes" : "No"}</KV>
+              </dl>
+            </Card>
+          </div>
+
+          <div>
+            <SectionTitle label="Collection Runs" sub="exactly as stored" />
+            <Card>
+              {runs.length === 0 ? (
+                <EmptyState title="No collection runs recorded" />
+              ) : (
+                <ul className="flex flex-col gap-2 text-sm">
+                  {runs.map((run, index) => (
+                    <li key={String(run.run_id ?? index)}
+                      className="flex items-center gap-2 rounded-md px-3 py-1.5"
+                      style={{ background: "var(--color-card-alt)" }}>
+                      <StatusPill status={String(run.status ?? "—")} />
+                      <span className="font-mono text-xs" style={{ color: "var(--color-body)" }}>
+                        {String(run.run_id ?? "")}
+                      </span>
+                      <span className="text-xs" style={{ color: "var(--color-muted)" }}>
+                        {String(run.provider ?? "")} · {String(run.error_code ?? "no error code")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+
+          <div>
+            <SectionTitle label="Known Limitations" sub="stored with the investigation — never removed" />
+            <Card>
+              {limitations.length === 0 ? (
+                <p className="text-sm" style={{ color: "var(--color-muted)" }}>
+                  No limitations recorded.
+                </p>
+              ) : (
+                <ul className="list-inside list-disc text-sm" style={{ color: "var(--color-body)" }}>
+                  {limitations.map((limitation) => (
+                    <li key={limitation} className="py-0.5">{limitation}</li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-5">
+          <div>
+            <SectionTitle label="Live Intelligence" sub="collected data" />
+            <Card>
+              <div className="flex flex-col gap-2">
+                {[
+                  ["Posts", records.posts ?? 0],
+                  ["Interactions", records.interactions ?? 0],
+                  ["Accounts", records.accounts ?? 0],
+                  ["Evidence", records.evidence ?? 0],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex items-baseline justify-between rounded-md px-3 py-2"
+                    style={{ background: "var(--color-card-alt)" }}>
+                    <span className="text-[11px] font-semibold uppercase tracking-wide"
+                      style={{ color: "var(--color-muted)" }}>
+                      {label}
+                    </span>
+                    <span className="text-2xl font-bold" style={{ color: "var(--color-ink)" }}>
+                      {value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+          <div>
+            <SectionTitle label="Evidence Integrity" />
+            <Card>
+              <dl>
+                <KV label="Status">{integrity.status}</KV>
+                <KV label="Verified / total">
+                  {integrity.verified_count ?? "—"} / {integrity.evidence_count ?? "—"}
+                </KV>
+              </dl>
+            </Card>
+          </div>
+          <div>
+            <SectionTitle label="Graph Snapshot" sub="metadata only" />
+            <Card>
+              <dl>
+                <KV label="Nodes">{report.graph.metadata.node_count}</KV>
+                <KV label="Edges">{report.graph.metadata.edge_count}</KV>
+                <KV label="Edge verification">{report.graph.metadata.edge_verification ?? "—"}</KV>
+                <KV label="Every edge has evidence">
+                  {report.graph.metadata.every_edge_has_evidence ? "Yes" : "No"}
+                </KV>
+              </dl>
+            </Card>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

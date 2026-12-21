@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { GraphDocument } from "../api/types";
 import { GraphView } from "../components/GraphView";
-import { Card, EmptyState, ErrorBox, Loading, StatusPill } from "../components/ui";
+import { Card, Chip, EmptyState, ErrorBox, Loading, MetricCard, SectionTitle, StatusPill } from "../components/ui";
 
 type Mode = "corrected" | "original" | "comparison";
 type Tab = "content" | "conversation" | "follow";
@@ -91,24 +91,16 @@ export function NetworkIntelligence() {
             ["follow", "Follow Network"],
           ] as [Tab, string][]
         ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className="rounded-md px-3 py-1.5 text-sm font-medium"
-            style={{
-              background: tab === key ? "var(--color-accent)" : "var(--color-card)",
-              color: tab === key ? "#ffffff" : "var(--color-muted)",
-              border: "1px solid var(--color-line)",
-            }}
-          >
-            {label}
-          </button>
+          <Chip key={key} label={label} active={tab === key} onClick={() => setTab(key)} />
         ))}
       </div>
 
       {tab === "content" && (
         <>
+          <SectionTitle
+            label="Network Graph"
+            sub="drag nodes · click for detail · evidence-linked edges"
+          />
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
@@ -117,15 +109,7 @@ export function NetworkIntelligence() {
                 ["comparison", "Comparison summary"],
               ] as [Mode, string][]
             ).map(([key, label]) => (
-              <label key={key} className="flex items-center gap-1.5 text-sm">
-                <input
-                  type="radio"
-                  name="graph-mode"
-                  checked={mode === key}
-                  onChange={() => setMode(key)}
-                />
-                {label}
-              </label>
+              <Chip key={key} label={label} active={mode === key} onClick={() => setMode(key)} />
             ))}
           </div>
           {mode === "comparison" && comparison ? (
@@ -193,23 +177,11 @@ export function NetworkIntelligence() {
                     title={`Snapshot ${String(snapshot.snapshot_id)}`}
                     subtitle="Offline stored follow observations — read-only."
                   >
-                    <div className="mb-2 grid grid-cols-2 gap-2 md:grid-cols-4">
-                      <div className="rounded-md px-3 py-2" style={{ background: "var(--color-canvas)" }}>
-                        <div className="text-[11px] uppercase" style={{ color: "var(--color-subtle)" }}>Accounts</div>
-                        <div className="text-lg font-semibold">{degrees.length}</div>
-                      </div>
-                      <div className="rounded-md px-3 py-2" style={{ background: "var(--color-canvas)" }}>
-                        <div className="text-[11px] uppercase" style={{ color: "var(--color-subtle)" }}>Mutual pairs</div>
-                        <div className="text-lg font-semibold">{mutual.length}</div>
-                      </div>
-                      <div className="rounded-md px-3 py-2" style={{ background: "var(--color-canvas)" }}>
-                        <div className="text-[11px] uppercase" style={{ color: "var(--color-subtle)" }}>Incoming</div>
-                        <div className="text-lg font-semibold">{(summary.incoming as unknown[])?.length ?? 0}</div>
-                      </div>
-                      <div className="rounded-md px-3 py-2" style={{ background: "var(--color-canvas)" }}>
-                        <div className="text-[11px] uppercase" style={{ color: "var(--color-subtle)" }}>Outgoing</div>
-                        <div className="text-lg font-semibold">{(summary.outgoing as unknown[])?.length ?? 0}</div>
-                      </div>
+                    <div className="mb-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+                      <MetricCard label="Accounts" value={degrees.length} />
+                      <MetricCard label="Mutual pairs" value={mutual.length} />
+                      <MetricCard label="Incoming" value={(summary.incoming as unknown[])?.length ?? 0} />
+                      <MetricCard label="Outgoing" value={(summary.outgoing as unknown[])?.length ?? 0} />
                     </div>
                     {(() => {
                       const graph = snapshot.graph as GraphDocument | undefined;

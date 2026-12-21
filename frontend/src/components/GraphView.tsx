@@ -3,28 +3,45 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { GraphDocument } from "../api/types";
 import { SourceLinks } from "./ui";
 
+// Warm reference palette (measured): coral primary, tan/olive secondary.
 const NODE_COLORS: Record<string, string> = {
-  account: "#2563eb",
-  post: "#7c3aed",
-  organization: "#0d9488",
-  domain: "#d97706",
-  url: "#4f46e5",
-  media: "#db2777",
+  account: "#dc544d",
+  post: "#e77773",
+  organization: "#8b5b3e",
+  domain: "#a97f55",
+  url: "#9b6a52",
+  media: "#c88b6e",
 };
 const EDGE_COLORS: Record<string, string> = {
-  authored: "#2563eb",
-  replied_to: "#0d9488",
-  references: "#9333ea",
-  mentions: "#0891b2",
-  quotes: "#9333ea",
-  reposts: "#16a34a",
-  links_to: "#d97706",
-  has_media: "#db2777",
+  authored: "#8f9bb3",
+  replied_to: "#8fae9b",
+  references: "#b3a06d",
+  mentions: "#9b8fb8",
+  mentioned_in_reposted_content: "#9b8fb8",
+  quotes: "#b3a06d",
+  reposts: "#9bb393",
+  links_to: "#c88b6e",
+  has_media: "#d6a06a",
 };
-
-function shorten(value: string, max: number): string {
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
-}
+const NODE_LABELS: Record<string, string> = {
+  account: "Account",
+  post: "Post",
+  organization: "Organization",
+  domain: "Domain",
+  url: "URL",
+  media: "Media",
+};
+const EDGE_LABELS: Record<string, string> = {
+  authored: "Authored",
+  replied_to: "Replied to",
+  references: "References",
+  mentions: "Mentions",
+  mentioned_in_reposted_content: "Mentioned in reposted content",
+  quotes: "Quotes",
+  reposts: "Reposts",
+  links_to: "Links to",
+  has_media: "Has media",
+};
 
 interface Selection {
   kind: "node" | "edge";
@@ -87,6 +104,11 @@ export function GraphView({
     [graph],
   );
 
+  const allEdgeTypes = useMemo(
+    () => Array.from(new Set(graph.edges.map((edge) => edge.type))).sort(),
+    [graph],
+  );
+
   useEffect(() => {
     if (!containerRef.current) return;
     const cy = cytoscape({
@@ -118,12 +140,15 @@ export function GraphView({
             "text-halign": "center",
             "text-wrap": "ellipsis",
             "text-max-width": "140px",
-            color: "#0f172a",
+            color: "#f2f1ef",
+            "text-background-color": "#191514",
+            "text-background-opacity": 0.85,
+            "text-background-padding": "2px",
             "background-color": (node: cytoscape.NodeSingular) =>
-              NODE_COLORS[String(node.data("type"))] ?? "#64748b",
+              NODE_COLORS[String(node.data("type"))] ?? "#8a8583",
             "border-width": 1.5,
             "border-color": (node: cytoscape.NodeSingular) =>
-              node.data("collected") ? "#0f172a" : "#94a3b8",
+              node.data("collected") ? "#f2f1ef" : "#6b6562",
             "border-style": (node: cytoscape.NodeSingular) =>
               node.data("placeholder") ? "dashed" : "solid",
             opacity: (node: cytoscape.NodeSingular) =>
@@ -132,7 +157,7 @@ export function GraphView({
         },
         {
           selector: "node:selected",
-          style: { "border-width": 4, "border-color": "#f59e0b" },
+          style: { "border-width": 4, "border-color": "#f6d4d1" },
         },
         {
           selector: "edge",
@@ -140,8 +165,10 @@ export function GraphView({
             width: 2,
             "curve-style": "bezier",
             "target-arrow-shape": "triangle",
-            "target-arrow-color": (edge) => EDGE_COLORS[String(edge.data("type"))] ?? "#64748b",
-            "line-color": (edge) => EDGE_COLORS[String(edge.data("type"))] ?? "#64748b",
+            "target-arrow-color": (edge: cytoscape.EdgeSingular) =>
+              EDGE_COLORS[String(edge.data("type"))] ?? "#6b6562",
+            "line-color": (edge: cytoscape.EdgeSingular) =>
+              EDGE_COLORS[String(edge.data("type"))] ?? "#6b6562",
             "line-style": "solid",
             "arrow-scale": 0.9,
           },
@@ -152,8 +179,8 @@ export function GraphView({
             width: 4,
             label: "data(label)",
             "font-size": 10,
-            color: "#0f172a",
-            "text-background-color": "#ffffff",
+            color: "#f2f1ef",
+            "text-background-color": "#191514",
             "text-background-opacity": 0.9,
             "text-background-padding": "2px",
           },
@@ -251,6 +278,16 @@ export function GraphView({
     });
   }
 
+  function toggleFullscreen() {
+    const host = containerRef.current?.parentElement;
+    if (!host) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => undefined);
+    } else {
+      host.requestFullscreen().catch(() => undefined);
+    }
+  }
+
   const metadata = graph.metadata;
 
   return (
@@ -264,36 +301,35 @@ export function GraphView({
           {metadata.node_count} nodes · {metadata.edge_count} edges · verification:{" "}
           {metadata.edge_verification ?? "—"}
         </span>
-        {allTypes.map((type) => (
-          <label key={type} className="flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={visibleTypes.has(type)}
-              onChange={() => toggleType(type)}
-            />
-            {type}
-          </label>
-        ))}
         <input
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search labels…"
-          className="rounded-md border px-2 py-1"
-          style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
+          className="rounded-md border px-2 py-1 text-xs"
+          style={{ borderColor: "var(--color-line)", background: "var(--color-card)",
+                   color: "var(--color-body)" }}
         />
         <button
           type="button"
-          className="rounded-md border px-2 py-1"
-          style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
+          className="rounded-md px-2 py-1"
+          style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
           onClick={() => cyRef.current?.fit(cyRef.current.elements(), 40)}
         >
           Fit
         </button>
         <button
           type="button"
-          className="rounded-md border px-2 py-1"
-          style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
+          className="rounded-md px-2 py-1"
+          style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
+          onClick={toggleFullscreen}
+        >
+          ⛶ Fullscreen
+        </button>
+        <button
+          type="button"
+          className="rounded-md px-2 py-1"
+          style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
           onClick={() => {
             const blob = new Blob([JSON.stringify(graph, null, 2)], {
               type: "application/json",
@@ -310,59 +346,109 @@ export function GraphView({
         </button>
       </div>
 
-      <div
-        ref={containerRef}
-        className="w-full rounded-xl border"
-        style={{ height, borderColor: "var(--color-line)", background: "#ffffff" }}
-        role="img"
-        aria-label="Evidence-linked relationship graph"
-      />
+      <div className="flex flex-col gap-3 lg:flex-row">
+        <div
+          ref={containerRef}
+          className="min-w-0 flex-1 rounded-lg"
+          style={{ height, background: "#151210" }}
+          role="img"
+          aria-label="Evidence-linked relationship graph"
+        />
+        <div className="w-full shrink-0 rounded-lg p-3 text-xs lg:w-52"
+          style={{ background: "var(--color-card)" }}>
+          <div className="mb-2 font-bold uppercase tracking-wide"
+            style={{ color: "var(--color-muted)" }}>
+            Legend
+          </div>
+          <div className="mb-2 flex flex-col gap-1">
+            {allTypes.map((type) => (
+              <label key={type} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={!visibleTypes.has(type)}
+                  onChange={() => toggleType(type)}
+                />
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-sm"
+                  style={{ background: NODE_COLORS[type] ?? "#8a8583" }}
+                />
+                <span style={{ color: "var(--color-body)" }}>{NODE_LABELS[type] ?? type}</span>
+              </label>
+            ))}
+            <div className="mt-1 flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm border border-dashed"
+                style={{ borderColor: "#6b6562", background: "transparent" }} />
+              <span style={{ color: "var(--color-muted)" }}>Referenced, not collected</span>
+            </div>
+          </div>
+          <div className="mb-1 font-bold uppercase tracking-wide"
+            style={{ color: "var(--color-muted)" }}>
+            Relationships
+          </div>
+          <div className="flex flex-col gap-1">
+            {allEdgeTypes.map((type) => (
+              <div key={type} className="flex items-center gap-1.5">
+                <span className="inline-block h-0.5 w-3"
+                  style={{ background: EDGE_COLORS[type] ?? "#6b6562" }} />
+                <span style={{ color: "var(--color-body)" }}>{EDGE_LABELS[type] ?? type}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
 
       {selection && (
-        <div className="rounded-xl border p-3 text-sm" style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}>
+        <div className="rounded-lg p-3 text-sm" style={{ background: "var(--color-card)" }}>
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold" style={{ color: "var(--color-ink)" }}>
               {selection.kind === "node" ? "Node" : "Edge"} · {selection.label}
             </span>
             {selection.kind === "node" && selection.placeholder && (
               <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                style={{ background: "var(--color-warn-bg)", color: "var(--color-warn)" }}>
+                style={{ background: "var(--color-warn)", color: "var(--color-warn-ink)" }}>
                 Referenced, not collected
               </span>
             )}
           </div>
           <dl className="mt-1 grid grid-cols-1 gap-x-6 md:grid-cols-2">
             <div>
-              <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--color-subtle)" }}>
                 {selection.kind === "node" ? "Node type" : "Relationship type"}
               </dt>
-              <dd>{selection.type}</dd>
+              <dd style={{ color: "var(--color-body)" }}>{selection.type}</dd>
             </div>
             <div>
-              <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--color-subtle)" }}>
                 Evidence records
               </dt>
-              <dd className="font-mono text-xs">{selection.evidenceIds.length > 0 ? selection.evidenceIds.join(", ") : "—"}</dd>
+              <dd className="font-mono text-xs">
+                {selection.evidenceIds.length > 0 ? selection.evidenceIds.join(", ") : "—"}
+              </dd>
             </div>
             <div>
-              <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--color-subtle)" }}>
                 Source links
               </dt>
               <dd><SourceLinks urls={selection.sourceUrls} limit={3} /></dd>
             </div>
             {selection.properties.note != null && (
               <div>
-                <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>Note</dt>
-                <dd>{String(selection.properties.note)}</dd>
+                <dt className="text-[11px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--color-subtle)" }}>Note</dt>
+                <dd style={{ color: "var(--color-body)" }}>{String(selection.properties.note)}</dd>
               </div>
             )}
           </dl>
           <details className="mt-2">
-            <summary className="cursor-pointer text-xs font-medium" style={{ color: "var(--color-muted)" }}>
+            <summary className="cursor-pointer text-xs font-medium"
+              style={{ color: "var(--color-muted)" }}>
               Technical JSON (full record)
             </summary>
             <pre className="mt-1 max-h-48 overflow-auto rounded-md p-2 text-[11px]"
-              style={{ background: "var(--color-canvas)" }}>
+              style={{ background: "var(--color-canvas-deep)", color: "var(--color-body)" }}>
               {JSON.stringify(selection.properties, null, 2)}
             </pre>
           </details>
@@ -375,8 +461,4 @@ export function GraphView({
       )}
     </div>
   );
-}
-
-export function nodeLabelShort(label: string): string {
-  return shorten(label, 18);
 }

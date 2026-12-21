@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { ConversationBundle } from "../api/types";
 import { GraphView } from "../components/GraphView";
-import { Card, EmptyState, ErrorBox, Loading, MetricCard } from "../components/ui";
+import { Card, EmptyState, ErrorBox, Loading, MetricCard, SectionTitle } from "../components/ui";
 
 interface Thread {
   conversation_id: string;
@@ -86,7 +86,8 @@ export function Conversations() {
         <MetricCard label="Uncollected parents" value={summary.missing_parent_count} />
       </div>
 
-      <Card title="Threads">
+      <SectionTitle label="Threads" sub="derived from collected posts only" />
+      <Card>
         {summary.threads.length === 0 ? (
           <EmptyState
             title="No threads recorded"
@@ -113,7 +114,7 @@ export function Conversations() {
                     {thread.root_post_id}
                     {!thread.root_collected && (
                       <span className="ml-1 rounded-full px-1.5 py-0.5 text-[10px]"
-                        style={{ background: "var(--color-warn-bg)", color: "var(--color-warn)" }}>
+                        style={{ background: "var(--color-warn)", color: "var(--color-warn-ink)" }}>
                         root not collected
                       </span>
                     )}
@@ -138,7 +139,9 @@ export function Conversations() {
       </Card>
 
       {summary.missing_parent_refs.length > 0 && (
-        <Card title="Referenced parents that were not collected">
+        <>
+          <SectionTitle label="Uncollected Referenced Parents" sub="reported honestly — never fabricated" />
+          <Card>
           <ul className="list-inside list-disc text-sm" style={{ color: "var(--color-body)" }}>
             {summary.missing_parent_refs.map((ref) => (
               <li key={`${ref.post_id}-${ref.parent_post_id}`} className="py-0.5">
@@ -147,13 +150,15 @@ export function Conversations() {
               </li>
             ))}
           </ul>
-        </Card>
+          </Card>
+        </>
       )}
 
-      <Card
-        title="Conversation graph"
-        subtitle="Nodes: collected accounts and posts, plus placeholder nodes for uncollected referenced posts. Edges: authored, replied_to, references — all evidence-linked."
-      >
+      <SectionTitle
+        label="Conversation Graph"
+        sub="collected accounts and posts plus dashed placeholder nodes for uncollected referenced posts; every edge is evidence-linked"
+      />
+      <Card>
         <GraphView graph={bundle.graph} height={460} />
       </Card>
     </div>

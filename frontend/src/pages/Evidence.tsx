@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
-import { Card, EmptyState, ErrorBox, Loading, MetricCard, SourceLinks, Timestamp } from "../components/ui";
+import { Card, EmptyState, ErrorBox, Loading, MetricCard, PrimaryButton, SectionTitle, SourceLinks, Timestamp } from "../components/ui";
 
 interface EvidenceRow {
   evidence_id: string;
@@ -88,17 +88,12 @@ export function Evidence() {
         <MetricCard label="Coverage" value={<span className="text-sm">{coverage.summary ?? "—"}</span>} />
       </div>
 
-      <Card title="Local re-verification">
+      <SectionTitle label="Local Re-verification" sub="never calls a provider" />
+      <Card>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <button
-            type="button"
-            onClick={reverify}
-            disabled={verifying}
-            className="rounded-md px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-            style={{ background: "var(--color-accent)" }}
-          >
+          <PrimaryButton onClick={reverify} disabled={verifying}>
             {verifying ? "Re-verifying…" : "Re-verify stored evidence (local SHA-256)"}
-          </button>
+          </PrimaryButton>
           <span className="text-xs" style={{ color: "var(--color-muted)" }}>
             Re-hashes retained files and re-checks references on this machine. Never
             modifies evidence bytes, hashes or timestamps.
@@ -115,7 +110,9 @@ export function Evidence() {
       {records.length === 0 ? (
         <EmptyState title="No evidence records stored" />
       ) : (
-        <Card title="Evidence records" subtitle="One row per captured provider response.">
+        <>
+          <SectionTitle label="Evidence Records" sub={`${records.length} captured provider response(s)`} />
+          <Card>
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>
@@ -151,17 +148,21 @@ export function Evidence() {
               ))}
             </tbody>
           </table>
-        </Card>
+          </Card>
+        </>
       )}
 
       {coverage.notes && coverage.notes.length > 0 && (
-        <Card title="Coverage limitations">
+        <>
+          <SectionTitle label="Coverage Limitations" />
+          <Card>
           <ul className="list-inside list-disc text-sm" style={{ color: "var(--color-body)" }}>
             {coverage.notes.map((note) => (
               <li key={note} className="py-0.5">{note}</li>
             ))}
           </ul>
-        </Card>
+          </Card>
+        </>
       )}
     </div>
   );

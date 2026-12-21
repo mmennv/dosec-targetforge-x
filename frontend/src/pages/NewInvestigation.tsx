@@ -6,13 +6,23 @@ import type {
   Preflight,
   ProviderCapabilityReport,
 } from "../api/types";
-import { Card, EmptyState, ErrorBox, StatusPill } from "../components/ui";
+import {
+  Card,
+  Chip,
+  EmptyState,
+  ErrorBox,
+  KV,
+  PrimaryButton,
+  SectionTitle,
+  SelectChip,
+  StatusPill,
+} from "../components/ui";
 
-const STEPS = [
-  { num: 1, label: "Enter target", detail: "Type a public @handle or x.com profile URL. Normalization happens on the backend locally only." },
-  { num: 2, label: "Review normalized scope", detail: "Confirm the normalized handle, canonical profile URL, maximum posts and scope notes. No network call is made." },
-  { num: 3, label: "Review provider & cost", detail: "Check provider status and the estimate — shown only when reliable, otherwise explicitly unavailable." },
-  { num: 4, label: "Open stored or deliberately start live", detail: "Reopening stored results is always local. A new live collection requires explicit confirmation and is blocked without a permitted provider." },
+const DEPTH_TIERS = [
+  { label: "Light", limit: 5, detail: "5 posts" },
+  { label: "Medium", limit: 10, detail: "10 posts" },
+  { label: "Recommended", limit: 25, detail: "25 posts" },
+  { label: "Deep", limit: 50, detail: "50 posts" },
 ];
 
 export function NewInvestigation() {
@@ -98,7 +108,7 @@ export function NewInvestigation() {
   const canStart = Boolean(normalized?.normalized_username) && !preflightError && !submitting;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       <header>
         <h1 className="text-xl font-bold" style={{ color: "var(--color-ink)" }}>New Investigation</h1>
         <p className="text-sm" style={{ color: "var(--color-muted)" }}>
@@ -107,181 +117,243 @@ export function NewInvestigation() {
         </p>
       </header>
 
-      <div className="grid grid-cols-1 gap-2 md:grid-cols-4">
-        {STEPS.map((step) => (
-          <div key={step.num} className="rounded-xl border p-3"
-            style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}>
-            <span
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold"
-              style={{ background: "var(--color-info-bg)", color: "var(--color-info)" }}
-            >
-              {step.num}
-            </span>
-            <div className="mt-1 text-sm font-semibold" style={{ color: "var(--color-ink)" }}>
-              {step.label}
-            </div>
-            <div className="mt-0.5 text-xs" style={{ color: "var(--color-muted)" }}>{step.detail}</div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card title="1 · Enter target and scope">
-          <label className="mb-1 block text-xs font-semibold" style={{ color: "var(--color-body)" }}>
-            Public X username or profile URL
-          </label>
-          <input
-            type="text"
-            value={username}
-            onChange={(event) => {
-              setUsername(event.target.value);
-              setConfirmed(false);
-              setOutcome(null);
-              setSubmitError(null);
-            }}
-            placeholder="@WHO or https://x.com/WHO"
-            className="w-full rounded-md border px-3 py-2 text-sm"
-            style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
-            aria-label="Public X username or profile URL"
-          />
-          <div className="mt-3 grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold" style={{ color: "var(--color-body)" }}>
-                Maximum posts
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+        <div className="flex flex-col gap-5 xl:col-span-2">
+          <div>
+            <SectionTitle label="Profile Investigation" sub="normalized locally — no network call while typing" />
+            <Card>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide"
+                style={{ color: "var(--color-muted)" }}>
+                X Profile URL or Handle
               </label>
+              <input
+                type="text"
+                value={username}
+                onChange={(event) => {
+                  setUsername(event.target.value);
+                  setConfirmed(false);
+                  setOutcome(null);
+                  setSubmitError(null);
+                }}
+                placeholder="@WHO or https://x.com/WHO"
+                className="w-full rounded-md px-3 py-2 text-sm"
+                style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
+                aria-label="X profile URL or handle"
+              />
+            </Card>
+          </div>
+
+          <div>
+            <SectionTitle label="Maximum Posts" sub="bounded collection depth" />
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              {DEPTH_TIERS.map((tier) => (
+                <SelectChip
+                  key={tier.limit}
+                  label={tier.label}
+                  detail={tier.detail}
+                  active={limit === tier.limit}
+                  onClick={() => setLimit(tier.limit)}
+                />
+              ))}
+            </div>
+            <div className="mt-2 flex items-center gap-2 text-xs" style={{ color: "var(--color-muted)" }}>
+              Exact limit
               <input
                 type="number"
                 min={1}
                 max={100}
                 value={limit}
                 onChange={(event) => setLimit(Number(event.target.value))}
-                className="w-full rounded-md border px-3 py-2 text-sm"
-                style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
+                className="w-20 rounded-md px-2 py-1"
+                style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold" style={{ color: "var(--color-body)" }}>
-                Provider
-              </label>
-              <select
-                value={providerId}
-                onChange={(event) => setProviderId(event.target.value)}
-                className="w-full rounded-md border px-2 py-2 text-sm"
-                style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
-              >
-                <option value="">Auto — first permitted provider</option>
-                {capabilities.map((cap) => (
-                  <option key={cap.provider_id} value={cap.provider_id}>
-                    {cap.provider_id} — {cap.status}
-                  </option>
-                ))}
-              </select>
+              (1–100)
             </div>
           </div>
-          <label className="mb-1 mt-3 block text-xs font-semibold" style={{ color: "var(--color-body)" }}>
-            Scope notes (optional)
-          </label>
-          <textarea
-            value={scope}
-            onChange={(event) => setScope(event.target.value)}
-            rows={3}
-            placeholder="Purpose and analyst context (defensive / academic). Stored with the investigation."
-            className="w-full rounded-md border px-3 py-2 text-sm"
-            style={{ borderColor: "var(--color-line)", background: "var(--color-card)" }}
-          />
-        </Card>
 
-        <Card title="2 · Review normalized scope">
-          {preflightLoading && <div className="text-sm" style={{ color: "var(--color-muted)" }}>Validating locally…</div>}
-          {preflightError && <ErrorBox error={preflightError} />}
-          {!preflightLoading && !preflight && !preflightError && (
-            <EmptyState
-              title="Enter a handle to review scope"
-              note="Normalization is performed locally by the backend; no provider request is made while typing."
-            />
-          )}
-          {preflight && (
-            <dl>
-              <div className="py-1.5">
-                <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>Normalized handle</dt>
-                <dd className="text-sm font-medium" style={{ color: "var(--color-ink)" }}>@{normalized?.normalized_username}</dd>
+          <div>
+            <SectionTitle label="Modules" sub="real provider capabilities — declared, never assumed" />
+            <Card>
+              {capabilities.length === 0 ? (
+                <EmptyState title="No providers registered" />
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {capabilities.map((provider) => (
+                    <div key={provider.provider_id}
+                      className="rounded-md p-3"
+                      style={{ background: "var(--color-card-alt)" }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusPill status={provider.status} />
+                        <span className="font-mono text-xs" style={{ color: "var(--color-body)" }}>
+                          {provider.provider_id}
+                        </span>
+                        <span className="text-xs" style={{ color: "var(--color-subtle)" }}>
+                          {provider.display_name}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {provider.capabilities.map((cap) => (
+                          <span key={cap.name}
+                            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                            style={{
+                              background: cap.supported
+                                ? "var(--color-select)"
+                                : "var(--color-canvas-deep)",
+                              color: cap.supported
+                                ? "var(--color-select-ink)"
+                                : "var(--color-subtle)",
+                            }}>
+                            {cap.name}
+                            {cap.permitted ? "" : " · not permitted"}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+
+          <div>
+            <SectionTitle label="Provider & Scope" sub="optional notes stored with the investigation" />
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--color-muted)" }}>
+                  Provider
+                </label>
+                <select
+                  value={providerId}
+                  onChange={(event) => setProviderId(event.target.value)}
+                  className="w-full rounded-md px-2 py-2 text-sm"
+                  style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
+                >
+                  <option value="">Auto — first permitted provider</option>
+                  {capabilities.map((cap) => (
+                    <option key={cap.provider_id} value={cap.provider_id}>
+                      {cap.provider_id} — {cap.status}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="py-1.5">
-                <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>Canonical profile URL</dt>
-                <dd className="break-all text-sm">{normalized?.canonical_profile_url}</dd>
+              <div>
+                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--color-muted)" }}>
+                  Scope notes
+                </label>
+                <textarea
+                  value={scope}
+                  onChange={(event) => setScope(event.target.value)}
+                  rows={2}
+                  placeholder="Purpose and analyst context (defensive / academic)."
+                  className="w-full rounded-md px-3 py-2 text-sm"
+                  style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
+                />
               </div>
-              <div className="py-1.5">
-                <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>Cost estimate</dt>
-                <dd className="text-sm">{preflight.estimate?.label ?? "—"}</dd>
+            </div>
+          </div>
+
+          <Card>
+            <div className="rounded-md px-3 py-2 text-xs"
+              style={{ background: "var(--color-canvas-deep)", color: "var(--color-muted)" }}>
+              A new live collection may consume provider credits and is subject to backend
+              guards: bounded request counts, per-username duplicate cooldown and an explicit
+              permitted provider. Without a permitted live provider the request is honestly
+              recorded as BLOCKED — it never fabricates data. Background queues are not
+              supported: every collection is explicitly initiated and confirmed.
+            </div>
+            <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <label className="flex items-center gap-2 text-sm" style={{ color: "var(--color-body)" }}>
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={(event) => {
+                    setConfirmed(event.target.checked);
+                    setOutcome(null);
+                    setSubmitError(null);
+                  }}
+                  disabled={!canStart}
+                />
+                I deliberately start a new live collection for @{normalized?.normalized_username ?? "…"}
+                with maximum {limit} posts
+              </label>
+              <PrimaryButton onClick={startCollection} disabled={!canStart || !confirmed || submitting}>
+                {submitting ? "Starting…" : "Start Investigation"}
+              </PrimaryButton>
+            </div>
+            {submitError && <div className="mt-3"><ErrorBox error={submitError} /></div>}
+            {outcome && !submitError && (
+              <div className="mt-3 rounded-md px-3 py-2 text-sm"
+                style={{ background: "var(--color-ok)", color: "var(--color-ok-ink)" }}>
+                <div className="flex items-center gap-2">
+                  <StatusPill status={outcome.investigation?.status ?? "—"} />
+                  <span>
+                    Investigation {outcome.investigation?.investigation_id} finished with status{" "}
+                    {outcome.investigation?.status}.
+                  </span>
+                </div>
               </div>
-              <div className="py-1.5">
-                <dt className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--color-subtle)" }}>Recorded balance</dt>
-                <dd className="text-sm">
-                  {preflight.last_known_balance?.credits_remaining ?? "—"} credits
-                  (historical — never refreshed online)
-                </dd>
-              </div>
+            )}
+          </Card>
+        </div>
+
+        <div className="flex flex-col gap-5">
+          <div>
+            <SectionTitle label="Normalized Scope" sub="review before starting" />
+            <Card>
+              {preflightLoading && (
+                <div className="text-sm" style={{ color: "var(--color-muted)" }}>
+                  Validating locally…
+                </div>
+              )}
+              {preflightError && <ErrorBox error={preflightError} />}
+              {!preflightLoading && !preflight && !preflightError && (
+                <EmptyState
+                  title="Enter a handle to review scope"
+                  note="Normalization is performed locally by the backend; no provider request is made while typing."
+                />
+              )}
+              {preflight && (
+                <dl>
+                  <KV label="Normalized handle">@{normalized?.normalized_username}</KV>
+                  <KV label="Canonical profile URL">
+                    <span className="break-all">{normalized?.canonical_profile_url}</span>
+                  </KV>
+                  <KV label="Cost estimate">{preflight.estimate?.label ?? "—"}</KV>
+                  <KV label="Recorded balance">
+                    {preflight.last_known_balance?.credits_remaining ?? "—"} credits
+                    (historical — never refreshed online)
+                  </KV>
+                </dl>
+              )}
               {reusable && (
-                <div className="mt-2 rounded-md border px-3 py-2 text-xs"
-                  style={{ borderColor: "var(--color-info-bg)", background: "var(--color-info-bg)",
-                           color: "var(--color-info)" }}>
+                <div className="mt-2 rounded-md px-3 py-2 text-xs"
+                  style={{ background: "var(--color-select)", color: "var(--color-select-ink)" }}>
                   Stored results already exist for this handle. Reopen them from the
                   sidebar — always local, zero credits.
                 </div>
               )}
-            </dl>
-          )}
-        </Card>
-      </div>
+            </Card>
+          </div>
 
-      <Card title="4 · Open stored or deliberately start live">
-        <div className="rounded-md border px-3 py-2 text-xs"
-          style={{ borderColor: "var(--color-line)", background: "var(--color-canvas)",
-                   color: "var(--color-muted)" }}>
-          A new live collection may consume provider credits and is subject to backend
-          guards: bounded request counts, per-username duplicate cooldown and an explicit
-          permitted provider. Without a permitted live provider the request is honestly
-          recorded as BLOCKED — it never fabricates data.
-        </div>
-        <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(event) => {
-                setConfirmed(event.target.checked);
-                setOutcome(null);
-                setSubmitError(null);
-              }}
-              disabled={!canStart}
-            />
-            I deliberately start a new live collection for @{normalized?.normalized_username ?? "…"}
-            with maximum {limit} posts
-          </label>
-          <button
-            type="button"
-            onClick={startCollection}
-            disabled={!canStart || !confirmed || submitting}
-            className="rounded-md px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-            style={{ background: "var(--color-accent)" }}
-          >
-            {submitting ? "Starting…" : "Start live investigation"}
-          </button>
-        </div>
-        {submitError && <div className="mt-3"><ErrorBox error={submitError} /></div>}
-        {outcome && !submitError && (
-          <div className="mt-3 rounded-md border px-3 py-2 text-sm"
-            style={{ borderColor: "var(--color-ok-bg)", background: "var(--color-ok-bg)", color: "var(--color-ok)" }}>
-            <div className="flex items-center gap-2">
-              <StatusPill status={outcome.investigation?.status ?? "—"} />
-              <span>
-                Investigation {outcome.investigation?.investigation_id} finished with status{" "}
-                {outcome.investigation?.status}.
-              </span>
+          <div>
+            <SectionTitle label="Provider Filters" sub="quick status toggle" />
+            <div className="flex flex-wrap gap-1.5">
+              {capabilities.map((cap) => (
+                <Chip
+                  key={cap.provider_id}
+                  label={`${cap.provider_id} · ${cap.status}`}
+                  active={providerId === cap.provider_id}
+                  onClick={() =>
+                    setProviderId((current) => (current === cap.provider_id ? "" : cap.provider_id))
+                  }
+                />
+              ))}
             </div>
           </div>
-        )}
-      </Card>
+        </div>
+      </div>
     </div>
   );
 }
