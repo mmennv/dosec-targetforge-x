@@ -87,7 +87,7 @@ permitted live test actually succeeds and is recorded as evidence.
 
 ## Next steps
 
-1. Implement the twscrape provider adapter behind the existing capability/
+1. ✅ Implement the twscrape provider adapter behind the existing capability/
    authorization layer, defaulting to disabled (Phase C).
 2. Normalization + deduplication against the existing xfetch records and
    evidence pipeline (Phase C).
@@ -95,3 +95,26 @@ permitted live test actually succeeds and is recorded as evidence.
    (Phase D).
 4. A permitted live test requires a separate, explicit approval for an exact
    target, scope and access method. None is requested here.
+
+## Adapter implementation (Phase C, committed after this report)
+
+`targetforge_x/providers/twscrape_provider.py` implements the adapter:
+
+- Always registered in the default router as `twscrape`, always BLOCKED without
+  `TARGETFORGE_TWSCRAPE_ENABLED=1` **and** an explicit approval file named by
+  `TARGETFORGE_TWSCRAPE_APPROVAL` (scoped targets, capabilities, expiry, pool
+  path). The pool path is never auto-discovered.
+- Locked behavior: every collection method raises `ProviderAccessBlocked`; the
+  capability report shows `supported=True, permitted=False, zero_cost=True`
+  with "NOT live-tested" reasons; the router never selects it.
+- `normalize()`/`provenance()` work offline over raw GraphQL JSON (UserByScreenName,
+  UserTweets, TweetDetail shapes): decimal IDs only, placeholder stubs never
+  promoted to accounts, embedded retweeted/quoted parents stay `PostReference`s,
+  note_tweet fallback, media variants, engagement metrics, references and
+  attribution limits recorded as missing fields.
+- Unlocked live paths use twscrape's own pool with `raise_when_no_account=True`,
+  single bounded calls (profile + one timeline page), exact captured bytes,
+  and only non-secret request metadata (GraphQL path + rate-limit headers).
+  These paths are exercised in tests against a fake in-memory module and have
+  never made a real X request.
+- Tests: `tests/test_phase20_twscrape_provider.py` (22 tests, all offline).

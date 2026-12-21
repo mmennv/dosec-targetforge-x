@@ -11,15 +11,25 @@ from .routing import ProviderRouter
 
 
 def build_default_router(extra_providers: Iterable[XProvider] = ()) -> ProviderRouter:
-    """Create the registry with the built-in blocked provider plus extras.
+    """Create the registry with the built-in blocked and gated providers.
 
     ``extra_providers`` exists for an explicitly authorised future provider (or
     isolated tests). The xfetch provider is auto-registered only when
     ``XFETCH_API_KEY`` is present in the environment; without it the default
-    remains the blocked provider alone.
+    remains the blocked provider alone. The twscrape adapter is always
+    registered but stays permission-gated: without an explicit operator
+    approval and ``TARGETFORGE_TWSCRAPE_ENABLED=1`` it reports BLOCKED and is
+    never selectable (see ``twscrape_provider.py`` and
+    ``docs/phase20-twscrape.md``).
     """
 
-    providers: list[XProvider] = [BlockedXProvider(), *extra_providers]
+    from .twscrape_provider import TwscrapeProvider, load_approval_from_env
+
+    providers: list[XProvider] = [
+        BlockedXProvider(),
+        TwscrapeProvider(load_approval_from_env()),
+        *extra_providers,
+    ]
     if os.environ.get("XFETCH_API_KEY", "").strip():
         from .xfetch_provider import XFetchProvider
 

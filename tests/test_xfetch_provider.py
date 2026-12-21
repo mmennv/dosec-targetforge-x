@@ -320,9 +320,12 @@ def test_provenance_hashes_exact_bytes():
 
 def test_default_router_without_key_stays_blocked(monkeypatch):
     monkeypatch.delenv("XFETCH_API_KEY", raising=False)
+    monkeypatch.delenv("TARGETFORGE_TWSCRAPE_ENABLED", raising=False)
+    monkeypatch.delenv("TARGETFORGE_TWSCRAPE_APPROVAL", raising=False)
     assert configured_api_key() is False
     router = build_default_router()
-    assert [p.provider_id for p in router.providers()] == ["x-live-blocked"]
+    assert [p.provider_id for p in router.providers()] == ["x-live-blocked", "twscrape"]
+    assert router.available_permitted() == []
 
 
 def test_default_router_with_key_registers_xfetch(monkeypatch):

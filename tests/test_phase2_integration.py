@@ -36,7 +36,7 @@ def _app(tmp_path: Path, provider=None) -> Application:
 
 def test_default_router_never_registers_scweet_adapter(tmp_path):
     router = build_router_direct()
-    assert [provider.provider_id for provider in router.providers()] == ["x-live-blocked"]
+    assert [provider.provider_id for provider in router.providers()] == ["x-live-blocked", "twscrape"]
     assert all(
         not isinstance(provider, ScweetCompatibleProvider) for provider in router.providers()
     )
@@ -50,20 +50,22 @@ def test_default_router_never_registers_scweet_adapter(tmp_path):
     report = app.report(outcome.investigation.investigation_id)
     providers = report["source_attribution"]["providers"]
     by_id = {item["provider_id"]: item for item in providers}
-    assert set(by_id) == {"x-live-blocked", "scweet-compatible-adapter"}
+    assert set(by_id) == {"x-live-blocked", "twscrape", "scweet-compatible-adapter"}
     assert by_id["scweet-compatible-adapter"]["status"] == "BLOCKED"
     assert by_id["scweet-compatible-adapter"]["source_kind"] == "none"
+    assert by_id["twscrape"]["status"] == "BLOCKED"
+    assert by_id["twscrape"]["source_kind"] == "account_pool"
     assert all(
         cap["supported"] is False and cap["permitted"] is False
         for cap in by_id["scweet-compatible-adapter"]["capabilities"]
     )
 
-    # API surface reports only the default blocked provider.
+    # API surface reports the blocked provider and the gated twscrape adapter.
     client = TestClient(
         create_app(data_dir=tmp_path / "api-data", reports_dir=tmp_path / "api-reports")
     )
     caps = client.get("/api/v1/capabilities").json()["providers"]
-    assert [item["provider_id"] for item in caps] == ["x-live-blocked"]
+    assert [item["provider_id"] for item in caps] == ["x-live-blocked", "twscrape"]
 
 
 def test_phase2_fields_persist_to_sqlite_graph_json_and_csv(tmp_path):

@@ -44,6 +44,12 @@ from .xfetch_provider import (
     account_from_xfetch_user,
     post_from_xfetch_tweet,
 )
+from .twscrape_provider import (
+    TwscrapeApproval,
+    TwscrapeProvider,
+    load_approval_from_env,
+    normalize_raw_json as normalize_twscrape_json,
+)
 
 __all__ = [
     "AllProvidersFailed",
@@ -76,10 +82,14 @@ __all__ = [
     "ScweetUserPage",
     "ScweetUserRecord",
     "TransportAuthorisation",
+    "TwscrapeApproval",
+    "TwscrapeProvider",
     "XFetchProvider",
     "XProvider",
     "account_from_xfetch_user",
     "build_default_router",
+    "load_approval_from_env",
+    "normalize_twscrape_json",
     "parser_metadata",
     "post_from_xfetch_tweet",
 ]

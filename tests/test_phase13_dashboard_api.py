@@ -1188,7 +1188,8 @@ def test_dashboard_blocked_provider_and_invalid_input(historical: HistoricalEnv,
     at.run()
     at.text_input(key="new_username").set_value("https://x.com/jack").run()
     assert not at.exception
-    assert at.selectbox(key="new_provider").value == "x-live-blocked"
+    assert at.selectbox(key="new_provider").value is None  # "Auto — first permitted provider"
+    assert any(option.startswith("twscrape") for option in at.selectbox(key="new_provider").options)
     assert not any(w.key == "new_live_confirm" for w in at.checkbox)
     assert any("<b>Input</b>" in m.value and m.value.count("https://x.com/jack") == 2 for m in at.markdown)
     assert any(b.label.startswith("Open stored (0 credits)") for b in at.button)
