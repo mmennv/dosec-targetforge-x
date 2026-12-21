@@ -497,6 +497,16 @@ def build_report(
         if report.status in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
             limitations.extend(report.limitations)
     if used_provider == "xfetch-api-v1":
+        # Explain legacy requested_limit labels without rewriting sealed page metadata.
+        for record in latest_records:
+            page = record.page
+            if (all_valid and record.endpoint == "/search/recent" and record.http_status == 200
+                    and page.available_count == 0 and page.cursor_out_sha256 and page.stop_reason):
+                limitations.insert(0, (
+                    f"Empty search page ({page.dataset or 'posts'}, {record.evidence_id}). "
+                    "The provider returned zero rows with a continuation token. "
+                    "The item limit was not reached. Later page contents are unknown."
+                ))
         limitations.extend(
             [
                 "Collected through xfetch, a third-party X-data relay; the original upstream "

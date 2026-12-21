@@ -326,6 +326,76 @@ def test_empty_datasets_are_recorded_as_empty_not_failed(tmp_path, monkeypatch):
     )
 
 
+def test_empty_search_pages_with_cursors_are_not_limit_hits(tmp_path, monkeypatch):
+    app, calls, result, rows = _run(
+        tmp_path,
+        monkeypatch,
+        [
+            _full_responses()[0],
+            _ok([], charged=1, pagination={"next_token": "opaque-out"}),
+            _ok([], charged=1, pagination={"next_token": "opaque-in"}),
+        ],
+    )
+    assert len(calls) == 3
+    assert [params["query"] for _, params in calls[1:]] == ["from:jack", "@jack"]
+    assert all("next_token" not in params for _, params in calls[1:])
+    assert result.run.status.value == "PARTIAL_LIVE_SUCCESS"
+    assert result.run.error_code == "missing_datasets"
+    for key in ("posts", "replies", "mentions", "media"):
+        assert rows[key]["status"] == "partial"
+        assert rows[key]["collected_count"] == rows[key]["returned_count"] == 0
+        assert rows[key]["stop_reason"] == "empty_page_with_cursor"
+        assert rows[key]["error_code"] is None
+    iid = result.investigation.investigation_id
+    report = app.report(iid)
+    assert report["evidence_integrity"]["status"] == "VERIFIED"
+    assert report["collection"]["credit_usage"]["total_charged"] == 3
+    assert report["coverage"]["pagination_stop"] == "empty_page_with_cursor"
+    assert sum("Empty search page" in note for note in report["limitations"]) == 2
+    pages = [r.page for r in app.repository.list_evidence(iid) if r.page.index]
+    assert len(pages) == 2
+    assert all(p.stop_reason == "empty_page_with_cursor" and p.available_count == 0 for p in pages)
+    assert all(p.cursor_out_sha256 and not p.cursor_in_sha256 for p in pages)
+    assert len({p.cursor_out_sha256 for p in pages}) == 2
+
+
+def test_cursor_does_not_mask_filtered_authors(tmp_path, monkeypatch):
+    app, calls, result, rows = _run(
+        tmp_path,
+        monkeypatch,
+        [
+            _full_responses()[0],
+            _ok([_tweet("801", "other"), _tweet("802", "other")],
+                charged=3, pagination={"next_token": "opaque-out"}),
+            _ok([], charged=1, pagination={"next_token": "opaque-in"}),
+        ],
+    )
+    assert len(calls) == 3 and result.run.error_code == "incomplete_page"
+    assert rows["posts"]["returned_count"] == 2 and rows["posts"]["collected_count"] == 0
+    assert rows["mentions"]["stop_reason"] == "incomplete_page"
+    report = app.report(result.investigation.investigation_id)
+    assert report["coverage"]["pagination_stop"] == "incomplete_page"
+    assert sum("Empty search page" in note for note in report["limitations"]) == 1
+
+
+def test_short_nonempty_page_with_cursor_remains_distinct(tmp_path, monkeypatch):
+    app, calls, result, rows = _run(
+        tmp_path,
+        monkeypatch,
+        [
+            _full_responses()[0],
+            _ok([_tweet("803", "target", author="987654321")],
+                charged=2, pagination={"next_token": "opaque-out"}),
+            _ok([], charged=1),
+        ],
+    )
+    assert len(calls) == 3 and rows["posts"]["collected_count"] == 1
+    assert rows["posts"]["stop_reason"] == "next_page"
+    report = app.report(result.investigation.investigation_id)
+    assert report["coverage"]["pagination_stop"] == "next_page"
+    assert not any("Empty search page" in note for note in report["limitations"])
+
+
 def test_identity_failure_no_second_call(tmp_path, monkeypatch):
     for uid, handle in [("0", "jack"), ("12", "other")]:
         _, calls, result, rows = _run(

@@ -30,6 +30,7 @@ from .xfetch_provider import (
 )
 
 NAMES = ("profile", "posts", "replies", "followers", "following", "mentions", "media")
+CURSOR_STOPS = {"next_page", "empty_page_with_cursor"}
 
 
 @dataclass
@@ -135,7 +136,7 @@ def _summary(name, limit, items, issue=None, *, mode=None):
         "not_attempted",
     }:
         status = "unavailable"
-    elif issue in {"next_page", "unresolved", "incomplete_page", "sample_limit"}:
+    elif issue in CURSOR_STOPS or issue in {"unresolved", "incomplete_page", "sample_limit"}:
         status = "partial"
     elif issue:
         status = "failed"
@@ -148,7 +149,7 @@ def _summary(name, limit, items, issue=None, *, mode=None):
         collected_count=len(items),
         returned_count=returned,
         items=items,
-        error_code=issue,
+        error_code=None if mode == "recent search sample" and issue in CURSOR_STOPS else issue,
         mode=mode,
         stop_reason=issue or "exhausted",
     )
@@ -254,7 +255,11 @@ def _search(budget, account, query, limit, authored, pages, items, seen):
         return [], exc.code
     raw = page.raw
     raw.request_metadata["search_query"] = query
-    issue = "next_page" if page.next_cursor else None
+    # A continuation token says nothing about the contents of a later page.
+    issue = None
+    if page.next_cursor:
+        issue = "next_page" if rows else "empty_page_with_cursor"
+        page.stop_reason = "requested_limit" if len(rows) == limit else issue
     posts = []
     keys = set()
     for row in rows:
@@ -344,6 +349,8 @@ def _search(budget, account, query, limit, authored, pages, items, seen):
                     )
                 )
         raw.entity_refs.append(f"post:x:{pid}")
+    if authored and page.stop_reason == "requested_limit" and len(posts) < limit:
+        page.stop_reason = "incomplete_page"
     return posts, issue
 
 
@@ -440,12 +447,18 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
         _, incoming_error = _search(
             budget, account, f"@{username}", inbound, False, pages, items, seen
         )
+    # A cursor on one query must not mask a failure on the other.
+    search_error = next(
+        (reason for reason in (incoming_error, outgoing_error)
+         if reason and reason not in CURSOR_STOPS),
+        None,
+    )
     for name in ("posts", "replies", "mentions", "media"):
         if name not in requested:
             continue
         issue = outgoing_error
         if name in ("mentions", "replies"):
-            issue = incoming_error or outgoing_error
+            issue = search_error or incoming_error or outgoing_error
         if name == "posts" and outbound:
             outbound[0].raw.request_metadata["limit"] = n
         summaries[name] = _summary(
@@ -501,13 +514,11 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
         datasets=datasets,
         dataset_limits=requested,
         partial=partial,
-        error_code=budget.stopped or outgoing_error or incoming_error,
+        error_code=budget.stopped or search_error,
         stop_reason=(
-            "page_error"
-            if outgoing_error and outgoing_error != "next_page"
-            else "requested_limit"
-            if outgoing_error
-            else "exhausted"
+            outbound[0].stop_reason
+            if outbound and outbound[0].stop_reason
+            else "page_error" if outgoing_error else "exhausted"
         ),
         limitations=limitations,
     )
