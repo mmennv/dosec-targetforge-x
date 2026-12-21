@@ -199,7 +199,7 @@ def test_quote_mapping():
 
 
 def test_profile_fetch_uses_exact_bytes():
-    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1", content_source="recent_search")
     responses = [FakeResponse(200, {"data": {"user": USER_PAYLOAD, "recent_tweets": [TWEET_PAYLOAD]}, "meta": {"request_id": "req_1", "credits": {"charged": 21, "remaining": 979}}})]
     provider._request = lambda path, params=None: _serve(provider, path, params, responses)
     fetch = provider.get_profile("xfetch")
@@ -361,7 +361,7 @@ def test_end_to_end_pipeline_with_live_shaped_provider(tmp_path):
 
     from targetforge_x.application import Application
 
-    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1", content_source="recent_search")
     timeline_tweet = dict(TWEET_PAYLOAD)
     timeline_tweet["referenced_tweets"] = []  # a plain authored post
     responses = [

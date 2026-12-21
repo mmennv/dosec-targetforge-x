@@ -24,7 +24,7 @@ FAKE = "offline-only-sentinel-not-a-key"
 
 
 def laboratory(root):
-    provider = XFetchProvider(api_key=FAKE, base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key=FAKE, base_url="https://api.xfetch.io/v1", content_source="recent_search")
     profile = {
         "id": OWNER,
         "username": "lab18",

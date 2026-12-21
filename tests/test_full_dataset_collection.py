@@ -84,7 +84,7 @@ def _ok(
 def _provider(
     responses: list[FakeResponse], *, key: str = "test-key"
 ) -> tuple[XFetchProvider, list[tuple[str, Any]]]:
-    provider = XFetchProvider(api_key=key, base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key=key, base_url="https://api.xfetch.io/v1", content_source="recent_search")
     calls: list[tuple[str, Any]] = []
 
     def mocked(path: str, params: Any = None, *args: Any, **kwargs: Any):
@@ -489,7 +489,7 @@ def test_transport_uses_exact_documented_params_and_stops_on_429(tmp_path, monke
     import httpx
 
     key = "test-only-credential-echo-check"
-    provider = XFetchProvider(api_key=key)
+    provider = XFetchProvider(api_key=key, content_source="recent_search")
     app = _app(tmp_path, monkeypatch, provider)
     calls = []
 

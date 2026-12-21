@@ -1,7 +1,6 @@
-"""Sequential, one-page xfetch searches and reviewed audience reads.
+"""One-page xfetch timelines, explicit search compatibility and reviewed audience reads.
 
-The timeline, media and enriched list endpoints do not offer a small limit.
-Never substitute one of those, or a stored result, for a bounded request.
+Refuse timeline collection before any lookup unless upstream billing is bounded.
 """
 
 import json
@@ -24,6 +23,8 @@ from .base import (
 )
 from .xfetch_provider import (
     XFetchProvider,
+    TIMELINE_BUDGET,
+    timeline_maximum,
     _compact_post,
     account_from_xfetch_user,
     post_from_xfetch_tweet,
@@ -149,7 +150,7 @@ def _summary(name, limit, items, issue=None, *, mode=None):
         collected_count=len(items),
         returned_count=returned,
         items=items,
-        error_code=None if mode == "recent search sample" and issue in CURSOR_STOPS else issue,
+        error_code=None if name in {"posts", "replies", "mentions", "media"} and issue in CURSOR_STOPS else issue,
         mode=mode,
         stop_reason=issue or "exhausted",
     )
@@ -253,8 +254,28 @@ def _search(budget, account, query, limit, authored, pages, items, seen):
         )
     except ProviderError as exc:
         return [], exc.code
+    page.raw.request_metadata["search_query"] = query
+    return _tweet_rows(page, rows, account, limit, authored, items, seen)
+
+
+def _timeline(budget, account, route, limit, pages, items):
+    # /tweets/replies is itself a mixed timeline. A second /tweets read
+    # would duplicate ordinary posts and incur a separate charge.
+    if not valid_id(account.account_id) or account.protected is not False:
+        raise ProviderAccessBlocked("Verified public target required")
+    maximum = timeline_maximum(route)
+    try:
+        page, rows = _page(
+            budget, f"/users/{account.account_id}/{route}", None,
+            maximum, 1 + maximum, "posts", pages,
+        )
+    except ProviderError as exc:
+        return [], exc.code
+    return _tweet_rows(page, rows, account, limit, True, items, {}, timeline=True)
+
+
+def _tweet_rows(page, rows, account, limit, authored, items, seen, *, timeline=False):
     raw = page.raw
-    raw.request_metadata["search_query"] = query
     # A continuation token says nothing about the contents of a later page.
     issue = None
     if page.next_cursor:
@@ -292,12 +313,22 @@ def _search(budget, account, query, limit, authored, pages, items, seen):
             if post.author_account_id != seen[pid]:
                 issue = "incomplete_page"
             continue
+        if timeline and len(posts) >= limit:
+            page.stop_reason = "requested_limit"
+            issue = issue or "sample_limit"
+            break
         seen[pid] = post.author_account_id
+        reply_user = row.get("in_reply_to_user_id")
+        reply_user = reply_user if valid_id(reply_user) else None
+        reply = not post.is_retweet and bool(post.in_reply_to_post_id or reply_user)
         source = {"captures": [raw.capture_id]}
         record = dict(_compact_post(post), **source)
         if authored:
             posts.append(post)
-            items["posts"].append(record)
+            # Canonical posts keep the full selected timeline for evidence,
+            # media and content graphs. The dataset buckets are disjoint.
+            if not timeline or not reply:
+                items["posts"].append(record)
             for media in post.media:
                 items["media"].append(
                     dict(
@@ -313,12 +344,7 @@ def _search(budget, account, query, limit, authored, pages, items, seen):
                 )
         elif post.is_retweet:
             continue
-        reply_user = row.get("in_reply_to_user_id")
-        reply_user = reply_user if valid_id(reply_user) else None
-        if not post.is_retweet and (
-            (authored and (post.in_reply_to_post_id or reply_user))
-            or (not authored and reply_user == account.account_id)
-        ):
+        if reply and (authored or reply_user == account.account_id):
             items["replies"].append(
                 dict(
                     record,
@@ -379,11 +405,19 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
         requested.setdefault("mentions", count)
         requested.setdefault("media", count)
     n = min(limit, requested.get("posts", limit))
+    use_timeline = provider.content_source == "timeline"
+    ceiling = TIMELINE_BUDGET if use_timeline else 49
     budget = Budget(
         provider,
         min(7, max_requests if max_requests is not None else 7),
-        min(49, credit_budget or 49),
+        min(ceiling, credit_budget or ceiling),
     )
+    route = "tweets/replies" if "replies" in requested else "tweets"
+    if use_timeline:
+        # Reserve the flat profile lookup too. A failed preflight spends nothing.
+        timeline_maximum(route, budget.credits - 1)
+        if budget.requests < 2:
+            raise ProviderAccessBlocked("Profile plus timeline requires two requests.")
     raw = budget.read(f"/users/by-username/{username}", 1)
     user, _ = _payload(raw, dict)
     if (
@@ -421,9 +455,12 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
     outbound = []
     items = {key: [] for key in NAMES}
     seen = {}
-    posts, outgoing_error = _search(
-        budget, account, f"from:{username}", n, True, outbound, items, seen
-    )
+    if use_timeline:
+        posts, outgoing_error = _timeline(budget, account, route, n, outbound, items)
+    else:
+        posts, outgoing_error = _search(
+            budget, account, f"from:{username}", n, True, outbound, items, seen
+        )
     # Keep nested objects in the canonical posts within the same sample cap.
     # Raw evidence stays byte-for-byte, including any additional attachments.
     remaining = requested.get("media", limit)
@@ -442,7 +479,7 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
         for p in outbound
     ]
     incoming_error = budget.stopped
-    if {"replies", "mentions"} & requested.keys() and not budget.stopped:
+    if not use_timeline and {"replies", "mentions"} & requested.keys() and not budget.stopped:
         inbound = max(requested.get(k, 0) for k in ("mentions", "replies"))
         _, incoming_error = _search(
             budget, account, f"@{username}", inbound, False, pages, items, seen
@@ -461,9 +498,12 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
             issue = search_error or incoming_error or outgoing_error
         if name == "posts" and outbound:
             outbound[0].raw.request_metadata["limit"] = n
-        summaries[name] = _summary(
-            name, requested[name], items[name], issue, mode="recent search sample"
-        )
+        mode = "recent search sample"
+        if use_timeline:
+            mode = {"replies": "authored only", "mentions": "outgoing only"}.get(
+                name, "user timeline sample"
+            )
+        summaries[name] = _summary(name, requested[name], items[name], issue, mode=mode)
     if "mentions" in summaries:
         # Preserve raw bytes while limiting canonical, directed mentions to the selected rows.
         selected = {
@@ -490,8 +530,13 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
                 )
             )
     limitations = [
-        "One recent sample per query. No historical search, retries or pagination. "
-        "Received replies require an explicit target user ID. Missing results do not prove absence.",
+        (
+            "One user timeline page. Authored replies and outgoing mentions only. "
+            "Received replies and incoming mentions were not requested. Coverage is not exhaustive."
+            if use_timeline else
+            "One recent sample per query. No historical search, retries or pagination. "
+            "Received replies require an explicit target user ID. Missing results do not prove absence."
+        ),
         "Media metadata describes attachments observed on posts, not original ownership.",
     ]
     if any(d.error_code == "review_required" for d in summaries.values()):

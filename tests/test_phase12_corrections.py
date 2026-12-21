@@ -193,7 +193,7 @@ def _xfetch_app(tmp_path, monkeypatch):
     from targetforge_x.application import Application
     from targetforge_x.providers import XFetchProvider
 
-    provider = XFetchProvider(api_key="test-key-abc123", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key="test-key-abc123", base_url="https://api.xfetch.io/v1", content_source="recent_search")
 
     def tweet(post_id, text):
         return {
@@ -298,7 +298,7 @@ def test_missing_credit_metadata_is_not_invented(tmp_path, monkeypatch):
     from targetforge_x.providers import XFetchProvider
     from tests.test_xfetch_provider import _serve
 
-    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key="k", base_url="https://api.xfetch.io/v1", content_source="recent_search")
 
     def tweet(post_id):
         return {

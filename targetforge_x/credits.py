@@ -136,7 +136,7 @@ def estimate_collection_cost(
                     "reason, but no live collection can start."
                 ),
                 "documented_billing": (
-                    "Flat profile lookup 1 credit. Recent search and user batches cost 1 plus "
+                    "Flat profile lookup 1 credit. Timelines, recent search and user batches cost 1 plus "
                     "1 per result. Reviewed ID pages cost 1 plus 1 per 50 IDs."
                 ),
                 "reference_observation": last_xfetch,
@@ -154,11 +154,11 @@ def estimate_collection_cost(
             "requested_limit": limit,
             "depends_on_returned_items": True,
             "uncertainty": (
-                "Actual usage depends on returned records. The bounded workflow reserves "
-                "the published maximum per request. Legacy timeline page sizes vary."
+                "Actual usage depends on returned records. Timeline reads require a verified "
+                "maximum page charge. Local retention limits do not cap provider charges."
             ),
             "documented_billing": (
-                "Flat profile lookup 1 credit. Recent search and batch enrichment cost "
+                "Flat profile lookup 1 credit. Timelines, recent search and batch enrichment cost "
                 "1 base credit + 1 credit per returned item. ID lists cost 1 plus 1 per 50 IDs."
             ),
             "reference_observation": last_xfetch,

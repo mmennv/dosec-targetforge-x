@@ -364,7 +364,7 @@ def test_archived_report_preflight(historical):
 def test_missing_optional_fields_end_to_end(tmp_path, monkeypatch, empty):
     # Isolated test of a minimal profile and timeline. Never use as demo data.
     monkeypatch.delenv("XFETCH_API_KEY", raising=False)
-    provider = XFetchProvider(api_key="offline-test-only")
+    provider = XFetchProvider(api_key="offline-test-only", content_source="recent_search")
     rows = [] if empty else [
         {"id": "1", "author_id": "100"},
         {"id": "2", "author_id": "200", "text": "<em>plain text</em>"},

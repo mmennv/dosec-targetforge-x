@@ -25,11 +25,11 @@ const DEPTH_TIERS = [
 
 const COLLECTION_DATASETS = [
   { name: "profile", label: "Profile", detail: "Public handle and numeric ID from a fresh lookup." },
-  { name: "posts", label: "Posts", detail: "Recent results with a matching author ID." },
-  { name: "replies", label: "Replies", detail: "Authored and received, distinguished by source fields." },
+  { name: "posts", label: "Posts", detail: "Timeline posts and reposts with a matching author ID." },
+  { name: "replies", label: "Replies", detail: "Authored replies only. Requires an explicit reply reference." },
   { name: "followers", label: "Followers", detail: "Member IDs and available names. Requires scoped review." },
   { name: "following", label: "Following", detail: "Member IDs and available names. Requires scoped review." },
-  { name: "mentions", label: "Mentions", detail: "Explicit incoming and outgoing entities." },
+  { name: "mentions", label: "Mentions", detail: "Outgoing mentions in authored content only." },
   { name: "media", label: "Media", detail: "Post attachments and public URLs where supplied." },
 ] as const;
 
@@ -178,7 +178,7 @@ export function NewInvestigation() {
               ))}
             </div>
             <div className="mt-2 flex items-center gap-2 text-xs" style={{ color: "var(--color-muted)" }}>
-              Exact per-dataset limit
+              Local per-dataset retention limit
               <input
                 type="number"
                 min={1}
@@ -211,9 +211,8 @@ export function NewInvestigation() {
                 ))}
               </div>
               <p className="mt-2 text-xs" style={{ color: "var(--color-muted)" }}>
-                Recent search is a sample. Replies, mentions and media may be incomplete.
-                Up to 3 requests and 23 credits without audience approval, or 7 requests and
-                49 credits with approval, at published rates. No retries or historical pages.
+                One mixed timeline page. Received replies and incoming mentions are outside this sample.
+                The local retention limit does not cap billing. A known maximum charge is required before collection.
               </p>
             </Card>
           </div>
@@ -364,13 +363,15 @@ export function NewInvestigation() {
                   <KV label="Canonical profile URL">
                     <span className="break-all">{normalized?.canonical_profile_url}</span>
                   </KV>
-                  <KV label="Published rate estimate">{3 + 2 * limit} credits for profile and searches,
-                    up to {9 + 4 * limit} with approved lists</KV>
+                  <KV label="Timeline budget">
+                    {preflight.collection_plan?.timeline_credit_budget ?? 15} credits · 1 base + 1 per returned tweet
+                  </KV>
                   {!canStart && !submitting && !preflightLoading && (
                     <KV label="Live collection">
                       {!capabilities.some(c => c.provider_id === "xfetch-api-v1")
                         ? "Unavailable — XFETCH_API_KEY is missing on the backend."
-                        : "Unavailable — check xfetch selection, permissions and local limits."}
+                        : preflight.collection_plan?.timeline_blocker ??
+                          "Unavailable — check xfetch selection, permissions and local limits."}
                     </KV>
                   )}
                   <KV label="Recorded balance">

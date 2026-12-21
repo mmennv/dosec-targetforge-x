@@ -160,6 +160,8 @@ export interface Preflight {
     default_datasets: string[];
     per_dataset_limit: number;
     search_mode: string;
+    timeline_blocker?: string | null;
+    timeline_credit_budget?: number | null;
     historical_search_enabled: boolean;
     note: string;
   };

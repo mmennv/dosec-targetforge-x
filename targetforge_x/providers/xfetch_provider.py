@@ -1,9 +1,8 @@
 """xfetch API v1 provider — live X public-data relay (gated, env-activated).
 
-The username pilot uses /users/by-username and two bounded /search/recent
-queries. Follow reads require separately reviewed IDs and batch name lookups.
-The original aggregate /profiles/by-username and continuation-only timeline
-are retained for legacy callers. The pilot never invokes those paths.
+Bounded username investigations select the dedicated user timeline by default.
+The replies variant returns a mixed timeline. The older search path remains
+explicitly selectable by an injected provider, never as an automatic fallback.
 
 - Errors: ``invalid_api_key`` / ``revoked_api_key`` (401), ``insufficient_credits``
   (402), ``rate_limited`` (429), ``endpoint_not_found`` (404),
@@ -33,7 +32,7 @@ import sqlite3
 import time
 from threading import Lock
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar, Literal, Optional
 from urllib.parse import quote
 
 import httpx
@@ -75,6 +74,24 @@ ENV_BASE_URL = "XFETCH_BASE_URL"
 # One physical attempt per logical request: no retry storms around failures or
 # rate limits. Callers decide explicitly whether a later request is allowed.
 MAX_ATTEMPTS = 1
+# /v1 user timelines document next_token only and no data.maxItems. Only a
+# verified upstream upper bound belongs here. A local retention cap is irrelevant.
+TIMELINE_MAX_ITEMS: dict[str, int | None] = {"tweets": None, "tweets/replies": None}
+TIMELINE_BUDGET = 15
+
+
+def timeline_maximum(route: str, credits: int = TIMELINE_BUDGET) -> int:
+    maximum = TIMELINE_MAX_ITEMS.get(route)
+    if type(maximum) is not int or maximum < 1:
+        raise ProviderAccessBlocked(
+            "Timeline blocked: no documented maximum page size or charge. "
+            "A local item limit does not cap provider billing."
+        )
+    if 1 + maximum > min(credits, TIMELINE_BUDGET):
+        raise ProviderAccessBlocked("Timeline maximum charge exceeds the remaining credit budget.")
+    return maximum
+
+
 ACTIVE_CAPABILITIES = {
     CapabilityName.PROFILE,
     CapabilityName.POSTS,
@@ -88,11 +105,11 @@ ACTIVE_CAPABILITIES = {
 
 CAPABILITY_REASONS = {
     CapabilityName.PROFILE: (
-        "GET /v1/users/by-username/{username} for bounded investigations. Legacy aggregate available."
+        "GET /v1/users/by-username/{username} for bounded investigations."
     ),
     CapabilityName.POSTS: (
-        "GET /v1/search/recent with from: and exact author ID verification. "
-        "Legacy timeline reads have no provider-side page size."
+        "GET /v1/users/{id}/tweets requires a verified maximum charge. "
+        "Only exact author IDs are accepted."
     ),
     CapabilityName.POST_LOOKUP: "GET /v1/tweets/{id} (flat 1 credit).",
     CapabilityName.INTERACTIONS: (
@@ -103,7 +120,7 @@ CAPABILITY_REASONS = {
     CapabilityName.PUBLIC_METRICS: (
         "like/retweet/reply/quote/bookmark/view counts where the source returns them."
     ),
-    CapabilityName.REPLIES: "Explicit reply fields on recent samples. No assumption of complete coverage.",
+    CapabilityName.REPLIES: "GET /v1/users/{id}/tweets/replies includes ordinary posts. Only explicit replies qualify.",
     CapabilityName.SEARCH: (
         "GET /v1/search/recent (1 base + 1 per item; recent-only, no historical chunks; next_token pagination)."
     ),
@@ -409,11 +426,15 @@ class XFetchProvider(XProvider):
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         timeout: float = 30.0,
+        content_source: Literal["timeline", "recent_search"] = "timeline",
     ) -> None:
         self._api_key = (api_key if api_key is not None else os.environ.get(ENV_API_KEY, "")).strip()
         self._base_url = (
             base_url or os.environ.get(ENV_BASE_URL) or DEFAULT_BASE_URL
         ).rstrip("/")
+        if content_source not in {"timeline", "recent_search"}:
+            raise ValueError("Unknown xfetch content source")
+        self.content_source = content_source
         self._timeout = timeout
         self._collection_lock = Lock()
         self._profile_ids: dict[str, str] = {}
@@ -469,7 +490,7 @@ class XFetchProvider(XProvider):
                 ),
                 "Bounded usage: no auto top-ups, no plan changes, no paid operations. Free credits are "
                 "spent per response (1 base + 1 per returned item per response; post lookup 1).",
-                "Bounded mode uses flat profile lookup and recent search. Audience IDs and "
+                "Timeline reads require a verified page ceiling before dispatch. Audience IDs and "
                 "username enrichment require scoped review. No historical pagination.",
             ],
             limitations=[self._blocked_reason()] if not active else [
@@ -504,6 +525,14 @@ class XFetchProvider(XProvider):
     def _request(self, path: str, *, params: Optional[dict[str, Any]] = None) -> RawResponse:
         """GET one path with bounded retries; returns the exact captured bytes."""
 
+        # Also protect older direct methods. No aggregate lookup or 404
+        # fallback may turn an unpriced timeline into a paid request.
+        if path.startswith("/profiles/by-username/"):
+            raise ProviderAccessBlocked("Aggregate profile has no verified timeline cost ceiling.")
+        if path.startswith("/users/") and not path.startswith("/users/by-username/"):
+            route = path.split("/", 3)[-1]
+            if route in ("tweets", "tweets/replies"):
+                timeline_maximum(route)
         url = f"{self._base_url}{path}"
         if params:
             url += "?" + "&".join(f"{key}={quote(str(value), safe='')}" for key, value in params.items())
@@ -584,7 +613,9 @@ class XFetchProvider(XProvider):
             raise ProviderAccessBlocked("An xfetch collection is already in progress")
         try:
             if not dataset_limits:
-                return super().collect_username(username, limit=limit, max_requests=max_requests)
+                if self.content_source == "recent_search":
+                    return super().collect_username(username, limit=limit, max_requests=max_requests)
+                dataset_limits = {"posts": limit, "replies": limit, "mentions": limit, "media": limit}
             if not self._active() or self._base_url != DEFAULT_BASE_URL:
                 raise ProviderAccessBlocked("Bounded collection requires the configured xfetch origin and key")
             return collect(self, username, limit, dataset_limits, max_requests, credit_budget)
@@ -636,15 +667,18 @@ class XFetchProvider(XProvider):
     def get_profile(self, username: str) -> ProfileFetch:
         if not self._active():
             raise ProviderAccessBlocked(self._blocked_reason())
-        raw = self._request(f"/profiles/by-username/{quote(username, safe='')}")
+        legacy = self.content_source == "recent_search"
+        resource = "profiles" if legacy else "users"
+        raw = self._request(f"/{resource}/by-username/{quote(username, safe='')}")
         payload = json.loads(raw.body.decode("utf-8"))
-        data = payload.get("data") if isinstance(payload, dict) else {}
-        if not isinstance(data, dict) or not isinstance(data.get("user"), dict):
+        data = payload.get("data") if isinstance(payload, dict) else None
+        user = data.get("user") if legacy and isinstance(data, dict) else data
+        if not isinstance(user, dict) or not _source_id(user.get("id")):
             error = ProviderMalformedResponse("xfetch profile response has no user object")
             error.response = raw
             raise error
         account = account_from_xfetch_user(
-            data["user"], provider=self.provider_id, collected_at=raw.fetched_at
+            user, provider=self.provider_id, collected_at=raw.fetched_at
         )
         if not account.username or account.username.casefold() != username.casefold():
             error = ProviderMalformedResponse("Returned profile does not match the requested handle")
@@ -685,7 +719,9 @@ class XFetchProvider(XProvider):
         }
         return user_id, metadata
 
-    def _page_posts(self, rows: list, raw: RawResponse, account: Account, limit: int) -> tuple[list[Post], bool]:
+    def _page_posts(
+        self, rows: list, raw: RawResponse, account: Account, limit: int, *, replies_only: bool = False,
+    ) -> tuple[list[Post], bool]:
         """Count distinct IDs against the limit. Retain the first observation."""
         selected: dict[str, Post] = {}
         incomplete = False
@@ -696,6 +732,12 @@ class XFetchProvider(XProvider):
             item = post_from_xfetch_tweet(
                 row, provider=self.provider_id, collected_at=raw.fetched_at, account=account,
             )
+            if replies_only:
+                if not account.account_id or item.author_account_id != account.account_id:
+                    incomplete = True
+                    continue
+                if item.is_retweet or not (item.in_reply_to_post_id or _source_id(row.get("in_reply_to_user_id"))):
+                    continue
             first = selected.setdefault(item.post_id, item)
             if first is not item and (first.author_account_id, first.published_at, first.text) != (
                 item.author_account_id, item.published_at, item.text
@@ -784,7 +826,7 @@ class XFetchProvider(XProvider):
             error = ProviderMalformedResponse("xfetch replies response has no data list")
             error.response = raw
             raise error
-        posts, incomplete = self._page_posts(data, raw, account_hint, limit)
+        posts, incomplete = self._page_posts(data, raw, account_hint, limit, replies_only=True)
         meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
         if meta.get("pagination") is not None and not isinstance(meta["pagination"], dict):
             incomplete = True

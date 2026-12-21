@@ -40,7 +40,7 @@ from components import local_import, network_pilot, xcli
 from components.graph_view import render_relationship_graph  # noqa: E402
 from targetforge_x.application import Application  # noqa: E402
 from targetforge_x.collection.normalizer import validate_limit, validate_username  # noqa: E402
-from targetforge_x.collection.service import LiveGuardError  # noqa: E402
+from targetforge_x.collection.service import DATASET_NAMES, LiveGuardError  # noqa: E402
 from targetforge_x.config import APP_VERSION, SCHEMA_VERSION, get_settings  # noqa: E402
 from targetforge_x.evidence import EvidenceIntegrityError  # noqa: E402
 
@@ -1384,8 +1384,9 @@ def _render_start_form(
         else "Start action — live collection currently blocked (0 credits)"
     )
     if not live_possible:
+        blocker = (preflight.get("collection_plan") or {}).get("timeline_blocker")
         st.warning(
-            "No permitted live provider is currently available. Submitting records the request and "
+            blocker or "No permitted live provider is currently available. Submitting records the request and "
             "an honest BLOCKED status; it collects no records and spends no credits."
         )
         st.caption(
@@ -1434,6 +1435,10 @@ def _render_start_form(
             scope=scope.strip() or None,
             provider_id=selected_provider,
             idempotency_key=st.session_state.get("new_inv_idempotency_key"),
+            dataset_limits=(
+                {name: 1 if name == "profile" else limit for name in DATASET_NAMES}
+                if preflight.get("provider_id") == "xfetch-api-v1" else None
+            ),
         )
     except LiveGuardError as exc:
         st.error(f"Live start blocked by local guard ({exc.code}): {exc} No provider request was made.")

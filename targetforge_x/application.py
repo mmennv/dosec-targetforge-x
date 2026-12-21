@@ -307,7 +307,22 @@ class Application:
                     "limitations": cap.limitations,
                 }
             )
-        live_possible = eligible and bool(limits["allowed"])
+        from .providers.xfetch_provider import TIMELINE_BUDGET, timeline_maximum
+
+        selected = self.router.get(selected_id) if selected_id else None
+        timeline = selected_id == "xfetch-api-v1" and selected.content_source == "timeline"
+        timeline_blocker = None
+        budget = min(TIMELINE_BUDGET, self.settings.live_credit_budget or TIMELINE_BUDGET)
+        if timeline:
+            try:
+                timeline_maximum("tweets/replies", budget - 1)
+                if limit > 10:
+                    timeline_blocker = "Use a local timeline limit of at most ten."
+                elif limits["effective_max_requests"] < 2:
+                    timeline_blocker = "Profile plus timeline requires two requests."
+            except ProviderError as exc:
+                timeline_blocker = exc.message
+        live_possible = eligible and bool(limits["allowed"]) and not timeline_blocker
         return {
             "schema_version": SCHEMA_VERSION,
             "normalization": {
@@ -347,19 +362,26 @@ class Application:
             "collection_plan": {
                 "default_datasets": ["profile", "posts", "replies", "followers", "following", "mentions", "media"],
                 "per_dataset_limit": min(10, limit),
-                "max_requests": min(7, limits["effective_max_requests"]),
-                "max_credits_at_published_rates": min(9 + 4 * min(limit, 10), self.settings.live_credit_budget or 49),
+                "max_requests": min(6 if timeline else 7, limits["effective_max_requests"]),
+                "max_credits_at_published_rates": None if timeline else min(
+                    9 + 4 * min(limit, 10), self.settings.live_credit_budget or 49
+                ),
+                "timeline_blocker": timeline_blocker,
+                "timeline_credit_budget": budget if timeline else None,
                 "audience_review_required": True,
-                "search_mode": "recent_only",
+                "search_mode": "disabled" if timeline else "recent_only",
                 "historical_search_enabled": False,
                 "note": (
+                    "One profile and one mixed timeline page. Only authored replies and outgoing "
+                    "mentions are in scope. Audience reads require separate review."
+                    if timeline else
                     "One profile, two recent searches, and up to four reviewed audience reads. "
                     "At most ten items per dataset. No historical search or retries."
                 ),
             },
             "permitted_scope": (
                 "Public X profile plus bounded public posts, replies, followers, following and "
-                "recent-only search for the target handle only, through a permitted provider "
+                "outgoing mentions for the target handle only, through a permitted provider "
                 "(xfetch relay requires XFETCH_API_KEY). No private accounts, no scraping/bypass, "
                 "no unofficial mirrors, no paid operations. Data is collected only after an "
                 "explicit live-start action; reopening stored investigations never calls a provider."
@@ -369,7 +391,7 @@ class Application:
                 "is not refreshed online. When pricing depends on returned items the exact cost is "
                 "unknown before collection; the request limit and credit budget bound the request "
                 "count, not per-item charges across the profile, posts, replies, followers, "
-                "following and search responses. Duplicate live submissions are blocked by "
+                "following and timeline responses. Duplicate live submissions are blocked by "
                 "idempotency key and cooldown."
             ),
         }

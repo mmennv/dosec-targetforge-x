@@ -26,7 +26,7 @@ from targetforge_x.api.app import create_app
 from targetforge_x.application import Application
 from targetforge_x.collection.service import LiveGuardError
 from targetforge_x.credits import build_credit_ledger, estimate_collection_cost, evaluate_live_limits
-from targetforge_x.providers.xfetch_provider import XFetchProvider
+from targetforge_x.providers.xfetch_provider import TIMELINE_MAX_ITEMS, XFetchProvider
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 HIST_DB_SOURCE = PROJECT_ROOT / "data" / "targetforge_x.sqlite3"
@@ -664,8 +664,9 @@ def test_no_secret_leakage_and_no_live_requests_with_configured_key(historical: 
         assert SENTINEL_KEY not in response.text
         assert "Bearer " not in response.text
     preflight = responses[-1].json()
-    assert preflight["live_start_possible"] is True
-    assert preflight["live_start_will_spend_credits"] is True
+    assert preflight["live_start_possible"] is False
+    assert preflight["live_start_will_spend_credits"] is False
+    assert "no documented maximum" in preflight["collection_plan"]["timeline_blocker"]
     assert preflight["estimate"]["status"] == "unknown"
     assert preflight["estimate"]["label"] == "Estimate unavailable"
     assert preflight["estimate"]["estimate_available"] is False
@@ -900,7 +901,20 @@ def test_dashboard_new_investigation_preflight_reopen_and_no_live_start(historic
     assert historical.net_calls == []
 
 
+def test_dashboard_unpriced_timeline_blocks_even_with_key(historical: HistoricalEnv, monkeypatch):
+    monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
+    at = _dashboard(historical, monkeypatch)
+    at.session_state["page_selector"] = "New Investigation"
+    at.run()
+    at.text_input(key="new_username").set_value("jack").run()
+    assert not at.exception
+    assert any("no documented maximum" in w.value for w in at.warning)
+    assert not any(w.key == "new_live_confirm" for w in at.checkbox)
+    assert historical.net_calls == []
+
+
 def test_dashboard_live_start_requires_explicit_confirmation(historical: HistoricalEnv, monkeypatch):
+    monkeypatch.setitem(TIMELINE_MAX_ITEMS, "tweets/replies", 10)  # Hypothetical offline contract
     monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
@@ -933,7 +947,7 @@ def _mock_live_app(tmp_path, monkeypatch, *, cooldown: str = "60", max_requests:
         monkeypatch.delenv("TARGETFORGE_CREDIT_BUDGET", raising=False)
     else:
         monkeypatch.setenv("TARGETFORGE_CREDIT_BUDGET", budget)
-    provider = XFetchProvider(api_key="phase13-mock-key", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(api_key="phase13-mock-key", base_url="https://api.xfetch.io/v1", content_source="recent_search")
 
     def tweet(post_id: str, text: str) -> dict[str, Any]:
         return {
@@ -1161,6 +1175,7 @@ def test_credit_estimate_is_explicit_when_unknown_and_zero_when_blocked_or_fixtu
 
 
 def test_dashboard_fresh_confirmation_for_changed_request(historical: HistoricalEnv, monkeypatch):
+    monkeypatch.setitem(TIMELINE_MAX_ITEMS, "tweets/replies", 10)  # Hypothetical offline contract
     monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
