@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { DatasetSummary, Report } from "../api/types";
-import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, SectionTitle, StatusPill, Timestamp } from "../components/ui";
+import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, PrimaryButton, SecondaryButton, SectionTitle, StatusPill, Timestamp } from "../components/ui";
 
 interface RunRow {
   run_id?: string;
@@ -16,11 +16,19 @@ export function InvestigationDetail() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [actionPending, setActionPending] = useState("");
+  const [actionCancelled, setActionCancelled] = useState(false);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!investigationId) return;
     let cancelled = false;
     setLoading(true);
+    setActionPending("");
+    setActionCancelled(false);
+    setActionNotice(null);
+    setActionError(null);
     api
       .report(investigationId)
       .then((body) => {
@@ -57,6 +65,57 @@ export function InvestigationDetail() {
   const datasetLimitText = Object.keys(datasetLimits).length > 0
     ? Object.entries(datasetLimits).map(([name, value]) => `${name} ${value}`).join(" · ")
     : "Legacy profile + posts only";
+  const providerId = String(investigation.provider ?? "");
+  const attribution = (report.source_attribution as {
+    providers?: { provider_id?: string; status?: string }[];
+    provider_health?: { provider_id?: string; status?: string }[];
+  } | undefined) ?? {};
+  const twscrapeStatus = [
+    ...(attribution.provider_health ?? []),
+    ...(attribution.providers ?? []),
+  ].find((item) => item.provider_id === "twscrape" && item.status)?.status;
+  const canResume = providerId === "twscrape" && status !== "FULL_LIVE_SUCCESS";
+  const twscrapeUnavailable =
+    canResume && twscrapeStatus !== undefined && !["AVAILABLE", "PARTIAL"].includes(twscrapeStatus);
+
+  async function resumeCollection() {
+    if (!investigationId || actionPending) return;
+    const key = crypto.randomUUID();
+    setActionPending(key);
+    setActionCancelled(false);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const outcome = await api.recollectInvestigation(investigationId, {
+        provider_id: "twscrape",
+        idempotency_key: key,
+      });
+      setActionNotice(
+        `Collection finished: ${outcome.run.status}` +
+        `${outcome.run.error_code ? ` · ${outcome.run.error_code}` : ""}.`,
+      );
+    } catch (exc) {
+      setActionError((exc as Error).message);
+    } finally {
+      setActionPending("");
+    }
+    try {
+      setReport(await api.report(investigationId));
+    } catch (exc) {
+      setActionError((exc as Error).message);
+    }
+  }
+
+  async function cancelCollection() {
+    if (!actionPending) return;
+    try {
+      const response = await api.cancelCollection(actionPending);
+      if (response.cancel_requested) setActionCancelled(true);
+      else setActionError("No matching active collection. Wait for the result or retry cancellation.");
+    } catch (exc) {
+      setActionError((exc as Error).message);
+    }
+  }
 
   const phases = [
     { label: "Scope stored", done: true, note: `@${target} · limit ${String(investigation.requested_limit ?? "—")}` },
@@ -89,6 +148,37 @@ export function InvestigationDetail() {
           <StatusPill status={integrity.status} />
         </div>
       </div>
+
+      {(canResume || actionNotice || actionError) && (
+        <Card
+          title="Resume collection"
+          subtitle="Uses the verified durable checkpoint when present; otherwise starts a new bounded twscrape run. Same live guards apply."
+        >
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {canResume && (
+                <PrimaryButton disabled={!!actionPending || twscrapeUnavailable} onClick={resumeCollection}>
+                  {actionPending ? "Resuming…" : "Resume collection"}
+                </PrimaryButton>
+              )}
+              {actionPending && (
+                <SecondaryButton disabled={actionCancelled} onClick={cancelCollection}>
+                  {actionCancelled ? "Stopping after current operation…" : "Cancel collection"}
+                </SecondaryButton>
+              )}
+              {twscrapeUnavailable && (
+                <span className="text-xs" style={{ color: "var(--color-muted)" }}>
+                  twscrape is {twscrapeStatus} on this server. Check operator approval and provider status before resuming.
+                </span>
+              )}
+            </div>
+            {actionNotice && (
+              <p className="text-sm" style={{ color: "var(--color-body)" }}>{actionNotice}</p>
+            )}
+            {actionError && <ErrorBox error={actionError} />}
+          </div>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         <div className="flex flex-col gap-5 xl:col-span-2">

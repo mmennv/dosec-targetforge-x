@@ -168,11 +168,26 @@ Extended fields look like this inside the approval JSON:
 - **Safe resume**: `recollect` refuses to start while a RUNNING run is younger
   than 15 minutes (`run_in_progress`) and reserves no live action. Older
   RUNNING runs left by a crash are closed as `FAILED / interrupted` before
-  resume; stored records and evidence are never rewritten.
+  resume; stored evidence and completed run rows are never rewritten.
+  `POST /api/v1/investigations/{id}/collect` and the investigation detail page
+  expose the same operation; `POST /api/v1/collection/cancel` (Cancel in the UI
+  while collection is pending) stops after the current bounded operation and
+  leaves a resumable checkpoint.
 - **Responsible rate limits**: no retry loop. `x-rate-limit-remaining: 0`,
   HTTP 429 and an account lock stop collection as `rate_limited`; pages already
   returned are retained with honest dataset stop reasons.
-- **Incremental checkpoints**: a RUNNING run row is written before any provider
+- **Durable checkpoint/resume**: SQLite tables `collection_checkpoints` and
+  `collection_checkpoint_responses` commit each completed bounded operation and
+  its raw response bytes atomically before the next request. Resume verifies
+  SHA-256/capture attribution, replays completed operations offline without
+  re-fetching them, and keeps cumulative `requests_used` against the fixed
+  budget. Changed target/approval scope/session configuration/limits, corrupt
+  state, fresh RUNNING runs, active rate-limit waits and exhausted budgets are
+  rejected with `409` before any live guard reservation. Completed/exhausted
+  checkpoints prune raw rows. Normalized account/post/interaction rows remain
+  latest-run projections; older evidence rows/files and completed runs are
+  immutable and still verify.
+- **Incremental evidence**: a RUNNING run row is written before any provider
   call, and evidence persistence stays atomic per run so a crash cannot leave
-  half-verified evidence. Per-dataset mid-run evidence checkpoints are deferred
-  until they can be added without weakening evidence integrity.
+  half-verified evidence. A crash before persistence leaves only the durable
+  checkpoint, never partial evidence.

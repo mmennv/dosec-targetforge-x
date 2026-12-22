@@ -7,9 +7,12 @@ No live X request is made and no xfetch credit can be spent.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -108,6 +111,21 @@ def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_
     state = {"stop": stop, "crashed": False, "cancelled_once": False}
     calls = []
 
+    def maybe_cancel(key):
+        if state["stop"] != "cancel" or state["cancelled_once"]:
+            return
+        if key != state.get("cancel_at", "tweets"):
+            return
+        state["cancelled_once"] = True
+        assert not tw.cancel("wrong")
+        assert tw.cancel(state.get("request_key", "test-key"))
+
+    def maybe_pause(key):
+        if state.get("pause_at") != key:
+            return
+        state["paused"].set()
+        assert state["release"].wait(10), "test did not release paused transport"
+
     def reply(payload, status=200, headers=None):
         return SimpleNamespace(
             content=json.dumps(payload, ensure_ascii=False).encode(),
@@ -122,17 +140,23 @@ def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_
         async def user_by_login_raw(self, name):
             calls.append("profile")
             assert name == handle
+            maybe_pause("profile")
             if state["stop"] == "auth":
                 return reply({}, 401)
+            maybe_cancel("profile")
             return reply(raw["profile"])
 
         async def user_about_raw(self, name):
             calls.append("about")
             assert name == handle
+            maybe_pause("about")
+            maybe_cancel("about")
             return reply(raw["about"])
 
         async def tweet_details_raw(self, uid):
             calls.append("reference")
+            maybe_pause("reference")
+            maybe_cancel("reference")
             detail = raw.get("referenced_tweets", {}).get(str(uid))
             return reply(detail) if detail else None
 
@@ -141,6 +165,8 @@ def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_
             key = {"@" + handle: "at_target", "from:" + handle: "from_target",
                    "to:" + handle: "to_target"}[q]
             calls.append(key)
+            maybe_pause(key)
+            maybe_cancel(key)
             yield reply(raw["search"][key]["pages"][0])
             pytest.fail("Unexpected second page")
 
@@ -149,15 +175,13 @@ def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_
                 assert kv["count"] == limit
                 assert uid == int(target["rest_id"]) and 1 <= limit <= 10
                 calls.append(key)
+                maybe_pause(key)
                 if key == "replies_authored" and state["stop"] == "limit":
                     yield reply({}, 429)
                 elif key == "replies_authored" and state["stop"] == "mid_auth":
                     yield reply({}, 401)
                 else:
-                    if key == "tweets" and state["stop"] == "cancel" and not state["cancelled_once"]:
-                        state["cancelled_once"] = True
-                        assert not tw.cancel("wrong")
-                        assert tw.cancel("test-key")
+                    maybe_cancel(key)
                     yield reply(raw[key][0])
                 pytest.fail("Unexpected second page")
             return stream
@@ -941,3 +965,331 @@ def test_empty_pages_are_durable_completed_operations_without_invented_cursors(t
     assert "cursor_token" not in json.dumps(persisted)
     assert all("next_cursor" not in op and "request_cursor" not in op
                for op in persisted["operations"])
+
+
+# ---------------------------------------------------------------------------
+# End-to-end pilot: multiple interruptions, API cancel/resume, cumulative budget
+# ---------------------------------------------------------------------------
+
+def test_multi_resume_pilot_preserves_budget_history_and_outputs(tmp_path, monkeypatch):
+    """Isolated DB: crash, cancel, crash again, then finish with one call per operation."""
+
+    lab = checkpoint_lab(tmp_path, monkeypatch, full_raw(), network=True)
+    original = CheckpointJournal.record_operation
+    crash_keys = ["operation:posts"]
+
+    def wrapped(self, op_key, *args, **kwargs):
+        result = original(self, op_key, *args, **kwargs)
+        if op_key in crash_keys:
+            crash_keys.remove(op_key)
+            raise RuntimeError("simulated crash between bounded operations")
+        return result
+
+    monkeypatch.setattr(CheckpointJournal, "record_operation", wrapped)
+
+    first = lab.app.collection.investigate(lab.handle, idempotency_key="pilot-start")
+    iid = first.investigation.investigation_id
+    assert first.run.error_code == "internal_error"
+    assert lab.calls == FULL_CALLS[:2]
+    row, journal = checkpoint_row(lab.app, iid)
+    assert journal.state.status == "active"
+    assert journal.state.requests_used == 2
+    assert [op.key for op in journal.operations if op.status == "completed"] == [
+        "profile", "operation:posts"
+    ]
+    assert lab.app.repository.list_evidence(iid) == []
+
+    # Resume 1 (API): stop after at_target so a verified partial run is persisted.
+    lab.state.update(
+        stop="cancel", cancel_at="at_target", cancelled_once=False,
+        request_key="pilot-resume-1",
+    )
+    response = lab.client.post(
+        f"/api/v1/investigations/{iid}/collect",
+        json={"idempotency_key": "pilot-resume-1"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["run"]["error_code"] == "cancelled"
+    assert lab.calls == FULL_CALLS[:4]
+    partial_report = lab.app.report(iid)
+    assert partial_report["evidence_integrity"]["status"] == "VERIFIED"
+    evidence_after_cancel = evidence_snapshot(lab.app, iid)
+    assert evidence_after_cancel
+    journal = CheckpointJournal.load(lab.app.repository, row["checkpoint_id"])
+    journal.verify_integrity()
+    assert journal.state.status == "resumable"
+    assert journal.state.requests_used == 4
+    assert journal.state.resume_count == 1
+    assert journal.state.stop_reason == "cancelled"
+    runs_after_cancel = {run.run_id: run for run in lab.app.repository.list_collection_runs(iid)}
+    assert len(runs_after_cancel) == 2
+
+    # Resume 2 (API): crash after completing to_target; prior evidence stays intact.
+    lab.state.update(stop=None, cancel_at=None)
+    crash_keys.append("operation:received")
+    response = lab.client.post(
+        f"/api/v1/investigations/{iid}/collect",
+        json={"idempotency_key": "pilot-resume-2"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["run"]["error_code"] == "internal_error"
+    assert lab.calls == FULL_CALLS[:5]
+    assert evidence_snapshot(lab.app, iid) == evidence_after_cancel
+    journal = CheckpointJournal.load(lab.app.repository, row["checkpoint_id"])
+    journal.verify_integrity()
+    assert journal.state.status == "active"
+    assert journal.state.requests_used == 5
+    assert journal.state.resume_count == 2
+
+    # Resume 3 (API): finish; completed operations are replayed offline.
+    response = lab.client.post(
+        f"/api/v1/investigations/{iid}/collect",
+        json={"idempotency_key": "pilot-resume-3"},
+    )
+    assert response.status_code == 200, response.text
+    final = response.json()
+    assert final["investigation"]["status"] == "FULL_LIVE_SUCCESS"
+    assert final["run"]["error_code"] is None
+    assert lab.calls == FULL_CALLS
+    assert len(lab.calls) == 12
+
+    # Every operation called exactly once; cumulative budget persisted across all resumes.
+    journal = CheckpointJournal.load(lab.app.repository, row["checkpoint_id"])
+    journal.verify_integrity()
+    assert journal.state.status == "completed"
+    assert journal.state.requests_used == 12
+    assert journal.state.max_requests == 18
+    assert journal.state.resume_count == 3
+    assert journal.state.raw_retained is False
+    assert len(journal.operations) == len(FULL_CALLS)
+    assert lab.app.repository.list_checkpoint_response_meta(row["checkpoint_id"]) == []
+
+    # Evidence from the earlier cancelled run is byte-identical and still verifies.
+    report = lab.app.report(iid)
+    assert report["evidence_integrity"]["status"] == "VERIFIED"
+    assert all(item.valid for item in lab.app.verify_evidence(iid))
+    evidence_after = evidence_snapshot(lab.app, iid)
+    for evidence_id, snapshot in evidence_after_cancel.items():
+        assert evidence_after.get(evidence_id) == snapshot
+    evidence_ids = set(evidence_after)
+
+    # Datasets and normalized records match the replayed collection.
+    groups = {item["dataset"]: item for item in report["collection"]["datasets"]}
+    assert groups["profile"]["collected_count"] == 1
+    assert groups["own_tweets"]["collected_count"] == 2
+    assert groups["about"]["collected_count"] == 1
+    assert groups["referenced_tweets"]["collected_count"] == 2
+    for name in ("followers", "following", "verified_followers"):
+        assert groups[name]["collected_count"] == 10
+    posts = lab.app.repository.list_posts(iid)
+    accounts = lab.app.repository.list_accounts(iid)
+    assert len(accounts) == 1 and accounts[0].username == USER["legacy"]["screen_name"]
+    assert len(posts) == len({post.post_id for post in posts}) == 2
+    assert {post.post_id for post in posts} == {
+        p["post_id"] for p in report["posts"]
+    }
+    assert all(account.evidence_id in evidence_ids for account in accounts)
+    assert all(post.evidence_id in evidence_ids for post in posts)
+    assert all(interaction.evidence_ids and set(interaction.evidence_ids) <= evidence_ids
+               for interaction in lab.app.repository.list_interactions(iid))
+
+    # Graph and sample graph are evidence-linked and exposed read-only through the API.
+    graph = report["graph"]
+    assert graph["metadata"]["every_edge_has_evidence"] is True
+    assert graph["metadata"]["edge_count"] > 0
+    assert all(edge["evidence_ids"] and set(edge["evidence_ids"]) <= evidence_ids
+               for edge in graph["edges"])
+    sample = report["collection"]["sample_graph"]
+    assert sample is not None and sample["metadata"]["edge_count"] > 0
+    assert all(edge["evidence_ids"] and set(edge["evidence_ids"]) <= evidence_ids
+               for edge in sample["edges"])
+    api_graph = lab.client.get(f"/api/v1/investigations/{iid}/graph?mode=original")
+    assert api_graph.status_code == 200
+    assert api_graph.json()["metadata"]["node_count"] == graph["metadata"]["node_count"]
+    assert api_graph.json()["metadata"]["edge_count"] == graph["metadata"]["edge_count"]
+
+    # Run history is append-only: the cancelled and crashed runs remain unchanged.
+    runs = {run.run_id: run for run in lab.app.repository.list_collection_runs(iid)}
+    assert len(runs) == 4
+    assert runs[first.run.run_id].status.value == "FAILED"
+    assert runs[first.run.run_id].error_code == "internal_error"
+    for run_id, run in runs_after_cancel.items():
+        assert runs[run_id].model_dump() == run.model_dump()
+
+
+def test_api_cancel_of_resumed_collection_and_cumulative_budget(tmp_path, monkeypatch):
+    """Cancel a resumed collection via FastAPI; budget remains spent across resumes."""
+
+    lab = checkpoint_lab(tmp_path, monkeypatch, full_raw(), network=True, max_requests=4)
+    original = CheckpointJournal.record_operation
+
+    def wrapped(self, op_key, *args, **kwargs):
+        result = original(self, op_key, *args, **kwargs)
+        if op_key == "operation:posts" and not lab.state["crashed"]:
+            lab.state["crashed"] = True
+            raise RuntimeError("simulated crash between bounded operations")
+        return result
+
+    monkeypatch.setattr(CheckpointJournal, "record_operation", wrapped)
+    first = lab.app.collection.investigate(lab.handle, idempotency_key="pilot-budget-start")
+    iid = first.investigation.investigation_id
+    assert first.run.error_code == "internal_error"
+    assert lab.calls == FULL_CALLS[:2]
+    row, journal = checkpoint_row(lab.app, iid)
+    assert journal.state.requests_used == 2
+    assert journal.state.max_requests == 4
+
+    paused = threading.Event()
+    release = threading.Event()
+    lab.state.update(pause_at="at_target", paused=paused, release=release)
+    result = {}
+
+    def run_resume():
+        try:
+            result["response"] = lab.client.post(
+                f"/api/v1/investigations/{iid}/collect",
+                json={"idempotency_key": "pilot-budget-resume"},
+            )
+        except BaseException as exc:  # surfaced after the thread joins
+            result["error"] = exc
+
+    thread = threading.Thread(target=run_resume, daemon=True)
+    thread.start()
+    try:
+        assert paused.wait(10), "resumed collection never reached at_target"
+        assert lab.calls == FULL_CALLS[:4]
+        canceller = TestClient(create_app(lab.app))
+        wrong = canceller.post(
+            "/api/v1/collection/cancel", json={"idempotency_key": "not-this-run"}
+        )
+        assert wrong.status_code == 200 and wrong.json() == {"cancel_requested": False}
+        cancelled = canceller.post(
+            "/api/v1/collection/cancel", json={"idempotency_key": "pilot-budget-resume"}
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json() == {"cancel_requested": True}
+    finally:
+        release.set()
+        thread.join(15)
+    assert not thread.is_alive()
+    assert "error" not in result, result.get("error")
+    response = result["response"]
+    assert response.status_code == 200, response.text
+    outcome = response.json()
+    assert outcome["run"]["error_code"] == "cancelled"
+    assert outcome["run"]["status"] == "PARTIAL_LIVE_SUCCESS"
+    assert lab.calls == FULL_CALLS[:4]
+
+    journal = CheckpointJournal.load(lab.app.repository, row["checkpoint_id"])
+    journal.verify_integrity()
+    assert journal.state.status == "resumable"
+    assert journal.state.requests_used == journal.state.max_requests == 4
+    assert journal.state.resume_count == 1
+
+    # The already-spent cumulative budget refuses another resume before any live guard.
+    calls_before = list(lab.calls)
+    actions_before = live_action_count(lab.app)
+    runs_before = len(lab.app.repository.list_collection_runs(iid))
+    response = lab.client.post(
+        f"/api/v1/investigations/{iid}/collect",
+        json={"idempotency_key": "pilot-budget-over"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "checkpoint_budget_exhausted"
+    assert lab.calls == calls_before
+    assert live_action_count(lab.app) == actions_before
+    assert len(lab.app.repository.list_collection_runs(iid)) == runs_before
+    unchanged = CheckpointJournal.load(lab.app.repository, row["checkpoint_id"])
+    unchanged.verify_integrity()
+    assert unchanged.state.status == "resumable"
+    assert unchanged.state.requests_used == 4
+
+
+def test_isolated_copy_of_real_history_resumes_without_rewriting_records(tmp_path, monkeypatch):
+    """Copy real DB/evidence, migrate the copy, resume with mocked transport only."""
+
+    data_dir = Path(__file__).resolve().parent.parent / "data"
+    source_db = data_dir / "targetforge_x.sqlite3"
+    source_evidence = data_dir / "evidence"
+    if not source_db.is_file() or not source_evidence.is_dir():
+        pytest.skip("local historical data snapshot is not present")
+    original_hash = sha256_file(source_db)
+    real_evidence_hashes = {
+        str(path.relative_to(source_evidence)): sha256_file(path)
+        for path in source_evidence.rglob("*") if path.is_file()
+    }
+    copied_data = tmp_path / "db"
+    shutil.copytree(source_evidence, copied_data / "evidence")
+    shutil.copy2(source_db, copied_data / "targetforge_x.sqlite3")
+    copied_db = copied_data / "targetforge_x.sqlite3"
+    with sqlite3.connect(f"file:{copied_db}?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute(
+            "SELECT investigation_id FROM investigations "
+            "WHERE investigation_id = 'inv_57976bc6baa6' AND provider = 'twscrape'"
+        ).fetchone()
+        if row is None:
+            row = db.execute(
+                "SELECT investigation_id FROM investigations "
+                "WHERE provider = 'twscrape' AND target_username = 'black1hp' "
+                "ORDER BY created_at LIMIT 1"
+            ).fetchone()
+        if row is None:
+            pytest.skip("no stored twscrape investigation for black1hp in local snapshot")
+        iid = row["investigation_id"]
+
+    lab = checkpoint_lab(tmp_path, monkeypatch, full_raw(), network=True)
+    with sqlite3.connect(f"file:{copied_db}?mode=ro", uri=True) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"collection_checkpoints", "collection_checkpoint_responses"} <= tables
+    assert sha256_file(source_db) == original_hash
+
+    report_before = lab.app.report(iid)
+    assert report_before["evidence_integrity"]["status"] == "VERIFIED"
+    old_evidence = evidence_snapshot(lab.app, iid)
+    assert old_evidence
+    with sqlite3.connect(f"file:{copied_db}?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        old_evidence_rows = {
+            item["evidence_id"]: dict(item)
+            for item in db.execute("SELECT * FROM evidence WHERE investigation_id = ?", (iid,))
+        }
+        old_run_rows = {
+            item["run_id"]: dict(item)
+            for item in db.execute("SELECT * FROM collection_runs WHERE investigation_id = ?", (iid,))
+        }
+
+    outcome = lab.app.collection.recollect(iid)
+    assert outcome.run.error_code is None
+    assert lab.calls == FULL_CALLS
+    report_after = lab.app.report(iid)
+    assert report_after["evidence_integrity"]["status"] == "VERIFIED"
+    assert all(item.valid for item in lab.app.verify_evidence(iid))
+    after_evidence = evidence_snapshot(lab.app, iid)
+    for evidence_id, snapshot in old_evidence.items():
+        assert after_evidence[evidence_id] == snapshot
+    with sqlite3.connect(f"file:{copied_db}?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        new_evidence_rows = {
+            item["evidence_id"]: dict(item)
+            for item in db.execute("SELECT * FROM evidence WHERE investigation_id = ?", (iid,))
+        }
+        new_run_rows = {
+            item["run_id"]: dict(item)
+            for item in db.execute("SELECT * FROM collection_runs WHERE investigation_id = ?", (iid,))
+        }
+    for evidence_id, old_row in old_evidence_rows.items():
+        assert new_evidence_rows[evidence_id] == old_row
+    for run_id, old_run in old_run_rows.items():
+        assert new_run_rows[run_id] == old_run
+    assert len(new_run_rows) == len(old_run_rows) + 1
+    checkpoints = lab.app.repository.list_checkpoints(iid)
+    assert len(checkpoints) == 1 and checkpoints[0]["status"] == "completed"
+    assert lab.app.repository.latest_resumable_checkpoint(iid) is None
+    assert lab.app.repository.list_checkpoint_response_meta(checkpoints[0]["checkpoint_id"]) == []
+    # The snapshot source DB and real evidence directory were never migrated or modified.
+    assert sha256_file(source_db) == original_hash
+    assert {
+        str(path.relative_to(source_evidence)): sha256_file(path)
+        for path in source_evidence.rglob("*") if path.is_file()
+    } == real_evidence_hashes

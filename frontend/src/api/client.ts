@@ -137,6 +137,21 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  recollectInvestigation: (
+    id: string,
+    payload: {
+      approved_credits?: number;
+      provider_id?: string;
+      idempotency_key?: string;
+    } = {},
+  ) =>
+    request<import("./types").InvestigationOutcome>(
+      `/api/v1/investigations/${id}/collect`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
 };
 
 export function formatUtc(value: string | null | undefined): string {

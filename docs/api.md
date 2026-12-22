@@ -38,12 +38,16 @@ Interactive docs: `http://127.0.0.1:18672/docs`
 | Method | Path | Description |
 |---|---|---|
 | POST | `/api/v1/investigations` | Body `{username, limit?, target_url?, scope?, provider_id?, idempotency_key?}`. Returns 201 with `investigation`, `run`, `counts`, `capability_matrix`, `report_url`. Live starts are guarded by idempotency key + per-username cooldown + request cap + credit budget. |
-| POST | `/api/v1/investigations/{id}/collect` | Body `{provider_id?, idempotency_key?}`. Re-runs collection for an existing investigation; same live guards. |
+| POST | `/api/v1/investigations/{id}/collect` | Body `{provider_id?, idempotency_key?, approved_credits?}`. Resumes a verified durable twscrape checkpoint (completed operations replay offline) when present, otherwise starts a bounded collection for the existing investigation; same live guards. Supply a fresh client-generated `idempotency_key` and reuse it to cancel. |
+| POST | `/api/v1/collection/cancel` | Body `{idempotency_key}`. Requests cancellation of the active twscrape collection after the current bounded operation; returns `{cancel_requested}`. Retained evidence and a resumable checkpoint stay valid for a later `collect` with a new idempotency key. |
 
 Errors: `404` unknown investigation/evidence, `409` live guard rejection
-(`detail: {code, message}` with `duplicate_live_request`, `live_cooldown_active`
-or `live_limits_rejected`) or failed-integrity export/raw evidence, `422`
-validation/invalid parameters, `500` unexpected export failure. No endpoint seeds
+(`detail: {code, message}` with `duplicate_live_request`, `live_cooldown_active`,
+`live_limits_rejected`, `credit_approval_required`, `provider_conflict`,
+`run_in_progress`, `invalid_checkpoint`, `checkpoint_incompatible`,
+`rate_limit_wait` or `checkpoint_budget_exhausted`) or failed-integrity
+export/raw evidence, `422` validation/invalid parameters, `500` unexpected
+export failure. No endpoint seeds
 data; blocked investigations return honest empty reports and exports. The
 default router registers the permission-gated `twscrape` adapter and the
 blocked sentinel; `xfetch-api-v1` appears only when `XFETCH_API_KEY` is set and
