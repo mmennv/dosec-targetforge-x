@@ -241,7 +241,7 @@ def _xfetch_app(tmp_path, monkeypatch):
         reports_dir=tmp_path / "reports",
         extra_providers=[provider],
     )
-    outcome = app.investigate("jack", limit=2)
+    outcome = app.investigate("jack", limit=2, provider_id="xfetch-api-v1")
     assert outcome.investigation.status.value == "FULL_LIVE_SUCCESS"
     return app, outcome
 
@@ -336,7 +336,7 @@ def test_missing_credit_metadata_is_not_invented(tmp_path, monkeypatch):
         reports_dir=tmp_path / "reports",
         extra_providers=[provider],
     )
-    outcome = app.investigate("jack", limit=2)
+    outcome = app.investigate("jack", limit=2, provider_id="xfetch-api-v1")
     assert outcome.investigation.status.value == "FULL_LIVE_SUCCESS"
     report = app.report(outcome.investigation.investigation_id)
     usage = report["collection"]["credit_usage"]

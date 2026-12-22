@@ -92,6 +92,7 @@ class Application:
         provider_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         dataset_limits: Optional[dict[str, int]] = None,
+        approved_credits: int | None = None,
     ) -> InvestigationOutcome:
         return self.collection.investigate(
             username,
@@ -100,7 +101,7 @@ class Application:
             scope=scope,
             provider_id=provider_id,
             idempotency_key=idempotency_key,
-            dataset_limits=dataset_limits,
+            dataset_limits=dataset_limits, approved_credits=approved_credits,
         )
 
     @property
@@ -115,9 +116,7 @@ class Application:
     def network_bundles(self, investigation_id: str) -> dict[str, Any]:
         """Read-only follow-network snapshots, analytics and comparison.
 
-        Live follower/following collection stays blocked server-side (Phase 18:
-        no issued review is configured). Offline imported snapshots are loaded
-        and analyzed without any provider call.
+        Separate latest verified samples from historical snapshots. No provider requests.
         """
 
         if self.repository.get_investigation(investigation_id) is None:
@@ -149,13 +148,14 @@ class Application:
         return {
             "investigation_id": investigation_id,
             "has_snapshots": bool(snapshots),
-            "sample_graph": self.report(investigation_id)["collection"].get("sample_graph"),
+            "sample_graph": (collection := self.report(investigation_id)["collection"]).get("sample_graph"),
+            "datasets": [d for d in collection["datasets"] if d["dataset"] in
+                         ("followers", "following", "verified_followers")],
             "snapshots": snapshots,
             "comparison": comparison,
             "live_status": (
-                "Live followers/following ID collection remains BLOCKED: no scoped, "
-                "issued review is configured (Phase 18). Stored snapshots and local "
-                "imports are read-only and never call a provider."
+                "Unreviewed collection remains BLOCKED. Each direction requires scoped permission. "
+                "Viewing stored observations or snapshots does not contact a provider."
             ),
         }
 
@@ -250,7 +250,7 @@ class Application:
         capabilities = self.router.capability_matrix()
         health_by_id = {item.provider_id: item for item in self.router.health_matrix()}
         candidates = self.router.available_permitted(
-            required=(CapabilityName.PROFILE,), prefer=CapabilityName.POSTS
+            provider_id=provider_id, required=(CapabilityName.PROFILE,), prefer=CapabilityName.POSTS
         )
         candidate_ids = [provider.provider_id for provider in candidates]
 
@@ -263,7 +263,10 @@ class Application:
             selected_cap = capabilities[0]
 
         selected_id = selected_cap.provider_id if selected_cap else provider_id
-        eligible = bool(selected_id and selected_id in candidate_ids)
+        from .providers.twscrape_collection import DATASETS, MAX_OPERATIONS
+        primary = selected_id == "twscrape"
+        reason = self.router.get(selected_id).target_blocker(normalized) if primary else None
+        eligible = bool(selected_id and selected_id in candidate_ids and not reason)
         estimate = estimate_collection_cost(
             selected_id,
             limit=limit,
@@ -286,11 +289,15 @@ class Application:
                 documented_billing="1 profile credit + 1 timeline credit + 1 per returned tweet.",
                 server_bounded=True,
             )
+        if primary:
+            estimate.update(status="zero_cost", estimate_available=True, label="No xfetch credits",
+                            minimum_credits=0, maximum_credits=0, depends_on_returned_items=False,
+                            documented_billing=None, basis=["twscrape only"], uncertainty=reason)
         limits = evaluate_live_limits(
-            budget_credits=self.settings.live_credit_budget,
+            budget_credits=None if primary else self.settings.live_credit_budget,
             max_requests=self.settings.live_max_requests,
             estimate=estimate,
-            ledger=ledger,
+            ledger={} if primary else ledger,
         )
         existing = [
             inv for inv in self.repository.list_investigations()
@@ -334,6 +341,8 @@ class Application:
                     timeline_blocker = "Profile plus timeline requires two requests."
             except ProviderError as exc:
                 timeline_blocker = exc.message
+        if primary and not eligible and not reason:
+            reason = health_by_id[selected_id].detail
         live_possible = eligible and bool(limits["allowed"]) and not timeline_blocker
         return {
             "schema_version": SCHEMA_VERSION,
@@ -348,8 +357,10 @@ class Application:
             "provider_id": selected_id,
             "provider_status": selected_cap.status.value if selected_cap else None,
             "live_start_possible": live_possible,
+            "primary_blocker": reason,
+            "provider_policy": "twscrape-first-v1",
             "live_start_will_spend_credits": bool(
-                live_possible and (selected_cap.source_kind if selected_cap else None) != "test_fixture_only"
+                live_possible and not primary and (selected_cap.source_kind if selected_cap else None) != "test_fixture_only"
             ),
             "estimate": estimate,
             "limits": limits,
@@ -372,18 +383,20 @@ class Application:
             "existing_investigations": existing_items,
             "same_username_reopen_available": bool(existing_items),
             "collection_plan": {
-                "default_datasets": ["profile", "posts", "replies", "followers", "following", "mentions", "media"],
+                "default_datasets": list(DATASETS) if primary else ["profile", "posts", "replies", "followers", "following", "mentions", "media"],
                 "per_dataset_limit": min(10, limit),
-                "max_requests": min(2 if compatible else 6 if timeline else 7, limits["effective_max_requests"]),
-                "max_credits_at_published_rates": estimate["maximum_credits"] if timeline else min(
+                "max_requests": min(MAX_OPERATIONS if primary else 2 if compatible else 6 if timeline else 7, limits["effective_max_requests"]),
+                "max_credits_at_published_rates": estimate["maximum_credits"] if timeline or primary else min(
                     9 + 4 * min(limit, 10), self.settings.live_credit_budget or 49
                 ),
                 "timeline_blocker": timeline_blocker,
                 "timeline_credit_budget": budget if timeline else None,
                 "audience_review_required": True,
-                "search_mode": "disabled" if timeline else "recent_only",
+                "search_mode": "scoped" if primary else "disabled" if timeline else "recent_only",
                 "historical_search_enabled": False,
                 "note": (
+                    "One page per approved operation, up to ten rows each and eight referenced posts."
+                    if primary else
                     "One profile and one bounded /2 user timeline. No media, dedicated replies or audience reads."
                     if compatible else
                     "One profile and one mixed timeline page. Only authored replies and outgoing "
@@ -394,13 +407,13 @@ class Application:
                 ),
             },
             "permitted_scope": (
-                "Public X profile plus bounded public posts, replies, followers, following and "
-                "outgoing mentions for the target handle only, through a permitted provider "
-                "(xfetch relay requires XFETCH_API_KEY). No private accounts, no scraping/bypass, "
-                "no unofficial mirrors, no paid operations. Data is collected only after an "
-                "explicit live-start action; reopening stored investigations never calls a provider."
+                "Only approved sources for the requested public handle. One bounded page per operation. "
+                "Follow directions require specific review. No automatic fallback."
+                if primary else "Paid fallback requires explicit approval. Only bounded requests may run."
+                if compatible else "Only explicitly authorized public data may be collected."
             ),
             "credit_warning": (
+                "No xfetch requests. Approved public sources only." if primary else
                 "One profile lookup and one /2 page with server-side max_results. No retries or extra pages."
                 if compatible else
                 "Starting a live investigation can spend xfetch credits. The last recorded balance "
@@ -420,6 +433,7 @@ class Application:
             "report_status": report["report_status"],
             "evidence_integrity": report["evidence_integrity"],
             "primary_account": report["primary_account"],
+            "about": next((d["items"] for d in report["collection"]["datasets"] if d["dataset"]=="about"), []),
             "accounts": report["accounts"],
             "organizations": report["organizations"],
             "limitations": report["limitations"],
@@ -433,6 +447,7 @@ class Application:
             "target_username": report["investigation"]["target_username"],
             "report_status": report["report_status"],
             "posts": report["posts"],
+            "datasets": report["collection"]["datasets"],
             "media": report["media"],
             "classification_summary": corrections.get("classification_summary"),
             "post_classifications": corrections.get("post_classifications"),

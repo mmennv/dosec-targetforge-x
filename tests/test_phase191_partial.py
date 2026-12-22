@@ -13,7 +13,7 @@ from targetforge_x.imports.exports import exports
 from targetforge_x.imports.store import Upload, preview
 from targetforge_x.network.evidence import digest
 from tests.test_phase13_dashboard_api import DASHBOARD_APP, _page_radio
-from tests.test_phase19_companion import USER, authorize, line, scope
+from tests.test_phase19_companion import USER, line, scope, replay, review_for
 
 pytest_plugins = ("tests.test_phase19_companion",)
 
@@ -144,24 +144,18 @@ def test_local_avatar_verification(store):
 
 
 def test_approved_guard2_partial_is_not_numeric(store, monkeypatch):
-    token = authorize(store, monkeypatch)
     raw = line(dict(PARTIAL, missed=[xc.PARTIAL_NOTE]))
-    monkeypatch.setattr(xc, "_run", lambda *_: raw)
-    batch = xc.collect(store, scope(), approval=token)
+    batch = replay(store, scope(), raw, subject=None)
     assert batch.report["subject_id"] is None and batch.network is None
     assert batch.report["companion"]["version"] == "0.5.0-guard2"
     assert batch.report["completeness"] == "PARTIAL"
     assert batch.report["evidence"][0]["format"] == "jsonl"
     assert batch.files[0].raw == raw
     assert store.load(*store.index()[0][:2]) == batch
-    with pytest.raises(ValueError):
-        xc.collect(store, scope(), approval=token)
-
-
 def test_legacy_full_receipt_replay_and_guard2_origin(store, monkeypatch):
-    authorize(store, monkeypatch)
-    review = xc.preflight(store, scope())
-    now = xc._now()
+    from datetime import datetime, timezone
+    review = review_for(scope())
+    now = datetime.now(timezone.utc)
     receipt = xc.Receipt(
         version="0.5.0-guard1", review=review, started_at=now, finished_at=now
     ).model_dump(mode="json")
@@ -180,29 +174,9 @@ def test_legacy_full_receipt_replay_and_guard2_origin(store, monkeypatch):
             )
 
 
-@pytest.mark.parametrize(
-    "code,reason,message",
-    [
-        (1, "public profile unavailable: HTTP 403 Forbidden", "Access restricted"),
-        (1, "public profile unavailable: HTTP 404 Not Found", "Inconclusive"),
-        (1, "no identity", "Inconclusive"),
-        (4, "", "Access restricted"),
-        (5, "", "Rate limited"),
-        (6, "", "reported not found"),
-        (8, "", "Network"),
-    ],
-)
-def test_classification(code, reason, message):
-    assert message in str(xc._failure(code, line(dict(kind="error", reason=reason, code=code))))
-
-
 def test_partial_app(store, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("No live or companion actions during local review")
-
-    monkeypatch.setattr(xc, "_run", forbidden)
-    monkeypatch.setattr(xc, "preflight", forbidden)
     at = AppTest.from_file(str(DASHBOARD_APP), default_timeout=30).run()
+    assert not any(w.key == "companion_open" for w in at.toggle)
     at.toggle(key="local_upload").set_value(True).run()
     at.toggle(key="partial_upload").set_value(True).run()
     assert not any(t.key == "local_subject" for t in at.text_input)

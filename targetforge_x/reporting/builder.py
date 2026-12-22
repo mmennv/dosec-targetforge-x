@@ -423,7 +423,7 @@ def build_report(
     ]
     latest_records = [r for r in evidence if r.page and latest_run and r.page.run_id == latest_run.run_id]
     latest_ids = {r.evidence_id for r in latest_records}
-    latest_posts = {key for page in latest_pages for key in page.post_ids}
+    latest_posts = {key for page in [*latest_pages, *latest_dataset_pages] for key in page.post_ids}
     # Re-evaluate saved statuses, including those from before the attribution check.
     latest_account = next((a for a in accounts if a.evidence_id in latest_ids and a.username
                            and a.username.casefold() == investigation.target_username.casefold()), None)
@@ -457,7 +457,10 @@ def build_report(
         investigation.status == InvestigationStatus.FULL_LIVE_SUCCESS
         and has_live_profile
         and latest_run is not None and latest_run.status.value == "FULL_LIVE_SUCCESS"
-        and bool(latest_pages) and latest_pages[-1].stop_reason in {"exhausted", "requested_limit"}
+        and bool(latest_pages) and (
+            latest_pages[-1].stop_reason in {"exhausted", "requested_limit"}
+            or (latest_run.provider == "twscrape" and latest_pages[-1].stop_reason == "sample_only")
+        )
         and all(r.representation == "original_bytes" and not r.page.error_code for r in latest_records)
         and latest_account is not None and not unconfirmed
         and len(latest_posts) == latest_run.posts_collected >= 2

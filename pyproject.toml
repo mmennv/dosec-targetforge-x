@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dosec-targetforge-x"
 version = "0.1.0"
-description = "DoSec TargetForge — evidence-based X OSINT module (defensive, zero-cost, no fabricated data)"
+description = "DoSec TargetForge — evidence-based X OSINT module (defensive, scoped, evidence-backed)"
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.7,<3",
@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+collector = ["twscrape==0.21.1"]
 dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
 
 [tool.setuptools.packages.find]

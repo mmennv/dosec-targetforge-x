@@ -57,6 +57,14 @@ export function Profile() {
           nothing is silently overwritten.
         </p>
       </header>
+      {((body?.about as Record<string, unknown>[]) ?? []).map(info => (
+        <Card key={String(info.id)} title="About this account" subtitle="Provider observations for this account ID">
+          {Object.entries(info).filter(([, value]) => value != null).map(([key, value]) =>
+            <KV key={key} label={key.replaceAll("_", " ")}>
+              {typeof value === "object" ? JSON.stringify(value) : String(value)}
+            </KV>)}
+        </Card>
+      ))}
       {accounts.length === 0 ? (
         <EmptyState title="No account records stored" note="This investigation stored no account data." />
       ) : (

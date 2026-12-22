@@ -174,7 +174,7 @@ def _review(monkeypatch):
 def _run(tmp_path, monkeypatch, responses, max_requests="7"):
     provider, calls = _provider(responses)
     app = _app(tmp_path, monkeypatch, provider, max_requests=max_requests)
-    result = app.investigate("jack", limit=2, dataset_limits=FULL_LIMITS)
+    result = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits=FULL_LIMITS)
     return app, calls, result, {row["dataset"]: row for row in result.run.datasets}
 
 
@@ -183,7 +183,7 @@ def test_username_only_full_flow(tmp_path, monkeypatch):
     provider, calls = _provider(_full_responses())
     app = _app(tmp_path, monkeypatch, provider)
     client = TestClient(create_app(app))
-    result = client.post("/api/v1/investigations", json={"username": "@jack"})
+    result = client.post("/api/v1/investigations", json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "@jack"})
     assert result.status_code == 201
     body = result.json()
     assert body["run"]["status"] == "FULL_LIVE_SUCCESS", body["run"]
@@ -456,14 +456,14 @@ def test_api_dataset_limits_pass_through_and_invalid_values_are_rejected(
 
     invalid = client.post(
         "/api/v1/investigations",
-        json={"username": "jack", "limit": 2, "dataset_limits": {"unknown": 2}},
+        json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", "limit": 2, "dataset_limits": {"unknown": 2}},
     )
     assert invalid.status_code == 422
     assert calls == []
 
     zero = client.post(
         "/api/v1/investigations",
-        json={"username": "jack", "limit": 2, "dataset_limits": {"posts": 0}},
+        json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", "limit": 2, "dataset_limits": {"posts": 0}},
     )
     assert zero.status_code == 422
     assert calls == []
@@ -471,7 +471,7 @@ def test_api_dataset_limits_pass_through_and_invalid_values_are_rejected(
     created = client.post(
         "/api/v1/investigations",
         json={
-            "username": "jack",
+            "username": "jack", "provider_id": "xfetch-api-v1",
             "limit": 2,
             "dataset_limits": FULL_LIMITS,
             "idempotency_key": "api-full-1",
@@ -505,7 +505,7 @@ def test_transport_uses_exact_documented_params_and_stops_on_429(tmp_path, monke
         )
 
     monkeypatch.setattr(httpx.Client, "get", get)
-    result = app.investigate("jack", limit=2, dataset_limits=FULL_LIMITS)
+    result = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits=FULL_LIMITS)
     assert len(calls) == 2
     assert calls[1].params.multi_items() == [
         ("query", "from:jack"),
@@ -523,7 +523,7 @@ def test_rates_at_profile_and_no_reuse_after_success(tmp_path, monkeypatch):
         FakeResponse(429, {"error": {"code": "rate_limited", "message": "wait"}})
     ]
     app, calls, result, _ = _run(tmp_path, monkeypatch, responses)
-    second = app.investigate("jack", limit=2, dataset_limits=FULL_LIMITS)
+    second = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits=FULL_LIMITS)
     assert len(calls) == 4 and result.run.posts_collected == 2
     assert second.run.datasets[0]["status"] == "rate_limited"
     assert (
@@ -570,7 +570,7 @@ def test_low_budget_and_no_unbounded_profile_mode(tmp_path, monkeypatch):
     ):
         assert (
             client.post(
-                "/api/v1/investigations", json={"username": "jack", **payload}
+                "/api/v1/investigations", json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", **payload}
             ).status_code
             == 422
         )

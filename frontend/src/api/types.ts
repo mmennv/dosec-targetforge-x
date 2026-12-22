@@ -156,6 +156,10 @@ export interface ConversationBundle {
 }
 
 export interface Preflight {
+  provider_policy: string;
+  provider_id: string;
+  primary_blocker?: string | null;
+  live_start_possible: boolean;
   collection_plan?: {
     default_datasets: string[];
     per_dataset_limit: number;
@@ -182,11 +186,12 @@ export interface Preflight {
   };
   existing_investigations?: Record<string, unknown>[];
   same_username_reopen_available?: boolean;
-  limits?: Record<string, unknown>;
+  limits?: { errors?: string[] };
   [key: string]: unknown;
 }
 
 export interface InvestigationOutcome {
+  run: { status: string; error_code?: string; error_message?: string };
   investigation: {
     investigation_id: string;
     status: string;

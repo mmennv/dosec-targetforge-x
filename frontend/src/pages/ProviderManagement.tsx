@@ -99,9 +99,8 @@ export function ProviderManagement() {
           Provider Management
         </h1>
         <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-          Live capability and authorization status per provider. A capability is usable
-          only when supported, permitted, documented and zero-cost — and even then
-          collections stay bounded, explicit and evidence-backed.
+          twscrape requires scoped local approval. The optional xfetch fallback requires
+          explicit credit approval for every run. Provider status does not verify a live session.
         </p>
       </header>
       {reports.length === 0 ? (

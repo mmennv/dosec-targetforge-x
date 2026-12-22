@@ -26,6 +26,7 @@ class InvestigationCreate(TFModel):
     target_url: Optional[str] = Field(default=None, max_length=2048)
     scope: Optional[str] = Field(default=None, max_length=2000)
     provider_id: Optional[str] = Field(default=None, max_length=128)
+    approved_credits: Optional[StrictInt] = Field(default=None, ge=1, le=15)
     idempotency_key: Optional[str] = Field(
         default=None, max_length=200,
         description="Optional client key; a repeated live submission is rejected with 409.",
@@ -34,6 +35,7 @@ class InvestigationCreate(TFModel):
 
 class CollectRequest(TFModel):
     provider_id: Optional[str] = Field(default=None, max_length=128)
+    approved_credits: Optional[StrictInt] = Field(default=None, ge=1, le=15)
     idempotency_key: Optional[str] = Field(default=None, max_length=200)
 
 
@@ -53,8 +55,8 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         title=APP_NAME,
         version=APP_VERSION,
         description=(
-            "Evidence-based X OSINT pipeline. The default live provider is BLOCKED because no permitted "
-            "zero-cost X source is available; endpoints never fabricate records."
+            "Scoped twscrape collection and explicitly approved xfetch fallback. "
+            "Local investigation review never starts collection."
         ),
     )
     app.state.application = application or Application.build(**build_kwargs)
@@ -85,7 +87,7 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         try:
             limits = payload.dataset_limits
             selected = payload.provider_id
-            if selected in (None, "xfetch-api-v1") and any(
+            if selected == "xfetch-api-v1" and any(
                 p.provider_id == "xfetch-api-v1" for p in application.router.providers()
             ):
                 selected = "xfetch-api-v1"
@@ -98,7 +100,7 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
                 scope=payload.scope,
                 provider_id=selected,
                 idempotency_key=payload.idempotency_key,
-                dataset_limits=limits,
+                dataset_limits=limits, approved_credits=payload.approved_credits,
             )
         except LiveGuardError as exc:
             raise HTTPException(
@@ -109,6 +111,11 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         data = outcome.model_dump(mode="json")
         data["report_url"] = f"/api/v1/investigations/{outcome.investigation.investigation_id}"
         return data
+
+    @app.post("/api/v1/collection/cancel")
+    def cancel_collection(request: Request, payload: CollectRequest):
+        provider = _app(request).router.get("twscrape")
+        return {"cancel_requested": provider.cancel(payload.idempotency_key)}
 
     @app.get("/api/v1/investigations")
     def list_investigations(request: Request) -> dict[str, Any]:
@@ -266,6 +273,7 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
                 investigation_id,
                 provider_id=payload.provider_id if payload else None,
                 idempotency_key=payload.idempotency_key if payload else None,
+                approved_credits=payload.approved_credits if payload else None,
             )
         except LiveGuardError as exc:
             raise HTTPException(

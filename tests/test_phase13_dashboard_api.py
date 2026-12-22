@@ -657,7 +657,7 @@ def test_no_secret_leakage_and_no_live_requests_with_configured_key(historical: 
         client.get(f"{base}/evidence"),
         client.get(f"{base}/reports"),
         client.get(f"{base}/credits"),
-        client.get("/api/v1/preflight", params={"username": "jack", "limit": 10}),
+        client.get("/api/v1/preflight", params={"provider_id": "xfetch-api-v1", "username": "jack", "limit": 10}),
     ]
     for response in responses:
         assert response.status_code == 200
@@ -906,6 +906,7 @@ def test_dashboard_over_budget_timeline_blocks_even_with_key(historical: Histori
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
     at.run()
+    at.selectbox(key="new_provider").set_value("xfetch-api-v1").run()
     at.text_input(key="new_username").set_value("jack").run()
     assert not at.exception
     assert any("exceeds the remaining credit budget" in w.value for w in at.warning)
@@ -918,6 +919,7 @@ def test_dashboard_live_start_requires_explicit_confirmation(historical: Histori
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
     at.run()
+    at.selectbox(key="new_provider").set_value("xfetch-api-v1").run()
     at.text_input[0].set_value("jack").run()
     assert not at.exception
     submit = next(b for b in at.button if b.label.startswith("Start live investigation"))
@@ -1001,19 +1003,19 @@ def _mock_live_app(tmp_path, monkeypatch, *, cooldown: str = "60", max_requests:
 
 def test_live_guard_blocks_duplicate_idempotency_and_cooldown(tmp_path, monkeypatch):
     app, provider, calls = _mock_live_app(tmp_path, monkeypatch)
-    outcome = app.investigate("jack", limit=2, idempotency_key="form-submit-1")
+    outcome = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", idempotency_key="form-submit-1")
     assert outcome.investigation.status.value == "FULL_LIVE_SUCCESS"
     assert len(calls) == 2
     assert len(app.repository.list_investigations()) == 1
 
     with pytest.raises(LiveGuardError) as duplicate:
-        app.investigate("jack", limit=2, idempotency_key="form-submit-1")
+        app.investigate("jack", limit=2, provider_id="xfetch-api-v1", idempotency_key="form-submit-1")
     assert duplicate.value.code == "duplicate_live_request"
     assert len(calls) == 2
     assert len(app.repository.list_investigations()) == 1
 
     with pytest.raises(LiveGuardError) as cooldown:
-        app.investigate("jack", limit=2, idempotency_key="different-key-2")
+        app.investigate("jack", limit=2, provider_id="xfetch-api-v1", idempotency_key="different-key-2")
     assert cooldown.value.code == "live_cooldown_active"
     assert len(calls) == 2
     assert len(app.repository.list_investigations()) == 1
@@ -1029,7 +1031,7 @@ def test_live_guard_api_returns_conflict_without_provider_call(tmp_path, monkeyp
     client = TestClient(create_app(app))
     created = client.post(
         "/api/v1/investigations",
-        json={"username": "jack", "limit": 2, "idempotency_key": "api-submit-1"},
+        json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", "limit": 2, "idempotency_key": "api-submit-1"},
     )
     assert created.status_code == 201
     inv_id = created.json()["investigation"]["investigation_id"]
@@ -1037,7 +1039,7 @@ def test_live_guard_api_returns_conflict_without_provider_call(tmp_path, monkeyp
 
     duplicate = client.post(
         "/api/v1/investigations",
-        json={"username": "jack", "limit": 2, "idempotency_key": "api-submit-1"},
+        json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", "limit": 2, "idempotency_key": "api-submit-1"},
     )
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"]["code"] == "duplicate_live_request"
@@ -1045,7 +1047,7 @@ def test_live_guard_api_returns_conflict_without_provider_call(tmp_path, monkeyp
 
     cooldown = client.post(
         "/api/v1/investigations",
-        json={"username": "jack", "limit": 2, "idempotency_key": "api-submit-2"},
+        json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", "limit": 2, "idempotency_key": "api-submit-2"},
     )
     assert cooldown.status_code == 409
     assert cooldown.json()["detail"]["code"] == "live_cooldown_active"
@@ -1064,7 +1066,7 @@ def test_live_guard_api_returns_conflict_without_provider_call(tmp_path, monkeyp
 def test_live_guard_enforces_budget_limit_before_any_request(tmp_path, monkeypatch):
     app, provider, calls = _mock_live_app(tmp_path, monkeypatch, budget="1")
     with pytest.raises(LiveGuardError) as rejected:
-        app.investigate("jack", limit=2, idempotency_key="budget-1")
+        app.investigate("jack", limit=2, provider_id="xfetch-api-v1", idempotency_key="budget-1")
     assert rejected.value.code == "live_limits_rejected"
     assert calls == []
     assert app.repository.list_investigations() == []
@@ -1072,7 +1074,7 @@ def test_live_guard_enforces_budget_limit_before_any_request(tmp_path, monkeypat
     client = TestClient(create_app(app))
     response = client.post(
         "/api/v1/investigations",
-        json={"username": "jack", "limit": 2, "idempotency_key": "budget-2"},
+        json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack", "limit": 2, "idempotency_key": "budget-2"},
     )
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "live_limits_rejected"
@@ -1088,7 +1090,7 @@ def test_live_guard_enforces_budget_limit_before_any_request(tmp_path, monkeypat
         reports_dir=tmp_path / "reports",
         extra_providers=[provider],
     )
-    preflight = app2.credit_preflight("jack", limit=2)
+    preflight = app2.credit_preflight("jack", limit=2, provider_id="xfetch-api-v1")
     assert preflight["limits"]["budget_credits"] == 2
     assert preflight["limits"]["allowed"] is True
     assert preflight["limits"]["exact_cap_enforceable"] is False
@@ -1097,7 +1099,7 @@ def test_live_guard_enforces_budget_limit_before_any_request(tmp_path, monkeypat
 
 def test_live_guard_request_limit_bounds_provider_requests(tmp_path, monkeypatch):
     app, provider, calls = _mock_live_app(tmp_path, monkeypatch, cooldown="0", max_requests="1")
-    outcome = app.investigate("jack", limit=2, idempotency_key="limit-1")
+    outcome = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", idempotency_key="limit-1")
     assert outcome.investigation.status.value == "PARTIAL_LIVE_SUCCESS"
     assert outcome.counts["accounts"] == 1
     assert outcome.counts["posts"] == 0
@@ -1178,6 +1180,7 @@ def test_dashboard_fresh_confirmation_for_changed_request(historical: Historical
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
     at.run()
+    at.selectbox(key="new_provider").set_value("xfetch-api-v1").run()
     at.text_input(key="new_username").set_value("https://x.com/jack").run()
     assert any("<b>Input</b>" in m.value and ">https://x.com/jack</span>" in m.value
                and ">@jack</span>" in m.value for m in at.markdown)

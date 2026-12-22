@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { GraphDocument } from "../api/types";
+import { DatasetRows } from "../components/DatasetRows";
 import { GraphView } from "../components/GraphView";
 import { Card, Chip, EmptyState, ErrorBox, Loading, MetricCard, SectionTitle, StatusPill } from "../components/ui";
 
@@ -99,7 +100,10 @@ export function NetworkIntelligence() {
       </div>
 
       {tab === "sample" && Boolean(network?.sample_graph) && (
-        <GraphView graph={network?.sample_graph as GraphDocument} height={520} />
+        <>
+          <GraphView graph={network?.sample_graph as GraphDocument} height={520} />
+          <DatasetRows datasets={network?.datasets} />
+        </>
       )}
       {tab === "content" && (
         <>
@@ -200,7 +204,7 @@ export function NetworkIntelligence() {
           ) : (
             <EmptyState
               title="No separate follow snapshots"
-              note="Bounded xfetch results appear in Recent observations when available. Profile totals cannot identify members."
+              note="Verified member samples appear in Recent observations when available. Profile totals cannot identify members."
             />
           )}
         </>

@@ -72,7 +72,7 @@ def cmd_investigate(args: argparse.Namespace) -> int:
             limit=args.limit,
             target_url=args.target_url,
             scope=args.scope,
-            provider_id=args.provider,
+            provider_id=args.provider, approved_credits=args.approved_credits,
         )
     except ValueError as exc:
         print(f"Invalid investigation input: {exc}", file=sys.stderr)
@@ -256,6 +256,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=10, help="Maximum posts to request (1-100)")
     p.add_argument("--target-url", default=None, help="Optional public profile URL")
     p.add_argument("--scope", default=None, help="Optional scope note")
+    p.add_argument("--approved-credits", type=int, help="Explicit xfetch maximum for this run")
     p.add_argument("--provider", default=None, help="Optional specific provider ID")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_investigate)

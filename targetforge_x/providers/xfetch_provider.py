@@ -477,7 +477,7 @@ class XFetchProvider(XProvider):
                 supported=bool(active and name in ACTIVE_CAPABILITIES),
                 permitted=bool(active and name in ACTIVE_CAPABILITIES),
                 documented=True,
-                zero_cost=bool(active and name in ACTIVE_CAPABILITIES),
+                zero_cost=False,
                 reason=(
                     f"{CAPABILITY_REASONS[name]} Active with the configured xfetch key."
                     if active and name in ACTIVE_CAPABILITIES
@@ -494,14 +494,12 @@ class XFetchProvider(XProvider):
             capabilities=caps,
             notes=[
                 (
-                    "Active xfetch relay. Permission basis: xfetch ToS permits lawful read workflows; "
-                    "the underlying X data is public and retained only for the bounded academic use "
-                    "documented in research-access/. X platform authorization is not independently established."
+                    "Configured xfetch relay. The key alone does not establish platform authorization."
                     if active
                     else "No live collection is advertised without XFETCH_API_KEY."
                 ),
-                "Bounded usage: no auto top-ups, no plan changes, no paid operations. Free credits are "
-                "spent per response (1 base + 1 per returned item per response; post lookup 1).",
+                "Explicit fallback only. A profile and one bounded /2 page cost up to "
+                "2 credits plus one credit per requested post. No automatic top-ups.",
                 "Timeline reads require a verified page ceiling before dispatch. Audience IDs and "
                 "username enrichment require scoped review. No historical pagination.",
             ],

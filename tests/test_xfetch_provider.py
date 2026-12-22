@@ -138,7 +138,8 @@ def test_capabilities_with_key():
     provider = XFetchProvider(api_key="k")
     report = provider.capabilities()
     assert report.status == ProviderStatus.AVAILABLE
-    allowed = {c.name for c in report.capabilities if c.supported and c.permitted and c.zero_cost}
+    allowed = {c.name for c in report.capabilities if c.supported and c.permitted and c.documented}
+    assert all(not c.zero_cost for c in report.capabilities)
     assert {CapabilityName.PROFILE, CapabilityName.POSTS, CapabilityName.POST_LOOKUP} <= allowed
     assert report.source_kind == "third_party_api_xfetch"
 
@@ -383,7 +384,7 @@ def test_end_to_end_pipeline_with_live_shaped_provider(tmp_path):
         reports_dir=tmp_path / "reports",
         extra_providers=[provider],
     )
-    outcome = app.investigate("xfetch", limit=2)
+    outcome = app.investigate("xfetch", limit=2, provider_id="xfetch-api-v1")
     assert outcome.investigation.status.value == "FULL_LIVE_SUCCESS"
     assert outcome.counts["accounts"] == 1
     assert outcome.counts["posts"] == 2

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
+import { DatasetRows } from "../components/DatasetRows";
 import { api } from "../api/client";
 import {
   Chip,
@@ -81,6 +82,7 @@ export function Posts() {
           {posts.length} of {totalPosts} posts shown
         </span>
       </header>
+      <DatasetRows datasets={body?.datasets} names={["replies", "mentions", "media", "context_tweets", "referenced_tweets", "unavailable_references"]} />
 
       <div className="flex flex-wrap items-center gap-2">
         {kinds.map((key) => (

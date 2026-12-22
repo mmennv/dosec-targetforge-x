@@ -49,7 +49,8 @@ class Settings:
     db_path: Path
     reports_dir: Path
     live_credit_budget: Optional[int] = None
-    # General ceiling. Bounded xfetch investigations further cap this at seven.
+    # General ceiling. The bounded xfetch /2 fallback needs at least two
+    # requests; twscrape collections cap themselves at MAX_OPERATIONS (18).
     live_max_requests: int = 20
     live_cooldown_seconds: int = 5
 

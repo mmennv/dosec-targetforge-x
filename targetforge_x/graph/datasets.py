@@ -11,7 +11,7 @@ def sample_graph(datasets, records):
     profile = groups["profile"][0]
     target = profile["id"]
     nodes = {}
-    edges = []
+    edges = {}
 
     def node(uid, handle, refs):
         key = f"account:x:{uid}" if uid else f"handle:x:{handle.lower()}"
@@ -37,9 +37,17 @@ def sample_graph(datasets, records):
 
     def add(item, kind, src, dst):
         refs = [*item["evidence_ids"], *profile["evidence_ids"]]
-        edges.append(
-            dict(
-                id=f"sample:{kind}:{src}:{dst}:{item.get('post_id', '')}",
+        key = f"sample:{kind}:{src}:{dst}:{item.get('post_id', '')}"
+        if key in edges:
+            edge = edges[key]
+            for ref in refs:
+                if ref not in edge["evidence_ids"]:
+                    edge["evidence_ids"].append(ref)
+                    edge["source_urls"].append(sources[ref].source_url)
+            edge["properties"]["directions"].append(item.get("direction"))
+            return
+        edges[key] = dict(
+                id=key,
                 type=kind,
                 source=src,
                 target=dst,
@@ -52,15 +60,15 @@ def sample_graph(datasets, records):
                 properties={
                     "post_id": item.get("post_id"),
                     "direction": item.get("direction"),
+                    "directions": [item.get("direction")],
                 },
             )
-        )
 
     subject = node(target, profile["username"], profile["evidence_ids"])
-    for direction in ("followers", "following"):
+    for direction in ("followers", "following", "verified_followers"):
         for item in groups.get(direction, []):
             member = node(item["id"], item["username"], item["evidence_ids"])
-            a, b = (member, subject) if direction == "followers" else (subject, member)
+            a, b = (member, subject) if direction != "following" else (subject, member)
             add(item, "follows", a, b)
     for item in groups.get("mentions", []):
         refs = item["evidence_ids"]
@@ -80,13 +88,13 @@ def sample_graph(datasets, records):
             add(item, "replies_to", subject, node(uid, None, refs))
     return dict(
         nodes=list(nodes.values()),
-        edges=edges,
+        edges=list(edges.values()),
         metadata=dict(
             graph_kind="recent_sample",
             node_count=len(nodes),
             edge_count=len(edges),
             node_counts={"account": len(nodes)},
-            edge_counts=dict(Counter(e["type"] for e in edges)),
+            edge_counts=dict(Counter(e["type"] for e in edges.values())),
             every_edge_has_evidence=True,
             edge_verification="OBSERVED",
             coverage_note="Latest run only. Partial coverage. Handle-only mentions are unresolved. "

@@ -28,14 +28,14 @@ def _lab(tmp_path, monkeypatch, responses):
 def test_no_contract_blocks_before_lookup_or_any_fallback(tmp_path, monkeypatch):
     app, provider, calls = _lab(tmp_path, monkeypatch, [])
     client = TestClient(create_app(app))
-    plan = client.get("/api/v1/preflight", params={"username": "jack"}).json()
+    plan = client.get("/api/v1/preflight", params={"provider_id": "xfetch-api-v1", "username": "jack"}).json()
     assert not plan["live_start_possible"]
     assert plan["collection_plan"]["search_mode"] == "disabled"
     assert plan["collection_plan"]["max_credits_at_published_rates"] is None
     for scope in (None, {"posts": 1}, {"posts": 1, "replies": 1}):
         with pytest.raises(ProviderAccessBlocked, match="no documented maximum"):
             provider.collect_username("jack", limit=1, dataset_limits=scope, credit_budget=999)
-    outcome = client.post("/api/v1/investigations", json={"username": "jack"}).json()
+    outcome = client.post("/api/v1/investigations", json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack"}).json()
     assert outcome["run"]["status"] == "BLOCKED"
     assert not outcome["run"]["evidence_collected"]
     assert calls == []
@@ -129,7 +129,7 @@ def test_mixed_timeline_attribution_and_evidence(tmp_path, monkeypatch):
     raw = responses[1].content
     app, _, calls = _lab(tmp_path, monkeypatch, responses)
     client = TestClient(create_app(app))
-    response = client.post("/api/v1/investigations", json={"username": "@jack"}).json()
+    response = client.post("/api/v1/investigations", json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "@jack"}).json()
     iid = response["investigation"]["investigation_id"]
     assert calls == [("/users/by-username/jack", None), ("/users/12/tweets/replies", None)]
     report = app.report(iid)
@@ -170,7 +170,7 @@ def test_posts_only_bills_whole_page_and_retains_selected_rows(tmp_path, monkeyp
         _ok(_user("12", "jack"), charged=1),
         _ok(tweets, charged=14, pagination={"next_token": "opaque"}),
     ])
-    result = app.investigate("jack", limit=2, dataset_limits={"posts": 2})
+    result = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits={"posts": 2})
     assert calls == [("/users/by-username/jack", None), ("/users/12/tweets", None)]
     report = app.report(result.investigation.investigation_id)
     assert report["collection"]["credit_usage"]["total_charged"] == 15
@@ -187,7 +187,7 @@ def test_timeline_no_retry_or_aggregate_fallback(tmp_path, monkeypatch, status):
         _ok(_user("12", "jack"), charged=1),
         FakeResponse(status, {"error": {"code": "endpoint_not_found" if status == 404 else "rate_limited"}}),
     ])
-    result = app.investigate("jack", limit=2, dataset_limits={"posts": 2})
+    result = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits={"posts": 2})
     assert len(calls) == 2
     assert result.run.posts_collected == 0
     assert result.run.error_code == ("rate_limited" if status == 429 else "not_found")
@@ -198,7 +198,7 @@ def test_empty_timeline_cursor_is_not_a_limit_hit(tmp_path, monkeypatch):
     app, _, calls = _lab(tmp_path, monkeypatch, [
         _ok(_user("12", "jack"), charged=1), _ok([], charged=1, pagination={"next_token": "opaque"})
     ])
-    result = app.investigate("jack", limit=2, dataset_limits={"posts": 2, "replies": 2})
+    result = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits={"posts": 2, "replies": 2})
     assert len(calls) == 2
     assert all(d["stop_reason"] == "empty_page_with_cursor" for d in result.run.datasets if d["dataset"] != "profile")
     assert app.report(result.investigation.investigation_id)["coverage"]["pagination_stop"] == "empty_page_with_cursor"
@@ -228,12 +228,12 @@ def test_compatible_timeline_server_limit_receipt_and_evidence(tmp_path, monkeyp
         assert len(calls) == 2
         return result
 
-    plan = client.get("/api/v1/preflight", params={"username": "jack"}).json()
+    plan = client.get("/api/v1/preflight", params={"provider_id": "xfetch-api-v1", "username": "jack"}).json()
     assert plan["live_start_possible"] and not calls
     monkeypatch.setattr(httpx.Client, "get", offline_get)
     assert plan["collection_plan"]["max_credits_at_published_rates"] == 12
     assert plan["collection_plan"]["max_requests"] == 2
-    outcome = client.post("/api/v1/investigations", json={"username": "jack"}).json()
+    outcome = client.post("/api/v1/investigations", json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack"}).json()
     assert calls == ["https://api.xfetch.io/v1/users/by-username/jack",
                      "https://api.xfetch.io/2/users/12/tweets?max_results=10"]
     iid = outcome["investigation"]["investigation_id"]

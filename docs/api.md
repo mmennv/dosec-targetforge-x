@@ -45,10 +45,12 @@ Errors: `404` unknown investigation/evidence, `409` live guard rejection
 or `live_limits_rejected`) or failed-integrity export/raw evidence, `422`
 validation/invalid parameters, `500` unexpected export failure. No endpoint seeds
 data; blocked investigations return honest empty reports and exports. The
-default router is `x-live-blocked` unless `XFETCH_API_KEY` is configured in the
-environment. No endpoint refreshes the credit balance online.
+default router registers the permission-gated `twscrape` adapter and the
+blocked sentinel; `xfetch-api-v1` appears only when `XFETCH_API_KEY` is set and
+is never auto-selected (an explicit `provider_id` plus `approved_credits` is
+required). No endpoint refreshes the credit balance online.
 
-Guard environment variables: `TARGETFORGE_MAX_REQUESTS` (default 2, 1..20),
+Guard environment variables: `TARGETFORGE_MAX_REQUESTS` (default 20, 1..20),
 `TARGETFORGE_CREDIT_BUDGET` (optional, cannot exact-cap item-priced requests),
 `TARGETFORGE_LIVE_COOLDOWN_SECONDS` (default 5). See
 [phase13.md](phase13.md).

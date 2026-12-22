@@ -16,7 +16,8 @@ from fastapi.testclient import TestClient
 from targetforge_x.api import create_app
 from targetforge_x.application import Application
 from targetforge_x.graph import edge_has_required_metadata
-from targetforge_x.providers import ScweetCompatibleProvider, build_default_router
+from targetforge_x.providers import build_default_router
+from tests.scweet_provider import ScweetCompatibleProvider
 from targetforge_x.providers.registry import build_default_router as build_router_direct
 from targetforge_x.storage.database import Repository
 

@@ -78,7 +78,8 @@ class InvestigationOutcome(TFModel):
 
 
 DATASET_NAMES = ("profile", "posts", "replies", "followers", "following", "mentions", "media")
-DATASET_PAGES = {*DATASET_NAMES, "search", "followers_lookup", "following_lookup"}
+DATASET_PAGES = {*DATASET_NAMES, "search", "followers_lookup", "following_lookup",
+                 "about", "verified_followers", "received", "referenced_tweets"}
 DATASET_CLEAN_STATUSES = {"completed", "collected", "empty"}
 
 
@@ -113,20 +114,28 @@ class CollectionService:
         provider_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         dataset_limits: Optional[dict[str, int]] = None,
+        approved_credits: int | None = None,
     ) -> InvestigationOutcome:
         username = validate_username(target_username)
         limit = validate_limit(limit)
         normalized_datasets = self._validate_dataset_limits(dataset_limits)
+        if normalized_datasets and not provider_id:
+            raise ValueError("Explicit dataset limits require a selected provider")
+        if normalized_datasets and provider_id == "twscrape":
+            raise ValueError("twscrape uses the approved one-page sample scope")
         if normalized_datasets and (limit > 10 or normalized_datasets.get("posts", limit) > limit):
             raise ValueError("Bounded posts must fit the requested limit of at most ten")
         if provider_id:
             try:
-                self.router.get(provider_id)
+                requested = self.router.get(provider_id)
+                if (provider_id == "xfetch-api-v1" and requested.content_source == "compatible"
+                        and not normalized_datasets):
+                    normalized_datasets = {k: 1 if k == "profile" else limit for k in DATASET_NAMES}
             except ProviderError as exc:
                 raise ValueError(str(exc)) from exc
 
         max_requests, action_key = self._live_guard(
-            username, limit, provider_id, idempotency_key
+            username, limit, provider_id, idempotency_key, approved_credits
         )
         investigation = Investigation(
             target_username=username,
@@ -139,7 +148,7 @@ class CollectionService:
         if action_key:
             self._record_live_action(action_key, investigation.investigation_id, username, provider_id)
         return self._run_collection(
-            investigation, provider_id=provider_id, max_requests=max_requests
+            investigation, provider_id=provider_id, max_requests=max_requests, request_key=action_key
         )
 
     def recollect(
@@ -148,17 +157,22 @@ class CollectionService:
         provider_id: Optional[str] = None,
         *,
         idempotency_key: Optional[str] = None,
+        approved_credits: int | None = None,
     ) -> InvestigationOutcome:
         """Retry collection for an existing investigation, preserving prior records."""
 
         investigation = self.repo.get_investigation(investigation_id)
         if investigation is None:
             raise KeyError(investigation_id)
+        if investigation.provider in {"twscrape", "xfetch-api-v1"}:
+            if provider_id and provider_id != investigation.provider:
+                raise LiveGuardError("provider_conflict", "Use a separate investigation for another provider")
+            provider_id = investigation.provider
         max_requests, action_key = self._live_guard(
             investigation.target_username,
             investigation.requested_limit,
             provider_id,
-            idempotency_key,
+            idempotency_key, approved_credits,
         )
         if action_key:
             self._record_live_action(
@@ -166,7 +180,7 @@ class CollectionService:
                 investigation.target_username, provider_id,
             )
         return self._run_collection(
-            investigation, provider_id=provider_id, max_requests=max_requests
+            investigation, provider_id=provider_id, max_requests=max_requests, request_key=action_key
         )
 
     @staticmethod
@@ -205,6 +219,7 @@ class CollectionService:
         limit: int,
         provider_id: Optional[str],
         idempotency_key: Optional[str],
+        approved_credits: int | None,
     ) -> tuple[Optional[int], Optional[str]]:
         """Preflight a potential live start before any network request.
 
@@ -232,6 +247,9 @@ class CollectionService:
             return None, None
 
         provider = live[0]
+        if provider.provider_id == "xfetch-api-v1" and provider.content_source == "compatible":
+            if type(approved_credits) is not int or approved_credits != limit + 2 or approved_credits > 15:
+                raise LiveGuardError("credit_approval_required", "Confirm the current maximum xfetch charge")
         capability = provider.capabilities()
         ledger = self.ledger_provider() if self.ledger_provider else {}
         estimate = estimate_collection_cost(
@@ -242,11 +260,16 @@ class CollectionService:
             source_kind=capability.source_kind,
             ledger=ledger,
         )
+        if provider.provider_id == "xfetch-api-v1" and provider.content_source == "compatible":
+            budget = self.settings.live_credit_budget or 15
+            if not 5 <= limit <= 10 or approved_credits > budget or self.settings.live_max_requests < 2:
+                raise LiveGuardError("live_limits_rejected", "Insufficient budget or invalid /2 limit")
+            estimate["server_bounded"] = True
         limits = evaluate_live_limits(
-            budget_credits=self.settings.live_credit_budget,
+            budget_credits=None if provider.provider_id == "twscrape" else self.settings.live_credit_budget,
             max_requests=self.settings.live_max_requests,
             estimate=estimate,
-            ledger=ledger,
+            ledger={} if provider.provider_id == "twscrape" else ledger,
         )
         if not limits["allowed"]:
             raise LiveGuardError(
@@ -316,6 +339,7 @@ class CollectionService:
         *,
         provider_id: Optional[str] = None,
         max_requests: Optional[int] = None,
+        request_key: str | None = None,
     ) -> InvestigationOutcome:
         started = utc_now()
         run = CollectionRun(
@@ -354,6 +378,8 @@ class CollectionService:
         for provider in candidates:
             try:
                 collect_kwargs = {"max_requests": max_requests} if max_requests is not None else {}
+                if provider.provider_id == "twscrape":
+                    collect_kwargs["request_key"] = request_key
                 if investigation.dataset_limits:
                     collect_kwargs["dataset_limits"] = dict(investigation.dataset_limits)
                     if provider.provider_id == "xfetch-api-v1":
@@ -738,7 +764,11 @@ class CollectionService:
         expected = None
         seen = set()
         for index, page in enumerate(pages, 1):
-            if page.request_cursor != expected or (index > 1 and not expected):
+            independent = provider.provider_id == "twscrape" and page.dataset in {"replies", "from_target"}
+            if independent:
+                if page.request_cursor or page.next_cursor or any(t.dataset == page.dataset for t in traces):
+                    raise ProviderMalformedResponse("Invalid independent timeline sample")
+            elif page.request_cursor != expected or (index > 1 and not expected):
                 raise ProviderMalformedResponse("Discontinuous response sequence")
             token = page.request_cursor if page.error_code == "cursor_stalled" else page.next_cursor
             if token and token in seen:
@@ -755,6 +785,9 @@ class CollectionService:
                 available_count=(page.available_count if page.available_count is not None
                                  else None if page.error_code else len(page.posts)),
             )
+            if independent:
+                trace.dataset = page.dataset
+                trace.stop_reason = "sample_only"
             traces.append(trace)
             observed = []
             observations.append(observed)
@@ -807,7 +840,7 @@ class CollectionService:
             collection.partial = True
         if collection.error_code or collection.stop_reason in {"page_error", "page_limit", "cursor_cycle"}:
             collection.partial = True
-        traces[-1].stop_reason = collection.stop_reason or (
+        next(t for t in reversed(traces) if not t.dataset).stop_reason = collection.stop_reason or (
             "incomplete_page" if collection.partial else "requested_limit" if expected else "exhausted"
         )
         interactions = derive_interactions([account], posts)
@@ -906,7 +939,7 @@ class CollectionService:
             for limitation in report.limitations:
                 if limitation not in parts:
                     parts.append(limitation)
-        return " | ".join(parts) or "No permitted zero-cost live provider is available."
+        return " | ".join(parts) or "No permitted live provider is available."
 
     def _default_provider_label(self) -> str:
         providers = self.router.providers()

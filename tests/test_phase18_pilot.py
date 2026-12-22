@@ -41,7 +41,7 @@ def laboratory(root):
     app = Application.build(
         data_dir=root, db_path=root / "lab.db", reports_dir=root / "reports", extra_providers=[provider]
     )
-    outcome = app.investigate("lab18", limit=1)
+    outcome = app.investigate("lab18", limit=1, provider_id="xfetch-api-v1")
     assert not replies
     return app, outcome.investigation.investigation_id
 

@@ -17,11 +17,11 @@ from targetforge_x.providers.base import (
     RawResponse,
 )
 from targetforge_x.providers.routing import ProviderRouter
-from targetforge_x.providers.scweet_adapter import (
+from tests.scweet_adapter import (
     ScweetPayloadAdapter,
     decode_json_object,
 )
-from targetforge_x.providers.scweet_compat import parse_tweet_result, parse_user_result
+from tests.scweet_compat import parse_tweet_result, parse_user_result
 from targetforge_x.reporting.exporters import _csv_text
 from targetforge_x.storage.database import Repository
 

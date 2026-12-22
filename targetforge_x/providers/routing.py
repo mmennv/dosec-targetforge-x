@@ -71,6 +71,8 @@ class ProviderRouter:
         if capability_name:
             needed.add(capability_name)
         for provider in candidates:
+            if provider.provider_id == "xfetch-api-v1" and provider_id is None:
+                continue  # Only explicit, budget-reviewed requests may select xfetch.
             health = provider.health()
             if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
                 continue
@@ -79,7 +81,8 @@ class ProviderRouter:
                 continue
             allowed = {
                 cap.name for cap in report.capabilities
-                if cap.supported and cap.permitted and cap.documented and cap.zero_cost
+                if cap.supported and cap.permitted and cap.documented
+                and (cap.zero_cost or provider_id == "xfetch-api-v1")
             }
             if allowed and needed <= allowed:
                 # Preserve registration order within each eligible group.

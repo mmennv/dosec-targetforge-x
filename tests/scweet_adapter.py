@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Any, Iterable, Optional
 
-from ..models import (
+from targetforge_x.models import (
     Account,
     Affiliation,
     Media,
@@ -26,7 +26,7 @@ from ..models import (
     ProfileEntities,
     utc_now,
 )
-from .base import (
+from targetforge_x.providers.base import (
     NormalizedBundle,
     PostsFetch,
     ProviderError,

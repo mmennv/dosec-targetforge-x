@@ -17,7 +17,7 @@ from targetforge_x.evidence import EvidenceIntegrityError
 from targetforge_x.graph import build_graph
 from targetforge_x.models.entities import PageTrace
 from targetforge_x.providers.base import PostsFetch, ProviderRateLimited, RawResponse
-from targetforge_x.providers.scweet_adapter import SCWEET_ROWS, ScweetPayloadAdapter
+from tests.scweet_adapter import SCWEET_ROWS, ScweetPayloadAdapter
 from targetforge_x.reporting.builder import continuous_pages
 
 
@@ -240,7 +240,7 @@ def test_missing_previous_run_evidence_is_detected(isolated):
 
 
 def test_incomplete_timeline_cannot_look_exhausted():
-    from targetforge_x.providers.scweet_compat import extract_profile_tweets
+    from tests.scweet_compat import extract_profile_tweets
 
     entries = [{"entryId": "tweet-1", "content": {"itemContent": {}}}]
     timeline = {"timeline": {"instructions": [{"entries": entries}]}}
@@ -265,7 +265,7 @@ def test_parsed_bytes_never_upgrade_to_original(isolated):
 
 
 def _nested_post():
-    from targetforge_x.providers.scweet_compat import parse_tweet_result
+    from tests.scweet_compat import parse_tweet_result
 
     # Two reference hops, a deeper branch and an ancestor ID repeated on another branch.
     quoted = {"rest_id": "3", "legacy": {"user_id_str": "30", "quoted_status_id_str": "4",
@@ -321,7 +321,7 @@ def test_nested_reference_scope_and_timestamps(isolated, monkeypatch):
 
 
 def test_circular_source_never_links_post_to_itself():
-    from targetforge_x.providers.scweet_compat import parse_tweet_result
+    from tests.scweet_compat import parse_tweet_result
 
     node = {"rest_id": "1", "legacy": {"in_reply_to_status_id_str": "1"}}
     node["quoted_status_result"] = {"result": node}

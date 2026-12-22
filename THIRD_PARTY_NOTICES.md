@@ -2,9 +2,11 @@
 
 This project was created for DoSec TargetForge. It evaluated open-source
 repositories and a graph library. Only the components listed under "Code
-adapted or bundled" are included in this repository. The optional Phase 19 companion is described separately below. Other repositories
-were reviewed for specific design/field/error-handling gaps only; their
-collection transports were not copied or used.
+adapted or bundled" are included in this repository. The historical Phase 19
+x-cli companion integration is described separately below (removed from
+execution; receipt validation retained). Other repositories were reviewed for
+specific design/field/error-handling gaps only; their collection transports
+were not copied or used.
 
 ## Code adapted or bundled
 
@@ -25,7 +27,7 @@ collection transports were not copied or used.
     `http`/`https` scheme check, structured rejection reasons, handle-only
     username extraction (`normalize_target_username`) and cross-checked
     canonical profile URL helper (`normalize_target_url`).
-  - `targetforge_x/providers/scweet_compat.py` — adapted intermediate record
+  - `tests/scweet_compat.py` — adapted intermediate record
     shapes from `Scweet/models.py` (`TweetUser`, `TweetMedia`, `TweetRecord`,
     `ProfileResult` shapes) and pure parsing helpers from
     `Scweet/api_engine.py`: `_extract_user_result`,
@@ -43,13 +45,17 @@ collection transports were not copied or used.
     of being coerced to `0`/`False`, a `missing_fields` list is produced,
     timestamps are parsed into UTC `datetime`, per-media `alt_text`/variants
     are preserved, dedupe is explicit and no transport/client class exists.
-  - `targetforge_x/providers/scweet_adapter.py` — new TargetForge code that
+    These files were moved from `targetforge_x/providers/` into `tests/` as
+    offline test support; production code never imports them.
+  - `tests/scweet_adapter.py` — new TargetForge code that
     maps the adapted intermediate records to TargetForge Pydantic models and
     computes offline SHA-256 provenance. It is not copied from Scweet.
-  - `targetforge_x/providers/scweet_provider.py` — new TargetForge provider
-    boundary that gates the adapter behind an injected transport attested
-    `permitted=True`, `verified=True`, `zero_cost=True`. It bundles no
-    transport and is not registered by `build_default_router`.
+    Moved to `tests/` together with the parsers.
+  - `tests/scweet_provider.py` — former TargetForge provider
+    boundary that gated the adapter behind an injected transport attested
+    `permitted=True`, `verified=True`, `zero_cost=True`. It was removed from
+    the production provider package and kept in `tests/` for regression
+    coverage; production code never registers it.
   - `targetforge_x/models/entities.py`, `targetforge_x/collection/normalizer.py`,
     `targetforge_x/storage/database.py`, `targetforge_x/graph/builder.py`,
     `targetforge_x/reporting/` and `dashboard/` — TargetForge additions for
@@ -237,27 +243,29 @@ ReportLab, HTTPX and pytest. Refer to their distributions for license texts.
 Further local changes to the previously attributed Scweet adaptations cover
 URL validation, nullable source flags, author IDs, timeline discrimination,
 cursor handling and typed errors. The x-tweet-fetcher-inspired router now
-requires documented zero-cost permission and stops on rate limits.
+requires documented permission (zero-cost, except explicit xfetch selection)
+and stops on rate limits.
 No new upstream implementation or transport was copied.
 
-## Optional external program · x-cli (AGPL-3.0-only)
+## Historical external program · x-cli (AGPL-3.0-only) — execution removed
 
 - [x-cli v0.5.0](https://github.com/tamnd/x-cli/tree/ff9aa9e77c415b724c115a0ee8f7a978784c9b68)
   © 2026 Duc-Tam Nguyen. Derived from Nitter © 2019–2024 zedeus and Nitter contributors.
   See the upstream [NOTICE](https://github.com/tamnd/x-cli/blob/v0.5.0/NOTICE)
   and [license](https://github.com/tamnd/x-cli/blob/v0.5.0/LICENSE).
-- No upstream implementation, binary or upstream fixture is in TargetForge.
-  The optional installer builds the separate command locally. TargetForge
-  supplies an original transport restriction and tests under AGPL-3.0-only
-  in scripts/xcli. The December 18, 2026 modification limits the transport
-  to one identified public page GET. No warranty. See docs/phase19.md before
-  redistribution or remote use of the modified program.
+- TargetForge never bundled the upstream implementation or binary. The
+  previously shipped transport-restriction guard (`scripts/xcli/guard.go`,
+  AGPL-3.0-only) and its build/transport scripts were **removed**; the
+  application no longer executes any companion subprocess.
+- Retained (pure local code, no upstream copy): historical receipt
+  validation for previously imported x-cli v0.5.0 rows
+  (`targetforge_x/imports/companion.py`, `schema.py`, `store.py`), which only
+  validates the recorded scope, checksums and completeness of already-saved
+  files. No x-cli binary can be invoked through TargetForge.
 
-Phase 19.1 (December 18, 2026) applies the reviewed external profile parser and
-its tests only in the separate x-cli build. The guard now passes sanitized HTTP
-failure status codes without response bodies to the classifier. Rebuilding the
-external program requires the pinned upstream source, the five reviewed external
-inputs, this guard and build procedure. See docs/phase19.1.md.
+Phase 19.1 (December 18, 2026) applied the reviewed external profile parser and
+its tests only in the separate x-cli build; that build path was subsequently
+removed along with the companion. See docs/phase19.1.md.
 
 ## Optional dependency · twscrape (MIT)
 

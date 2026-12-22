@@ -31,18 +31,19 @@ BlockedXProvider│                        │
   `normalize`, `provenance`, `capabilities`, `health`) with typed errors
   (`ProviderError`, `ProviderAccessBlocked`, `ProviderMalformedResponse`,
   `ProviderRateLimited`, etc.) and ordered `ProviderRouter` that filters on
-  `supported and permitted and documented and zero_cost`. These flags describe
+  `supported and permitted and documented` and additionally `zero_cost`
+  unless the run explicitly selects `xfetch-api-v1`. These flags describe
   local capability policy. They cannot establish X authorization or guarantee
-  a free request. The registry defaults to `x-live-blocked`. A nonempty
-  XFETCH_API_KEY registers the optional credit-consuming xfetch relay.
-  Tests use injected providers in isolated directories.
-  Phase-2 `providers/scweet_compat.py` holds MIT-adapted pure response parsers
-  and intermediate Pydantic records (Scweet v5.9.0) with **no transport**;
-  `providers/scweet_adapter.py` maps those records to TargetForge models with
-  offline SHA-256 provenance; `providers/scweet_provider.py` exposes a
-  `ScweetCompatibleProvider` that stays `BLOCKED` unless an injected transport
-  attests `permitted=True`, `verified=True`, `zero_cost=True`. It is never
-  registered by `build_default_router`.
+  a free request. The registry always registers the permission-gated
+  `twscrape` adapter (BLOCKED without an operator approval and
+  `TARGETFORGE_TWSCRAPE_ENABLED=1`) plus the blocked sentinel, and registers
+  the paid `xfetch-api-v1` relay only when `XFETCH_API_KEY` is present; a key
+  alone never enables automatic fallback. Tests use injected providers in
+  isolated directories.
+  The Scweet-adapted pure response parsers (`scweet_compat`, `scweet_adapter`)
+  and the gated `ScweetCompatibleProvider` were moved out of the production
+  provider package into `tests/` as offline test support; production code
+  never imports or registers them.
 - **Collection (`targetforge_x/collection/service.py`)** — validates username
   and limit (1–100), creates the investigation, runs the selected provider, wraps
   `ProviderAccessBlocked` into a recorded `BLOCKED` run, and on successful live

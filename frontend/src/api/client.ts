@@ -25,7 +25,7 @@ async function request<T>(
   if (!response.ok) {
     let body: unknown = null;
     try {
-      body = await response.json();
+      body = await response.clone().json();
     } catch {
       body = await response.text().catch(() => null);
     }
@@ -46,7 +46,10 @@ export const api = {
     request<{
       providers: import("./types").ProviderCapabilityReport[];
       health: import("./types").ProviderHealth[];
-    }>("/api/v1/capabilities"),
+    }>("/api/v1/capabilities").then(({ providers, health }) => ({
+      providers: providers.filter(p => p.provider_id !== "x-live-blocked"),
+      health: health.filter(p => p.provider_id !== "x-live-blocked"),
+    })),
   credits: () =>
     request<import("./types").CreditsLedger>("/api/v1/credits"),
 
@@ -82,14 +85,6 @@ export const api = {
     ),
   network: (id: string) =>
     request<Record<string, unknown>>(`/api/v1/investigations/${id}/network`),
-  networkPreflight: (
-    id: string,
-    direction: "followers" | "following",
-    limit: number,
-  ) =>
-    request<Record<string, unknown>>(
-      `/api/v1/investigations/${id}/network/preflight?direction=${direction}&limit=${limit}`,
-    ),
   evidence: (id: string) =>
     request<Record<string, unknown>>(`/api/v1/investigations/${id}/evidence`),
   evidenceFileUrl: (id: string, evidenceId: string) =>
@@ -121,7 +116,12 @@ export const api = {
     );
   },
 
+  cancelCollection: (idempotency_key: string) =>
+    request<{ cancel_requested: boolean }>("/api/v1/collection/cancel", {
+      method: "POST", body: JSON.stringify({ idempotency_key }),
+    }),
   createInvestigation: (payload: {
+    approved_credits?: number;
     username: string;
     limit: number;
     dataset_limits?: Record<string, number>;

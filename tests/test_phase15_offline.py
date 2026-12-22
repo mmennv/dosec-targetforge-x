@@ -376,7 +376,7 @@ def test_missing_optional_fields_end_to_end(tmp_path, monkeypatch, empty):
     monkeypatch.setattr(provider, "_request", lambda path, params=None: _serve(provider, path, params, responses))
     app = Application.build(data_dir=tmp_path / "data", db_path=tmp_path / "local.sqlite3",
                             reports_dir=tmp_path / "reports", extra_providers=[provider])
-    result = app.investigate("fixture_actor", limit=2)
+    result = app.investigate("fixture_actor", limit=2, provider_id="xfetch-api-v1")
     assert not responses and result.investigation.status.value == "PARTIAL_LIVE_SUCCESS"
     report = app.report(result.investigation.investigation_id)
     assert not report["is_complete"] and len(report["posts"]) == len(rows)

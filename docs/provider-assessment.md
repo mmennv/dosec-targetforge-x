@@ -69,22 +69,24 @@ agreement), implement an `XProvider` subclass (or an attested
 The router will then skip `x-live-blocked` and use the permitted provider. No
 other code changes are required.
 
-## xfetch activation (zero-cost, already integrated)
+## xfetch (explicit paid fallback, already integrated)
 
-`XFetchProvider` is implemented and tested. To activate it, sign in with Google
-at https://xfetch.io (mints a free key with 1,000 credits, no card, no expiry)
-and set the environment variable:
+`XFetchProvider` is implemented and tested. To register it, sign in with Google
+at https://xfetch.io (mints a key with starter credits) and set the environment
+variable:
 
 ```zsh
 export XFETCH_API_KEY="<your key>"
 ```
 
-`build_default_router` registers the xfetch provider automatically whenever the
-variable is set; without it the default remains `x-live-blocked`. The provider
-performs bounded free-credit requests only — no auto top-ups, no plan changes,
-no paid operations. It is a third-party relay: it preserves xfetch's exact
-response bytes, not original X API bytes, and X platform authorization for
-retained public data remains the researcher's responsibility (see
+`build_default_router` registers the xfetch provider whenever the variable is
+set, but a key **never enables automatic fallback**: the router skips xfetch
+unless the run explicitly selects it, and the live guard requires an explicit
+per-run credit approval (`approved_credits = limit + 2` for the bounded
+profile + one `/2` page). Unbounded paid endpoints stay blocked; no auto
+top-ups, no plan changes. It is a third-party relay: it preserves xfetch's
+exact response bytes, not original X API bytes, and X platform authorization
+for retained public data remains the researcher's responsibility (see
 `research-access/`).
 
 ## Test-only fixture provider

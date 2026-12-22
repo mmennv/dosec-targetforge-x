@@ -128,7 +128,7 @@ export function InvestigationDetail() {
           </div>
 
           <div>
-            <SectionTitle label="Collected Datasets" sub="latest run — statuses exactly as stored" />
+            <SectionTitle label="Collected Datasets" sub="Latest run · memberships overlap and cannot be added as unique records" />
             <Card>
               {datasets.length === 0 ? (
                 <EmptyState

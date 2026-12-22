@@ -31,6 +31,10 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
+import re
+from contextlib import aclosing
+from threading import Lock, Event
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +66,7 @@ from .base import (
     ProviderError,
     ProviderMalformedResponse,
     ProviderNotFound,
+    ProviderRateLimited,
     ProviderUnavailable,
     ProviderUpstreamDown,
     RawResponse,
@@ -95,17 +100,10 @@ IMPLEMENTED = {
     CapabilityName.PUBLIC_METRICS: (
         "like/retweet/reply/quote/bookmark/view counts where the source returns them"
     ),
-    CapabilityName.REPLIES: (
-        "user_tweets_and_replies, tweet_replies and tweet_thread exist in twscrape; "
-        "the XProvider contract only exposes get_posts, so reply endpoints are not wired "
-        "to a collection method yet"
-    ),
+    CapabilityName.REPLIES: "user_tweets_and_replies with explicit reply references",
+    CapabilityName.SEARCH: "one page each for @target, to:target and from:target",
 }
-NOT_IMPLEMENTED = {
-    CapabilityName.SEARCH: (
-        "twscrape has search_raw, but the XProvider contract does not expose search."
-    ),
-}
+NOT_IMPLEMENTED = {}
 
 INTERACTIONS = [
     InteractionType.AUTHORED,
@@ -125,7 +123,7 @@ class TwscrapeApproval:
     Nothing in the codebase constructs this automatically. The operator must
     write an approval JSON file themselves and point ``TARGETFORGE_TWSCRAPE_APPROVAL``
     at it, then set ``TARGETFORGE_TWSCRAPE_ENABLED=1``. The pool file it names is
-    never auto-discovered, and this project never reads ``accounts.db`` files.
+    never auto-discovered, and only aggregate pool health is inspected.
     """
 
     reference: str
@@ -133,6 +131,10 @@ class TwscrapeApproval:
     capabilities: frozenset[CapabilityName]
     expires_at: datetime
     pool_path: Path
+    about: bool = False
+    network: frozenset[str] = frozenset()
+    network_target: str = ""
+    network_limit: int = 0
 
     def covers(self, username: str) -> bool:
         return username.casefold().lstrip("@") in self.targets
@@ -185,8 +187,25 @@ def load_approval_from_env() -> Optional[TwscrapeApproval]:
     pool_text = payload.get("pool_path")
     if not pool_text or not isinstance(pool_text, str):
         raise ValueError("twscrape approval requires an explicit pool_path")
+    network = payload.get("network_review", {})
+    directions = frozenset()
+    if not isinstance(network, dict):
+        raise ValueError("Invalid network review")
+    if network:
+        if (not all(network.get(k) is True for k in (
+                    "public_target_confirmed", "provider_permission", "platform_permission", "retention_permission"))
+                or not isinstance(network.get("target"), str) or network["target"].casefold() not in targets
+                or not isinstance(network.get("directions"), list)
+                or not all(k in ("followers", "following", "verified_followers") for k in network["directions"])
+                or type(network.get("max_items")) is not int or not 1 <= network["max_items"] <= 10):
+            raise ValueError("Invalid scoped twscrape network review")
+        directions = frozenset(network["directions"])
     return TwscrapeApproval(
         reference=reference,
+        about=payload.get("about") is True,
+        network=directions,
+        network_target=network["target"].casefold() if directions else "",
+        network_limit=network["max_items"] if directions else 0,
         targets=targets,
         capabilities=capabilities,
         expires_at=expires_at,
@@ -290,6 +309,23 @@ def _account_from_raw_user(node: dict[str, Any], *, provider: str, collected_at:
     """Map a raw GraphQL User object into the TargetForge ``Account`` model."""
 
     legacy = node.get("legacy") if isinstance(node.get("legacy"), dict) else {}
+    # Current user responses split the old legacy object across named sections.
+    legacy = dict(legacy)
+    for section, fields in {
+        "core": {"screen_name": "screen_name", "created_at": "created_at", "name": "name"},
+        "profile_bio": {"description": "description", "entities": "entities"},
+        "relationship_counts": {"followers": "followers_count", "following": "friends_count"},
+        "tweet_counts": {"tweets": "statuses_count", "media_tweets": "media_count"},
+        "action_counts": {"favorites_count": "favourites_count"},
+        "privacy": {"protected": "protected"}, "verification": {"verified": "verified"},
+        "location": {"location": "location"}, "avatar": {"image_url": "profile_image_url_https"},
+        "banner": {"image_url": "profile_banner_url"},
+    }.items():
+        group = node.get(section)
+        if isinstance(group, dict):
+            for key, field in fields.items():
+                if group.get(key) is not None:
+                    legacy[field] = group[key]
     username = (legacy.get("screen_name") or node.get("screen_name") or "").strip() or None
     account_id = _decimal_id(node.get("rest_id")) or _decimal_id(legacy.get("id_str"))
     metrics: dict[str, int] = {}
@@ -333,7 +369,7 @@ def _account_from_raw_user(node: dict[str, Any], *, provider: str, collected_at:
         username=username,
         display_name=legacy.get("name") or None,
         bio=legacy.get("description") or None,
-        website=website,
+        website=website or (node.get("website") or {}).get("url"),
         location=legacy.get("location") or None,
         metrics=metrics,
         verified=legacy.get("verified") if isinstance(legacy.get("verified"), bool) else None,
@@ -392,7 +428,7 @@ def _ref_from_result(value: Any, kind: str) -> Optional[PostReference]:
     author_result = user_results.get("result") if isinstance(user_results.get("result"), dict) else None
     if author_result is not None and author_result.get("__typename") == "User":
         author_legacy = author_result.get("legacy") if isinstance(author_result.get("legacy"), dict) else {}
-        author_username = author_legacy.get("screen_name") or None
+        author_username = (author_result.get("core") or {}).get("screen_name") or author_legacy.get("screen_name") or None
         author_account_id = _decimal_id(author_result.get("rest_id"))
     published = _parse_ts(legacy.get("created_at"))
     if kind == "reply":
@@ -426,7 +462,12 @@ def _post_from_raw_tweet(node: dict[str, Any], *, provider: str, collected_at: d
     user_results = core.get("user_results") if isinstance(core.get("user_results"), dict) else {}
     author_node = user_results.get("result") if isinstance(user_results.get("result"), dict) else None
     if author_node is not None and author_node.get("__typename") == "User":
+        if (author_node.get("privacy") or {}).get("protected") is True or (author_node.get("legacy") or {}).get("protected") is True:
+            return None
         author = _account_from_raw_user(author_node, provider=provider, collected_at=collected_at)
+        declared = _decimal_id(legacy.get("user_id_str"))
+        if declared and declared != author.account_id:
+            return None
 
     full_text = legacy.get("full_text")
     note_text: Optional[str] = None
@@ -472,8 +513,10 @@ def _post_from_raw_tweet(node: dict[str, Any], *, provider: str, collected_at: d
         value = legacy.get(source)
         if type(value) is int and value >= 0:
             metrics[target] = value
-    views = legacy.get("views") if isinstance(legacy.get("views"), dict) else {}
+    views = node.get("views") or legacy.get("views") or {}
     view_count = views.get("count")
+    if isinstance(view_count, str) and view_count.isdecimal():
+        view_count = int(view_count)
     if type(view_count) is int and view_count >= 0:
         metrics["impression_count"] = view_count
 
@@ -486,17 +529,21 @@ def _post_from_raw_tweet(node: dict[str, Any], *, provider: str, collected_at: d
     if retweet_ref is not None and retweet_ref.post_id:
         reposted_post_id = retweet_ref.post_id
         references.append(retweet_ref)
-    quoted = legacy.get("quoted_status_result") if isinstance(legacy.get("quoted_status_result"), dict) else {}
+    quoted = node.get("quoted_status_result") or legacy.get("quoted_status_result") or {}
     quote_ref = _ref_from_result(quoted, "quote")
     if quote_ref is not None and quote_ref.post_id:
         quoted_post_id = quote_ref.post_id
         references.append(quote_ref)
+    if not quoted_post_id and (qid := _decimal_id(legacy.get("quoted_status_id_str"))):
+        quoted_post_id = qid
+        references.append(PostReference(kind="quote", post_id=qid))
     if in_reply_to_post_id:
         references.append(
             PostReference(
                 kind="reply",
                 post_id=in_reply_to_post_id,
                 author_username=legacy.get("in_reply_to_screen_name") or None,
+                author_account_id=_decimal_id(legacy.get("in_reply_to_user_id_str")),
             )
         )
 
@@ -622,6 +669,10 @@ class TwscrapeProvider(XProvider):
     def __init__(self, approval: Optional[TwscrapeApproval] = None) -> None:
         self._approval = approval
         self._uid_cache: dict[str, str] = {}
+        self._observed_post_ids: set[str] = set()
+        self._collection_lock = Lock()
+        self._cancel = Event()
+        self._active_request = None
 
     # -- gating ---------------------------------------------------------
     def _gate_detail(self) -> tuple[bool, str]:
@@ -640,10 +691,56 @@ class TwscrapeProvider(XProvider):
         if locked:
             raise ProviderAccessBlocked(f"{operation} is blocked: {reason}")
         assert self._approval is not None
-        if not self._approval.pool_path.exists():
-            raise ProviderUnavailable(
-                f"the approved twscrape account pool does not exist at {self._approval.pool_path}"
-            )
+        problem = self._pool_problem()
+        if problem:
+            raise ProviderUnavailable(problem)
+
+    def _pool_problem(self):
+        from contextlib import closing
+        path = self._approval.pool_path
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            return "Approved account pool does not exist or is not a local regular file"
+        if path.stat().st_mode & 0o077 or os.getenv("TWS_PROXY"):
+            return "Use a private local pool with no proxy"
+        try:
+            with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+                counts = db.execute(
+                    "SELECT count(*), sum(active), sum(coalesce(proxy,'')!='') FROM accounts"
+                ).fetchone()
+        except sqlite3.Error:
+            return "Cannot validate the approved account pool"
+        if counts != (1, 1, 0):
+            return "One active, non-proxied collector session is required"
+        return None
+
+    def target_blocker(self, username):
+        locked, reason = self._gate_detail()
+        if locked:
+            return reason
+        if not self._approval.covers(username):
+            return "Target outside scoped approval"
+        if CapabilityName.PROFILE not in self._approval.capabilities:
+            return "Profile lookup is outside scoped approval"
+        return self._pool_problem()
+
+    def collect_username(self, username, limit=10, *, max_requests=None, dataset_limits=None,
+                         request_key=None):
+        from .twscrape_collection import collect
+        if not self._collection_lock.acquire(blocking=False):
+            raise ProviderAccessBlocked("A twscrape collection is already running")
+        try:
+            self._cancel.clear()
+            self._active_request = request_key
+            return collect(self, username, limit, max_requests)
+        finally:
+            self._active_request = None
+            self._collection_lock.release()
+
+    def cancel(self, request_key):
+        if request_key and self._active_request == request_key:
+            self._cancel.set()
+            return True
+        return False
 
     def _check_target(self, username: str) -> None:
         if self._approval is None or not self._approval.covers(username):
@@ -652,8 +749,15 @@ class TwscrapeProvider(XProvider):
             )
 
     def _twscrape_module(self) -> Any:
+        os.environ["TWS_TELEMETRY"] = "0"
         try:
-            import twscrape  # noqa: F401 (lazy, only when unlocked)
+            import twscrape
+            if hasattr(twscrape, "AccountsPool"):
+                from importlib.metadata import version
+                if version("twscrape") != TWSCRAPE_VERSION:
+                    raise ProviderUnavailable("Use the reviewed twscrape version")
+                from loguru import logger
+                logger.disable("twscrape")
         except ImportError as exc:
             raise ProviderUnavailable(
                 "twscrape is not installed in this interpreter; it is verified in the "
@@ -663,17 +767,19 @@ class TwscrapeProvider(XProvider):
 
     def _map_error(self, exc: Exception) -> ProviderError:
         name = type(exc).__name__
+        if name in {"RateLimitError", "TooManyRequests"} or getattr(exc, "status_code", None) == 429:
+            return ProviderRateLimited("Rate limited. Collection stopped.")
         if name == "NoAccountError":
             return ProviderAccessBlocked(
                 "twscrape pool has no active account; this adapter never adds accounts or cookies"
             )
         if name in {"TransportError", "RequestError", "CurlError", "TimeoutError"} or isinstance(exc, OSError):
-            return ProviderUpstreamDown(f"twscrape transport failure: {name}: {exc}")
+            return ProviderUpstreamDown(f"twscrape transport failure: {name}")
         if name == "RuntimeError":
-            return ProviderUpstreamDown(f"twscrape failure: {exc}")
+            return ProviderUpstreamDown("twscrape request failed")
         if name in {"ValueError", "TypeError", "KeyError", "IndexError", "AttributeError"}:
-            return ProviderMalformedResponse(f"twscrape returned an unexpected payload: {name}: {exc}")
-        return ProviderUpstreamDown(f"twscrape error ({name}): {exc}")
+            return ProviderMalformedResponse(f"twscrape returned an unexpected payload: {name}")
+        return ProviderUpstreamDown(f"twscrape error ({name})")
 
     # -- contract -------------------------------------------------------
     def capabilities(self) -> ProviderCapabilityReport:
@@ -742,12 +848,12 @@ class TwscrapeProvider(XProvider):
                 detail=str(exc),
             )
         assert self._approval is not None
-        if not self._approval.pool_path.exists():
+        if problem := self._pool_problem():
             return ProviderHealth(
                 provider_id=self.provider_id,
                 status=ProviderStatus.UNAVAILABLE,
                 checked_at=utc_now(),
-                detail=f"approved twscrape account pool does not exist at {self._approval.pool_path}",
+                detail=problem,
             )
         return ProviderHealth(
             provider_id=self.provider_id,
@@ -762,6 +868,8 @@ class TwscrapeProvider(XProvider):
 
     def _raw_response(self, rep: Any, source_url: str, op_label: str) -> RawResponse:
         body = rep.content if rep is not None else b""
+        if re.search(rb'"(?:auth_token|ct0|cookies?|password|authorization|api_key|access_token)"\s*:', body, re.I):
+            raise ProviderMalformedResponse("Credential-like fields in response. Capture refused.")
         headers = getattr(rep, "headers", None) or {}
         meta: dict[str, Any] = {"operation_hint": op_label}
         url_text = str(getattr(rep, "url", "") or "")
@@ -786,13 +894,40 @@ class TwscrapeProvider(XProvider):
         assert self._approval is not None
 
         async def _run() -> Any:
-            api = tw.API(
-                str(self._approval.pool_path),
+            pool = str(self._approval.pool_path)
+            if hasattr(tw, "AccountsPool"):
+                # The library normally selects another account after a lock.
+                # Preserve its lock and terminate the operation instead.
+                class SingleLease(tw.AccountsPool):
+                    acquired = False
+
+                    async def get_for_queue_or_wait(self, queue):
+                        if self.acquired:
+                            raise ProviderAccessBlocked("Collector session unavailable")
+                        self.acquired = True
+                        return await super().get_for_queue_or_wait(queue)
+
+                    async def lock_until(self, *args, **kwargs):
+                        await super().lock_until(*args, **kwargs)
+                        raise ProviderRateLimited("Session locked. No retry.")
+
+                    async def mark_inactive(self, username, error_msg=None):
+                        await super().mark_inactive(username, "Session unavailable")
+                        raise ProviderAccessBlocked("Collector authentication failed")
+
+                pool = SingleLease(db_file=pool, raise_when_no_account=True)
+            class FirstPage(tw.API):
+                def _is_end(self, rep, q, res, cur, cnt, lim):
+                    # Pinned 0.21.1 otherwise follows cursors on empty pages.
+                    return rep, cnt + len(res), False
+
+            api = FirstPage(
+                pool,
                 raise_when_no_account=True,
                 wait_timeout=None,
                 wait_interval=5.0,
             )
-            return await factory(api, tw)
+            return await asyncio.wait_for(factory(api, tw), timeout=20)
 
         try:
             rep = asyncio.run(_run())
@@ -802,11 +937,38 @@ class TwscrapeProvider(XProvider):
             raise self._map_error(exc) from None
         if rep is None:
             raise ProviderNotFound("twscrape returned no response for the request")
+        if rep.status_code == 429:
+            raise ProviderRateLimited("Rate limited. No retry.")
+        if rep.status_code in (401, 403):
+            raise ProviderAccessBlocked("Collector authentication or access denied")
+        if rep.status_code != 200 or len(rep.content) > 8 * 1024 * 1024:
+            raise ProviderUpstreamDown("Unexpected status or oversized response")
         return rep
+
+    def _fetch_page(self, operation, argument, limit, source_url):
+        self._require_open(operation)
+
+        async def first(api, tw):
+            method = getattr(api, operation)
+            if operation in {"user_about_raw", "tweet_details_raw"}:
+                return await method(argument)
+            options = {"count": limit}
+            if operation.startswith("user_tweets"):
+                options["includePromotedContent"] = False
+            async with aclosing(method(argument, limit=limit, kv=options)) as stream:
+                return await anext(stream, None)
+
+        raw = self._raw_response(self._call_raw(first), source_url, operation)
+        raw.request_metadata["argument"] = str(argument)
+        if operation not in {"user_about_raw", "tweet_details_raw"}:
+            raw.request_metadata["requested_count"] = limit
+        return raw
 
     def get_profile(self, username: str) -> ProfileFetch:
         self._require_open("get_profile")
         self._check_target(username)
+        if CapabilityName.PROFILE not in self._approval.capabilities:
+            raise ProviderAccessBlocked("Profile not approved")
         normalized = username.casefold().lstrip("@")
         source_url = f"https://x.com/{normalized}"
 
@@ -820,14 +982,27 @@ class TwscrapeProvider(XProvider):
         )
         if not bundle.accounts:
             raise ProviderMalformedResponse("twscrape profile payload contained no usable account")
-        account = bundle.accounts[0]
-        if account.account_id:
-            self._uid_cache[normalized] = account.account_id
+        matches = [a for a in bundle.accounts if a.account_id and (a.username or "").casefold() == normalized]
+        if len(matches) != 1:
+            raise ProviderMalformedResponse("Profile identity mismatch")
+        account = matches[0]
+        payload = json.loads(raw.body)
+        root = (payload.get("data") or {}).get("user") or {}
+        if not isinstance(root, dict) or (root.get("result") or {}).get("rest_id") != account.account_id:
+            raise ProviderMalformedResponse("Profile identity mismatch")
+        if account.protected is not False:
+            self._uid_cache.pop(normalized, None)
+            raise ProviderAccessBlocked("A confirmed public profile is required")
+        self._uid_cache[normalized] = account.account_id
         return ProfileFetch(raw=raw, account=account, organizations=bundle.organizations)
 
     def get_posts(self, username: str, limit: int = 10, cursor: Optional[str] = None) -> PostsFetch:
         self._require_open("get_posts")
         self._check_target(username)
+        if cursor or type(limit) is not int or not 1 <= limit <= 10:
+            raise ProviderAccessBlocked("Only one bounded timeline sample is available")
+        if CapabilityName.POSTS not in self._approval.capabilities:
+            raise ProviderAccessBlocked("Posts not approved")
         normalized = username.casefold().lstrip("@")
         uid = self._uid_cache.get(normalized)
         if uid is None:
@@ -837,19 +1012,12 @@ class TwscrapeProvider(XProvider):
             )
         source_url = f"https://x.com/{normalized}"
 
-        async def _timeline(api: Any, tw: Any) -> Any:
-            rep = None
-            async for page in api.user_tweets_raw(int(uid), limit=1):
-                rep = page
-                break
-            return rep
-
-        rep = self._call_raw(_timeline)
-        raw = self._raw_response(rep, source_url, "UserTweets")
+        raw = self._fetch_page("user_tweets_raw", int(uid), limit, source_url)
         bundle = normalize_raw_json(
             raw.body, provider=self.provider_id, fetched_at=raw.fetched_at, source_url=source_url
         )
-        posts = bundle.posts[:limit]
+        posts = [p for p in bundle.posts if p.author_account_id == uid][:limit]
+        self._observed_post_ids = {p.post_id for p in posts}
         return PostsFetch(
             raw=raw,
             posts=posts,
@@ -859,8 +1027,13 @@ class TwscrapeProvider(XProvider):
 
     def get_post(self, post_id: str) -> PostFetch:
         self._require_open("get_post")
+        if CapabilityName.POST_LOOKUP not in self._approval.capabilities:
+            raise ProviderAccessBlocked("Post lookup not approved")
         if _decimal_id(post_id) is None:
             raise ProviderMalformedResponse("post_id must be a decimal X post id")
+
+        if post_id not in self._observed_post_ids:
+            raise ProviderAccessBlocked("Direct lookup requires a scoped timeline observation")
 
         async def _detail(api: Any, tw: Any) -> Any:
             return await api.tweet_details_raw(int(post_id))
@@ -870,9 +1043,10 @@ class TwscrapeProvider(XProvider):
         bundle = normalize_raw_json(
             raw.body, provider=self.provider_id, fetched_at=raw.fetched_at, source_url=raw.source_url
         )
-        if not bundle.posts:
-            raise ProviderMalformedResponse("twscrape tweet detail payload contained no usable post")
-        return PostFetch(raw=raw, post=bundle.posts[0])
+        match = next((p for p in bundle.posts if p.post_id == post_id), None)
+        if not match or match.author_account_id not in self._uid_cache.values():
+            raise ProviderMalformedResponse("Tweet detail did not match the scoped post")
+        return PostFetch(raw=raw, post=match)
 
     def get_supported_interactions(self, post_id: str) -> list[InteractionType]:
         self._require_open("get_supported_interactions")

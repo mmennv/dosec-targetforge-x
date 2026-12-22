@@ -22,18 +22,15 @@ from targetforge_x.collection.identity import (
 )
 from targetforge_x.collection.normalizer import validate_username
 from targetforge_x.models import CapabilityName, Mention, ProviderStatus
-from targetforge_x.providers import (
-    RawResponse,
-    ScweetCompatibleProvider,
-    ScweetPayloadAdapter,
-    TransportAuthorisation,
-)
+from targetforge_x.providers import RawResponse
+from tests.scweet_adapter import ScweetPayloadAdapter
+from tests.scweet_provider import ScweetCompatibleProvider, TransportAuthorisation
 from targetforge_x.providers.base import (
     ProviderAccessBlocked,
     ProviderMalformedResponse,
     ProviderNotSupported,
 )
-from targetforge_x.providers.scweet_compat import (
+from tests.scweet_compat import (
     extract_conversation_tweets,
     extract_follow_users,
     extract_profile_tweets,

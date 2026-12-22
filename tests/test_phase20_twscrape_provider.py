@@ -252,7 +252,10 @@ PLACEHOLDER_BYTES = json.dumps(
 
 def _approval(tmp_path: Path, targets=("black1hp",), capabilities=("profile", "posts")) -> TwscrapeApproval:
     pool = tmp_path / "pool.sqlite"
-    pool.write_bytes(b"placeholder pool file")
+    import sqlite3
+    with sqlite3.connect(pool) as db:
+        db.executescript("CREATE TABLE accounts(active INTEGER, proxy TEXT); INSERT INTO accounts VALUES(1,NULL);")
+    pool.chmod(0o600)
     return TwscrapeApproval(
         reference="test-approval",
         targets=frozenset(targets),
@@ -297,10 +300,8 @@ def _install_fake_twscrape(monkeypatch) -> None:
         async def user_tweets_raw(self, uid, limit=-1, kv=None):
             yield FakeResponse(TIMELINE_BYTES, headers={"content-type": "application/json"})
 
-    fake = sys.modules.get("twscrape")
-    if fake is None:
-        fake = type("twscrape", (), {"API": FakeAPI, "NoAccountError": NoAccountError})()
-        monkeypatch.setitem(sys.modules, "twscrape", fake)
+    fake = type("twscrape", (), {"API": FakeAPI, "NoAccountError": NoAccountError})()
+    monkeypatch.setitem(sys.modules, "twscrape", fake)
 
 
 # ---------------------------------------------------------------------------
@@ -326,7 +327,7 @@ def test_locked_capability_report_is_honest():
     caps = {cap.name: cap for cap in report.capabilities}
     assert caps[CapabilityName.PROFILE].supported is True
     assert caps[CapabilityName.POSTS].supported is True
-    assert caps[CapabilityName.SEARCH].supported is False
+    assert caps[CapabilityName.SEARCH].supported is True
     assert all(cap.permitted is False for cap in report.capabilities)
     assert all(cap.documented is True for cap in report.capabilities)
     assert all(cap.zero_cost is True for cap in report.capabilities)
@@ -604,7 +605,11 @@ def test_unlocked_posts_requires_profile_first(tmp_path, monkeypatch):
 def test_unlocked_post_detail(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_ENABLE, "1")
     _install_fake_twscrape(monkeypatch)
-    provider = TwscrapeProvider(_approval(tmp_path))
+    provider = TwscrapeProvider(_approval(tmp_path, capabilities=("profile","posts","post_lookup")))
+    with pytest.raises(ProviderAccessBlocked):
+        provider.get_post("2100473073367396849")
+    provider.get_profile("black1hp")
+    provider.get_posts("black1hp")
     fetch = provider.get_post("2100473073367396849")
     assert fetch.post.post_id == "2100473073367396849"
     assert fetch.post.author_username == "black1hp"
@@ -639,7 +644,7 @@ def test_unlocked_provider_is_selectable_only_with_full_unlock(tmp_path, monkeyp
             }
         )
     )
-    (tmp_path / "pool.sqlite").write_bytes(b"x")
+    _approval(tmp_path)
     monkeypatch.setenv(ENV_APPROVAL, str(approval_path))
     router = build_default_router()
     selected = router.available_permitted(capability_name=CapabilityName.PROFILE)

@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar, Iterable, Optional, Protocol
 
-from ..models import (
+from targetforge_x.models import (
     CapabilityName,
     InteractionType,
     ProviderCapabilityReport,
@@ -23,7 +23,7 @@ from ..models import (
     ProviderStatus,
     utc_now,
 )
-from .base import (
+from targetforge_x.providers.base import (
     NormalizedBundle,
     PostFetch,
     PostsFetch,

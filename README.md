@@ -3,28 +3,34 @@
 An evidence-based, defensive X (Twitter) OSINT module for the DoSec TargetForge
 project (El Sewedy University of Technology, 2026/2027). It is an independent
 project: it does not import or reuse the old TargetForge repository, database,
-dashboard, tests, or the Grailbird archive mirror. Phase 2 adapts only
-MIT-licensed pure parsing/model/identity code from Scweet v5.9.0 (see
-`THIRD_PARTY_NOTICES.md`); no Scweet transport, cookie/session or GraphQL
-client is included.
+dashboard, tests, or the Grailbird archive mirror. Phase 2 adapted only
+MIT-licensed pure parsing/model/identity code from Scweet v5.9.0; those parsers
+now live in `tests/` as offline test support with no transport (see
+`THIRD_PARTY_NOTICES.md`).
 
-> **Default live provider without configuration: `BLOCKED` (`x-live-blocked`).**
-> No provider is called unless a permitted provider is configured and the user
-> explicitly starts collection. When `XFETCH_API_KEY` is present in the
-> environment (never committed; never logged or persisted), the registered
-> `xfetch-api-v1` relay becomes the live source for public profile + recent
-> posts; otherwise investigations record an honest `BLOCKED` result with zero
-> accounts, posts, evidence, graph nodes or findings. Scraping, private-account
-> access, unofficial mirrors and cookie-authenticated transports are rejected.
+> **Two providers, both gated.**
+> - `twscrape` 0.21.1 is the **primary** provider: it runs only when
+>   `TARGETFORGE_TWSCRAPE_ENABLED=1` and an explicit, scoped, expiring operator
+>   approval file is configured via `TARGETFORGE_TWSCRAPE_APPROVAL`. Every
+>   collection is bounded: one page per approved source, up to ten rows per
+>   page, up to eight directly referenced tweet lookups, sequential, with a
+>   per-operation timeout and an overall time budget. No account rotation, no
+>   proxy rotation, no retry storms. The pool database is never auto-discovered
+>   and its credentials are never read or exported.
+> - `xfetch-api-v1` is an **explicit, budget-approved fallback**. A key
+>   (`XFETCH_API_KEY`, never committed) registers the provider, but a key alone
+>   never enables fallback: each run must select xfetch and confirm the current
+>   maximum charge (profile + one server-bounded `/2` page = limit + 2
+>   credits). Unbounded paid endpoints remain blocked.
+> - With no provider configured, submissions record an honest `BLOCKED` result
+>   with zero accounts, posts, evidence, graph nodes or findings. Scraping,
+>   private-account access, unofficial mirrors and cookie-authenticated
+>   transports are rejected. No provider is contacted unless the operator
+>   explicitly starts a live collection; reopening stored investigations never
+>   calls a provider.
 >
-> Phase-2 `ScweetCompatibleProvider` (`providers/scweet_provider.py`) remains a
-> gated, **unregistered** boundary around Scweet-adapted pure parsers. Without an
-> injected transport attesting `permitted=True`, `verified=True`,
-> `zero_cost=True`, it advertises zero capabilities and raises
-> `ProviderAccessBlocked`. Parser tests use inline payloads only.
->
-> Independent X-platform authorization for retained xfetch-derived data remains
-> an open limitation, separate from xfetch API access (see
+> Independent X-platform authorization for retained collected data remains an
+> open limitation, separate from any API or pool access (see
 > [limitations](docs/limitations.md)).
 
 ## Phase 15 offline demonstration
@@ -35,13 +41,14 @@ credential-free process. The full suite passed 230 tests on the prepared
 workstation. A fresh clone excludes runtime data. Reviewers need the approved
 local evidence, database and report files for the historical checks.
 
-## Phase 20 — twscrape (local setup verified, live gated)
+## Phase 20 — twscrape (primary provider, live gated)
 
 `twscrape==0.21.1` is installed in an isolated `.venv-twscrape` environment and
 its import, API surface and config validation are verified locally. No live X
-request was made and no account pool or cookie is used. The provider adapter
-remains permission-gated/disabled until an independently authorized access
-method is approved. See the [compatibility and capability report](docs/phase20-twscrape.md).
+request was made through the application. The adapter stays permission-gated
+until an independently authorized, explicitly approved access method exists;
+see [configuration](#twscrape-and-xfetch-configuration) below and the
+[compatibility and capability report](docs/phase20-twscrape.md).
 
 Conversation intelligence is available through the API: threads, reply
 attribution and an evidence-linked conversation graph built only from collected
@@ -65,12 +72,12 @@ Open **New Investigation → Import local x-cli files → Partial profile (no nu
 to review a saved Tier 0 export. Provisional profiles have no network, posts or
 numeric identity. See [offline import and guard2](docs/phase19.1.md).
 
-## Phase 19 — Optional local x-cli companion
+## Phase 19 — Historical x-cli companion (removed)
 
-Open **New Investigation → Local x-cli companion** to preview one public profile
-page, timeline sample or posts with media. Execution requires a separately built
-guarded binary, a scoped server review and analyst confirmation. Offline reads
-and file uploads need none of these. See [macOS build and usage](docs/phase19.md).
+The optional x-cli subprocess companion and its build/transport guard scripts
+were removed. Only historical receipt validation remains for previously
+imported local files; the application never executes a companion binary. See
+[offline import and guard2](docs/phase19.1.md).
 
 ## Phase 18 — Guarded network preflight
 
@@ -111,6 +118,31 @@ guards. Reopening stored results spends 0 credits.
 
 See [verification, coverage and remaining limits](docs/phase3.md).
 
+## twscrape and xfetch configuration
+
+All settings are environment variables or an explicit operator approval file;
+nothing is auto-discovered and no credential is read from the pool database.
+See `.env.example` for the complete list.
+
+```zsh
+# Primary: twscrape (permission-gated). Both variables are required.
+export TARGETFORGE_TWSCRAPE_ENABLED=1
+export TARGETFORGE_TWSCRAPE_APPROVAL="/absolute/path/to/twscrape-approval.json"
+# The isolated twscrape 0.21.1 install must be on the interpreter path:
+export PYTHONPATH="$PWD/.venv-twscrape/lib/python3.12/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export TWS_TELEMETRY=0
+
+# Fallback: xfetch. Registers the provider only; never enables auto-fallback.
+export XFETCH_API_KEY="<your-key>"
+```
+
+The approval file is written by the operator and names the scoped targets,
+capabilities, expiry, the local pool database path, and optionally the Account
+About and network-review grants. The pool file must be a local private regular
+file (mode 0600) with exactly one active, non-proxied account. TargetForge only
+inspects aggregate pool health; it never reads cookies, sessions or
+credentials from the pool.
+
 ## Quick start (macOS, zsh)
 
 ```zsh
@@ -122,11 +154,13 @@ cd "/Users/menamohamed/Documents/Default Project/dosec-targetforge-x"
 #   .venv/bin/python -m pip install -r requirements.txt
 #   .venv/bin/python -m pip install -e . --no-deps
 
-# 1. Provider capability matrix (shows BLOCKED reasons)
+# 1. Provider capability matrix (shows BLOCKED reasons and gates)
 .venv/bin/python -m targetforge_x.cli providers
 
-# 2. Optional development write. Skip for the offline presentation.
-env -u XFETCH_API_KEY .venv/bin/python -m targetforge_x.cli investigate --username WHO --limit 10
+# 2. Submitting without any configured provider records an honest BLOCKED
+#    investigation (no provider call). Configure twscrape or xfetch first to
+#    collect live data; xfetch runs additionally pass --approved-credits.
+.venv/bin/python -m targetforge_x.cli investigate --username WHO --limit 10
 
 # 3. Inspect it
 .venv/bin/python -m targetforge_x.cli list
@@ -137,8 +171,9 @@ env -u XFETCH_API_KEY .venv/bin/python -m targetforge_x.cli investigate --userna
 .venv/bin/python -m targetforge_x.cli verify-evidence --investigation-id <INVESTIGATION_ID>
 
 # 5. Run the interfaces
-.venv/bin/python -m targetforge_x.cli serve-api --port 18672        # FastAPI (docs at /docs)
-.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard (10 pages)
+.venv/bin/python -m uvicorn "targetforge_x.api.app:create_app" --factory --host 127.0.0.1 --port 8000
+.venv/bin/python -m targetforge_x.cli serve-dashboard --port 18673  # Streamlit dashboard
+cd frontend && npm install && npm run dev                          # React UI → http://127.0.0.1:5173
 
 # 6. Run the test suite (fixture data stays in temporary dirs only)
 .venv/bin/python -m pytest
@@ -147,28 +182,30 @@ env -u XFETCH_API_KEY .venv/bin/python -m targetforge_x.cli investigate --userna
 Runtime paths default to `./data` (SQLite DB + raw evidence files) and
 `./reports` (generated exports). Override with `--data-dir`, `--db`,
 `--reports-dir` or the environment variables in `.env.example`. Optional
-live-start guards: `TARGETFORGE_MAX_REQUESTS` (default 2),
-`TARGETFORGE_CREDIT_BUDGET` (optional), `TARGETFORGE_LIVE_COOLDOWN_SECONDS`
-(default 5). Credit balances are read from retained evidence only and are never
-refreshed online.
+live-start guards: `TARGETFORGE_MAX_REQUESTS` (default 20, range 1..20),
+`TARGETFORGE_CREDIT_BUDGET` (optional, xfetch only),
+`TARGETFORGE_LIVE_COOLDOWN_SECONDS` (default 5). Credit balances are read from
+retained evidence only and are never refreshed online.
 
 ## What works vs. what is blocked
 
 | Capability | Status | Notes |
 |---|---|---|
-| Provider contract, routing, capability matrix | Working | `targetforge_x/providers/`; default router has only `x-live-blocked`; `ScweetCompatibleProvider` is gated and never registered by default |
-| Scweet-adapted pure parsing / identity / offline mapping | Working (offline parser-tested only) | `collection/identity.py`, `providers/scweet_compat.py`, `providers/scweet_adapter.py`; no network transport; live-unverified |
+| Provider contract, routing, capability matrix | Working | `targetforge_x/providers/`; router prefers `twscrape` (gated) and never auto-selects `xfetch-api-v1`; blocked sentinel retained for backward compatibility |
+| twscrape dataset collection | Working (offline replay-verified; live gated) | profile, about, posts, replies (authored/received), own/context tweets, mentions, media, followers, following, verified followers, referenced tweets; one page per source, ≤10 rows, ≤8 reference lookups, ≤18 operations |
+| xfetch fallback collection | Working (offline-verified; requires key + per-run credit approval) | profile + one server-bounded `/2` page (max_results 5–10); explicit `approved_credits = limit + 2`; no auto-fallback |
+| Scweet-adapted pure parsing / identity / offline mapping | Working (offline parser-tested only) | moved to `tests/` as offline test support; `collection/identity.py` remains in production; no network transport; live-unverified |
 | Phase-2 profile/media/timestamp fields | Working | `blue_verified`, `protected`, `identity_verified`, `pinned_post_ids`, `bio_urls`, media `alt_text`, edge `observed_at` persisted, graphed, exported (nullable when absent) |
-| Live X profile / posts collection | **BLOCKED by default; xfetch when `XFETCH_API_KEY` is set** | Public profile + recent posts via configured `xfetch-api-v1`; explicit guarded action only; third-party relay, see `docs/phase13.md` |
-| Live X search / replies / interactions / media collection | **BLOCKED** | Not supported by the configured provider contract |
-| Investigation pipeline behind the provider contract | Working (tested with a test-only fixture provider) | Normalization, SQLite persistence, deduplication, evidence hashing, graph, analysis, reports |
+| Live X collection | **Gated** | twscrape requires scoped approval + env flag; xfetch requires key + explicit credit approval per run; otherwise honest `BLOCKED` |
+| Investigation pipeline behind the provider contract | Working (tested with test-only fixture providers) | Normalization, SQLite persistence, deduplication, evidence hashing, graph, analysis, reports |
 | Evidence integrity (SHA-256, tamper/missing detection) | Working | `verify-evidence`, API endpoint, dashboard page |
 | Relationship graph (6 node types, 9 edge types, evidence metadata) | Working | Empty for blocked runs; interactive vis-network explorer for populated runs |
 | Content + exposure analysis | Working | `OBSERVATION`, `POTENTIAL_EXPOSURE`, `CONFIRMED_FINDING`; analyst review required |
 | JSON / CSV / evidence ZIP / PDF reporting | Working | Blocked runs produce honest `BLOCKED` exports with header-only CSV tables |
-| FastAPI service | Working | No seeded data; 404/422 handled |
-| Streamlit dashboard (10 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested; Chrome desktop and narrow viewport smoke checks recorded in Phase 15 |
-| CLI | Working | `providers`, `investigate`, `list`, `show`, `report`, `verify-evidence`, `serve-api`, `serve-dashboard` |
+| FastAPI service | Working | No seeded data; 404/422 handled; collection cancel endpoint for twscrape |
+| Streamlit dashboard (10 pages) | Working | Unified workspace over real SQLite/report data; AppTest/component tested |
+| React frontend | Working | Username-only investigation, twscrape-first policy check, explicit xfetch fallback with credit confirmation and cancellation |
+| CLI | Working | `providers`, `investigate` (with `--approved-credits`), `list`, `show`, `report`, `verify-evidence`, `serve-dashboard` |
 
 ## Deliverables map (17 items)
 
@@ -199,8 +236,9 @@ dosec-targetforge-x/
 │   ├── config.py             # paths/settings/schema constants
 │   ├── cli.py                # argparse CLI
 │   ├── models/               # Pydantic models + enums
-│   ├── providers/            # contract, errors, router, blocked provider,
-│   │                         # Scweet-compatible pure parser/adapter/gated provider
+│   ├── providers/            # contract, errors, router, blocked sentinel,
+│   │                         # permission-gated twscrape adapter + collection,
+│   │                         # explicit xfetch fallback (+ bounded /2 path)
 │   ├── collection/           # orchestration, identity normalization + normalizer
 │   ├── storage/              # SQLite repository
 │   ├── evidence/             # SHA-256 hashing + raw evidence manager
@@ -226,10 +264,11 @@ dosec-targetforge-x/
 
 | Component | Status |
 |---|---|
-| Provider contract/router/blocked provider; storage/evidence; normalizer; graph; analysis; reporting; API; dashboard; CLI | Working (exercised by tests/temporary runs) |
-| Scweet-compatible handlers (`scweet_compat.py`, `scweet_adapter.py`) | Working offline; parser-tested with inline payloads; **live-unverified** |
-| `ScweetCompatibleProvider` | Working gating/blocked behavior; **live-dependent** on an external attested transport that is not bundled |
-| Live X profile/posts/search/media/interactions collection | **BLOCKED** externally (no permitted zero-cost transport) |
+| Provider contract/router/blocked sentinel; storage/evidence; normalizer; graph; analysis; reporting; API; dashboard; CLI | Working (exercised by tests/temporary runs) |
+| Scweet-compatible handlers (`tests/scweet_compat.py`, `tests/scweet_adapter.py`) | Working offline; parser-tested with inline payloads; **live-unverified**; test support only |
+| twscrape adapter + bounded dataset collection | Working offline (replay + pinned-SDK tests); **live gated** behind operator approval and env flag |
+| xfetch explicit fallback | Working offline; requires key + per-run credit approval; never auto-selected |
+| Live X collection | **Gated** — no permitted live run is auto-triggered; see the two-provider configuration above |
 | `tests/fixtures_provider.py` and fixture expectations | **Fixture-only**, test-only, never in production `data/`/`reports/` |
 | `data/` and `reports/` | Runtime storage ignored by Git. See Phase 3 for the blocked check |
 
@@ -238,13 +277,17 @@ dosec-targetforge-x/
 Reports use `schema_version = "targetforge.x.integration.v1"` with
 `report_status` in `BLOCKED`, `FAILED`, `PARTIAL_LIVE_SUCCESS`,
 `FULL_LIVE_SUCCESS`, `EVIDENCE_INTEGRITY_FAILED`. `is_complete` is `true`
-**only** for a fully collected, evidence-verified live profile + posts run.
+**only** for a fully collected, evidence-verified live profile + posts run
+(a twscrape one-page sample run included). Dataset memberships overlap and
+are never summed as unique records.
 
 ## Ethics & legality
 
 This module is for defensive, academic, evidence-based OSINT. It never bypasses
 login walls, CAPTCHAs, anti-bot controls, rate limits or platform restrictions,
-and it does not use authenticated scraping. The
-optional xfetch relay uses account credits and requires an explicit user action;
-Phase 13 offline validation made zero provider requests and spent no credits.
+and it never rotates accounts or proxies. The gated twscrape adapter performs
+bounded, sequential, single-pass reads only when an explicit operator approval
+covers the exact target, capabilities and expiry. The
+optional xfetch relay uses account credits and requires explicit per-run budget
+approval; a key alone never starts or falls back to a paid request.
 See `docs/limitations.md`.

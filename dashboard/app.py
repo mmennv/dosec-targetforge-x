@@ -36,7 +36,7 @@ for _path in (PROJECT_ROOT, DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from components import local_import, network_pilot, xcli
+from components import local_import, network_pilot
 from components.graph_view import render_relationship_graph  # noqa: E402
 from targetforge_x.application import Application  # noqa: E402
 from targetforge_x.collection.normalizer import validate_limit, validate_username  # noqa: E402
@@ -1140,7 +1140,7 @@ def page_new_investigation(app: Application) -> None:
     )
     capabilities = app.router.capability_matrix()
     provider_options: list[Optional[str]] = [None] + [cap.provider_id for cap in capabilities]
-    provider_labels = {None: "Auto — first permitted provider"}
+    provider_labels = {None: "Default — scoped twscrape only"}
     for cap in capabilities:
         provider_labels[cap.provider_id] = f"{cap.provider_id} — {cap.status.value}"
 
@@ -1434,6 +1434,7 @@ def _render_start_form(
             limit=limit,
             scope=scope.strip() or None,
             provider_id=selected_provider,
+            approved_credits=preflight["estimate"]["maximum_credits"] if confirmed and selected_provider == "xfetch-api-v1" else None,
             idempotency_key=st.session_state.get("new_inv_idempotency_key"),
             dataset_limits=(
                 {name: 1 if name == "profile" else limit for name in DATASET_NAMES}
@@ -3132,9 +3133,6 @@ def main() -> None:
 
     if page == "New Investigation" and st.toggle("Import local x-cli files", key="local_upload"):
         local_import.upload(app.imports)
-        return
-    if page == "New Investigation" and st.toggle("Local x-cli companion", key="companion_open"):
-        xcli.panel(app.imports)
         return
     if page in {"Profile & Posts", "Relationship Graph", "Evidence & Provenance", "Reports & Export"}:
         if st.toggle("Local imports", key="local_" + page):

@@ -15,8 +15,8 @@ def build_default_router(extra_providers: Iterable[XProvider] = ()) -> ProviderR
 
     ``extra_providers`` exists for an explicitly authorised future provider (or
     isolated tests). The xfetch provider is auto-registered only when
-    ``XFETCH_API_KEY`` is present in the environment; without it the default
-    remains the blocked provider alone. The twscrape adapter is always
+    ``XFETCH_API_KEY`` is present in the environment; without it no paid
+    option is registered. A key never enables automatic paid fallback. The twscrape adapter is always
     registered but stays permission-gated: without an explicit operator
     approval and ``TARGETFORGE_TWSCRAPE_ENABLED=1`` it reports BLOCKED and is
     never selectable (see ``twscrape_provider.py`` and

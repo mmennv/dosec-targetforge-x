@@ -11,8 +11,8 @@ from targetforge_x.collection.normalizer import derive_interactions
 from targetforge_x.evidence.hashing import normalized_digest
 from targetforge_x.models import InteractionType, Mention, Post
 from targetforge_x.providers.base import ProviderUpstreamDown, RawResponse
-from targetforge_x.providers.scweet_adapter import ScweetPayloadAdapter
-from targetforge_x.providers.scweet_compat import extract_profile_tweets, parse_tweet_result, parse_user_result
+from tests.scweet_adapter import ScweetPayloadAdapter
+from tests.scweet_compat import extract_profile_tweets, parse_tweet_result, parse_user_result
 from targetforge_x.reporting.exporters import build_csv_files
 
 

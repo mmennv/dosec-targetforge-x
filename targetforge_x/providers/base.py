@@ -336,7 +336,8 @@ class XProvider(ABC):
         if health.status not in (ProviderStatus.AVAILABLE, ProviderStatus.PARTIAL):
             raise ProviderAccessBlocked(health.blocked_reason or health.detail)
         allowed = {c.name for c in self.capabilities().capabilities
-                   if c.supported and c.permitted and c.documented and c.zero_cost}
+                   if c.supported and c.permitted and c.documented
+                   and (c.zero_cost or self.provider_id == "xfetch-api-v1")}
         if CapabilityName.PROFILE not in allowed:
             raise ProviderAccessBlocked("Profile capability unavailable")
         profile = self.get_profile(username)
