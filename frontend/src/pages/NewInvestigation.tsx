@@ -16,7 +16,7 @@ export function NewInvestigation() {
   const [cancelled, setCancelled] = useState(false);
   const [result, setResult] = useState<InvestigationOutcome | null>(null);
   const provider = fallback ? "xfetch-api-v1" : "twscrape";
-  const limit = fallback ? 10 : 30;
+  const limit = 10;
   const target = username.trim();
 
   function reset(paid: boolean) {

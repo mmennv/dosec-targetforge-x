@@ -94,7 +94,7 @@ def synthetic():
 
 
 def run(client,handle):
-    result=client.post("/api/v1/investigations",json={"username":handle,"limit":30,"idempotency_key":"test-key"})
+    result=client.post("/api/v1/investigations",json={"username":handle,"limit":10,"idempotency_key":"test-key"})
     assert result.status_code==201
     return result.json()
 
@@ -123,7 +123,7 @@ def test_saved_schema_through_api_offline(tmp_path,monkeypatch):
     if re.search(r'"(?:auth_token|ct0|cookies?|password|authorization|api_key|access_token)"\s*:',json.dumps(raw),re.I):
         pytest.fail("Unsafe input")
     app,client,calls,handle=lab(tmp_path,monkeypatch,raw,True)
-    plan=client.get("/api/v1/preflight",params={"username":handle,"limit":30}).json()
+    plan=client.get("/api/v1/preflight",params={"username":handle,"limit":10}).json()
     assert plan["live_start_possible"] and plan["provider_id"]=="twscrape" and not calls
     assert plan["estimate"]["maximum_credits"]==0
     outcome=run(client,handle)
@@ -143,7 +143,7 @@ def test_saved_schema_through_api_offline(tmp_path,monkeypatch):
             expected.add(("account:x:"+src,"account:x:"+dst))
     follows=[(e["source"],e["target"]) for e in graph["edges"] if e["type"]=="follows"]
     assert set(follows)==expected and len(follows)==len(expected)
-    assert groups["own_tweets"]["collected_count"]==18
+    assert groups["own_tweets"]["collected_count"]==10
     assert groups["context_tweets"]["collected_count"]==5
     assert all(item["created_at"] for item in groups["own_tweets"]["items"])
     assert all(item["author_id"]!=target for item in groups["context_tweets"]["items"])

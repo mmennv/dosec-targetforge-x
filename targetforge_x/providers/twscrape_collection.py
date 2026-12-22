@@ -285,7 +285,7 @@ def collect(provider, username, limit, max_requests):
         if name == "unavailable_references" and not rows:
             issue = issues.get("referenced_tweets")
         size = (1 if name in ("profile","about") else min(n,approval.network_limit or n) if name in NETWORK
-                else MAX_REFERENCES if "reference" in name else limit if name in ("posts","own_tweets") else 3*n)
+                else MAX_REFERENCES if "reference" in name else n)
         if len(rows) > size:
             issue = issue or "sample_limit"
         rows = rows[:size]
