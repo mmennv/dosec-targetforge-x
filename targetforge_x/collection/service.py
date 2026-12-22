@@ -9,13 +9,14 @@ from contextlib import ExitStack
 from datetime import timedelta, timezone
 from typing import Any, Callable, Optional
 
+from .checkpoints import CheckpointError, CheckpointJournal
 from .identity import normalize_target_url
 
 from pydantic import Field
 
 from ..analysis.exposure import analyze_exposure
 from ..config import Settings
-from ..credits import estimate_collection_cost, evaluate_live_limits
+from ..credits import estimate_collection_cost, evaluate_live_limits, parse_iso_timestamp
 from ..evidence.hashing import canonical_json_bytes, cursor_hash, normalized_digest, response_id, sha256_bytes
 from ..evidence.manager import EvidenceIntegrityError, EvidenceManager
 from ..models import (
@@ -168,11 +169,23 @@ class CollectionService:
         investigation = self.repo.get_investigation(investigation_id)
         if investigation is None:
             raise KeyError(investigation_id)
+        pending_checkpoint = self.repo.latest_resumable_checkpoint(
+            investigation.investigation_id
+        )
         if investigation.provider in {"twscrape", "xfetch-api-v1"}:
             if provider_id and provider_id != investigation.provider:
                 raise LiveGuardError("provider_conflict", "Use a separate investigation for another provider")
             provider_id = investigation.provider
+        elif pending_checkpoint is not None:
+            if provider_id not in (None, "twscrape"):
+                raise LiveGuardError(
+                    "provider_conflict",
+                    "A durable twscrape checkpoint exists for this investigation; "
+                    "use a separate investigation for another provider",
+                )
+            provider_id = "twscrape"
         self._guard_resumable(investigation)
+        resume_checkpoint = self._resume_checkpoint(investigation, provider_id)
         max_requests, action_key = self._live_guard(
             investigation.target_username,
             investigation.requested_limit,
@@ -185,7 +198,8 @@ class CollectionService:
                 investigation.target_username, provider_id,
             )
         return self._run_collection(
-            investigation, provider_id=provider_id, max_requests=max_requests, request_key=action_key
+            investigation, provider_id=provider_id, max_requests=max_requests,
+            request_key=action_key, resume_checkpoint=resume_checkpoint,
         )
 
     def _guard_resumable(self, investigation: Investigation) -> None:
@@ -217,12 +231,19 @@ class CollectionService:
                 f"Collection run {fresh[0].run_id} is still marked RUNNING. "
                 "Wait for it to finish or cancel it before resuming.",
             )
+        has_checkpoint = self.repo.latest_resumable_checkpoint(
+            investigation.investigation_id
+        ) is not None
         for run in running:
             interrupted = run.model_copy(
                 update={
                     "status": CollectionStatus.FAILED,
                     "error_code": "interrupted",
-                    "error_message": "Interrupted run recovered before resume; no partial records were committed.",
+                    "error_message": (
+                        "Interrupted run recovered before resume; durable checkpoint retained."
+                        if has_checkpoint else
+                        "Interrupted run recovered before resume; no partial records were committed."
+                    ),
                     "finished_at": now,
                     "limitations": unique_strings(
                         [*run.limitations, "Stale RUNNING run recovered before resume."]
@@ -389,6 +410,175 @@ class CollectionService:
             logging.getLogger(__name__).warning("live_action_update_failed", extra={"key": key})
 
     # ------------------------------------------------------------------
+    # Durable checkpoint compatibility
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _twscrape_budget(max_requests: Optional[int]) -> int:
+        from ..providers.twscrape_collection import MAX_OPERATIONS
+
+        raw = max_requests if max_requests is not None else MAX_OPERATIONS
+        return max(1, min(int(raw), MAX_OPERATIONS))
+
+    def _twscrape_expected_budget(self) -> int:
+        limits = evaluate_live_limits(
+            budget_credits=None,
+            max_requests=self.settings.live_max_requests,
+            estimate={},
+            ledger={},
+        )
+        return self._twscrape_budget(int(limits["effective_max_requests"]))
+
+    @staticmethod
+    def _checkpoint_final_status(
+        collection: ProviderCollection, journal: Optional[CheckpointJournal] = None
+    ) -> str:
+        stop = collection.error_code or collection.stop_reason
+        if stop in {"rate_limited", "cancelled", "access_blocked"}:
+            return "resumable"
+        if stop == "request_budget_exhausted":
+            # The collector also reports a wall-clock deadline stop with this
+            # code. Resume remains safe only when unused request budget exists;
+            # a genuinely spent budget is terminal.
+            if (
+                journal is not None
+                and journal.state.requests_used < journal.state.max_requests
+            ):
+                return "resumable"
+            return "exhausted"
+        return "completed"
+
+    def _resume_checkpoint(
+        self, investigation: Investigation, provider_id: Optional[str]
+    ) -> Optional[CheckpointJournal]:
+        """Load and verify a resumable twscrape checkpoint before any live guard.
+
+        Any corruption, incompatibility, pending rate-limit reset or exhausted
+        budget is rejected with ``LiveGuardError`` before an idempotency key is
+        reserved or a provider request can be attempted.
+        """
+
+        if provider_id != "twscrape":
+            return None
+        row = self.repo.latest_resumable_checkpoint(investigation.investigation_id)
+        if row is None:
+            return None
+        try:
+            journal = CheckpointJournal.load(self.repo, row["checkpoint_id"])
+            journal.verify_integrity()
+        except CheckpointError as exc:
+            raise LiveGuardError(
+                "invalid_checkpoint",
+                "Stored collection checkpoint failed integrity verification; "
+                "no provider request was made.",
+            ) from exc
+        state = journal.state
+        target = investigation.target_username.casefold().lstrip("@")
+        if (
+            state.investigation_id != investigation.investigation_id
+            or state.provider != "twscrape"
+            or state.target_username != target
+        ):
+            raise LiveGuardError(
+                "checkpoint_incompatible",
+                "Stored checkpoint belongs to a different target, provider or investigation; "
+                "no provider request was made.",
+            )
+        try:
+            provider = self.router.get("twscrape")
+        except ProviderError as exc:
+            raise LiveGuardError(
+                "checkpoint_incompatible",
+                "The scoped twscrape provider is unavailable for checkpoint resume; "
+                "no provider request was made.",
+            ) from exc
+        budget = self._twscrape_expected_budget()
+        try:
+            context, fingerprint = provider.checkpoint_context(
+                target,
+                investigation.requested_limit,
+                budget,
+                dataset_limits=investigation.dataset_limits,
+            )
+        except ProviderError as exc:
+            raise LiveGuardError(
+                "checkpoint_incompatible",
+                "The current approval or collector session cannot resume the stored "
+                "checkpoint; no provider request was made.",
+            ) from exc
+        if (
+            state.fingerprint != fingerprint
+            or state.context != context
+            or state.requested_limit != investigation.requested_limit
+            or state.max_requests != budget
+        ):
+            raise LiveGuardError(
+                "checkpoint_incompatible",
+                "Checkpoint target, provider, approval scope, session configuration or "
+                "limits changed; no provider request was made.",
+            )
+        now = utc_now()
+        reset = state.rate_limit_reset
+        if reset:
+            reset_at = parse_iso_timestamp(reset)
+            if reset_at is None:
+                raise LiveGuardError(
+                    "invalid_checkpoint",
+                    "Checkpoint rate-limit reset timestamp is invalid; no provider request was made.",
+                )
+            if reset_at > now:
+                raise LiveGuardError(
+                    "rate_limit_wait",
+                    f"Checkpoint rate limit resets at {reset}; wait before resuming. "
+                    "No provider request was made.",
+                )
+        status_check = getattr(provider, "_pool_status", None)
+        if callable(status_check):
+            try:
+                pool = status_check()
+            except Exception:
+                pool = None
+            if isinstance(pool, dict) and pool.get("next_unlock_at"):
+                unlock = parse_iso_timestamp(str(pool["next_unlock_at"]))
+                if unlock is not None and unlock > now:
+                    raise LiveGuardError(
+                        "rate_limit_wait",
+                        "Collector session remains rate-limited until "
+                        f"{unlock.isoformat()}; wait before resuming. "
+                        "No provider request was made.",
+                    )
+        if state.requests_used >= state.max_requests:
+            raise LiveGuardError(
+                "checkpoint_budget_exhausted",
+                "Stored checkpoint has no remaining request budget under the approved "
+                "limits; start a new investigation instead. No provider request was made.",
+            )
+        return journal
+
+    def _finish_checkpoint_error(
+        self, journal: CheckpointJournal, run: CollectionRun, exc: ProviderError
+    ) -> None:
+        """Persist a terminal or resumable checkpoint disposition for a failed call."""
+
+        try:
+            state = journal.state
+            stop = state.stop_reason or exc.code
+            if state.stop_reason is None:
+                journal.record_stop(stop, error_code=exc.code, rate_limit_reset=state.rate_limit_reset)
+            retryable = stop in {"rate_limited", "cancelled", "access_blocked"} or (
+                stop == "request_budget_exhausted"
+                and state.requests_used < state.max_requests
+            )
+            journal.finalize(
+                "resumable" if retryable else "exhausted",
+                run_id=run.run_id,
+                error_code=exc.code,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "checkpoint_finalize_failed", extra={"run_id": run.run_id}
+            )
+
+    # ------------------------------------------------------------------
     # Collection run
     # ------------------------------------------------------------------
     def _run_collection(
@@ -398,6 +588,7 @@ class CollectionService:
         provider_id: Optional[str] = None,
         max_requests: Optional[int] = None,
         request_key: str | None = None,
+        resume_checkpoint: Optional[CheckpointJournal] = None,
     ) -> InvestigationOutcome:
         started = utc_now()
         run = CollectionRun(
@@ -434,10 +625,34 @@ class CollectionService:
 
         causes: dict[str, ProviderError] = {}
         for provider in candidates:
+            journal: Optional[CheckpointJournal] = None
             try:
                 collect_kwargs = {"max_requests": max_requests} if max_requests is not None else {}
                 if provider.provider_id == "twscrape":
                     collect_kwargs["request_key"] = request_key
+                    if resume_checkpoint is not None:
+                        journal = resume_checkpoint
+                        journal.begin_attempt(run.run_id)
+                    else:
+                        budget = self._twscrape_budget(max_requests)
+                        context, fingerprint = provider.checkpoint_context(
+                            investigation.target_username,
+                            investigation.requested_limit,
+                            budget,
+                            dataset_limits=investigation.dataset_limits,
+                        )
+                        journal = CheckpointJournal.create(
+                            self.repo,
+                            investigation_id=investigation.investigation_id,
+                            run_id=run.run_id,
+                            provider=provider.provider_id,
+                            target_username=investigation.target_username,
+                            requested_limit=investigation.requested_limit,
+                            max_requests=budget,
+                            fingerprint=fingerprint,
+                            context=context,
+                        )
+                    collect_kwargs["checkpoint"] = journal
                 if investigation.dataset_limits:
                     collect_kwargs["dataset_limits"] = dict(investigation.dataset_limits)
                     if provider.provider_id == "xfetch-api-v1":
@@ -453,9 +668,18 @@ class CollectionService:
                         investigation, run = self._finalize_run(
                             investigation, provider, collection, run, counts, conn
                         )
+                        if journal is not None:
+                            journal.finalize(
+                                self._checkpoint_final_status(collection, journal),
+                                run_id=run.run_id,
+                                error_code=collection.error_code,
+                                conn=conn,
+                            )
                     rollback.pop_all()
             except ProviderError as exc:
                 causes[provider.provider_id] = exc
+                if journal is not None:
+                    self._finish_checkpoint_error(journal, run, exc)
                 if exc.code in {"rate_limited", "access_blocked"}:
                     break
                 continue

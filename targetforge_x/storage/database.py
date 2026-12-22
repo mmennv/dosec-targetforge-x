@@ -61,6 +61,34 @@ CREATE TABLE IF NOT EXISTS collection_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_investigation ON collection_runs(investigation_id);
 
+-- Durable per-operation checkpoints for bounded collections. Raw provider
+-- bytes are stored separately and verified against the recorded SHA-256
+-- before any completed operation is replayed. No credentials are stored.
+CREATE TABLE IF NOT EXISTS collection_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE,
+    run_id TEXT,
+    provider TEXT NOT NULL,
+    target_username TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_investigation
+    ON collection_checkpoints(investigation_id, updated_at);
+CREATE TABLE IF NOT EXISTS collection_checkpoint_responses (
+    checkpoint_id TEXT NOT NULL REFERENCES collection_checkpoints(checkpoint_id) ON DELETE CASCADE,
+    operation TEXT NOT NULL,
+    raw_sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    raw_body BLOB NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (checkpoint_id, operation)
+);
+
 CREATE TABLE IF NOT EXISTS evidence (
     evidence_id TEXT PRIMARY KEY,
     investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE,
@@ -512,6 +540,180 @@ class Repository:
             datasets=_loads(row["datasets_json"], []) if "datasets_json" in row.keys() else [],
             limitations=_loads(row["limitations_json"], []),
         )
+
+    # ------------------------------------------------------------------
+    # Durable collection checkpoints
+    # ------------------------------------------------------------------
+    def insert_checkpoint_row(
+        self,
+        *,
+        checkpoint_id: str,
+        investigation_id: str,
+        run_id: Optional[str],
+        provider: str,
+        target_username: str,
+        fingerprint: str,
+        status: str,
+        state_json: str,
+        created_at: str,
+        updated_at: str,
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        def _do(c: sqlite3.Connection) -> None:
+            c.execute(
+                """INSERT INTO collection_checkpoints
+                   (checkpoint_id, investigation_id, run_id, provider, target_username,
+                    fingerprint, status, state_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    checkpoint_id, investigation_id, run_id, provider, target_username,
+                    fingerprint, status, state_json, created_at, updated_at,
+                ),
+            )
+
+        if conn is not None:
+            _do(conn)
+        else:
+            with self.transaction() as c:
+                _do(c)
+
+    def update_checkpoint_row(
+        self,
+        *,
+        checkpoint_id: str,
+        investigation_id: str,
+        run_id: Optional[str],
+        provider: str,
+        target_username: str,
+        fingerprint: str,
+        status: str,
+        state_json: str,
+        created_at: str,
+        updated_at: str,
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        def _do(c: sqlite3.Connection) -> None:
+            cur = c.execute(
+                """UPDATE collection_checkpoints
+                   SET run_id=?, status=?, state_json=?, updated_at=?
+                   WHERE checkpoint_id=? AND investigation_id=? AND provider=?
+                     AND target_username=? AND fingerprint=?""",
+                (
+                    run_id, status, state_json, updated_at, checkpoint_id,
+                    investigation_id, provider, target_username, fingerprint,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("Checkpoint update did not match exactly one stored row")
+
+        if conn is not None:
+            _do(conn)
+        else:
+            with self.transaction() as c:
+                _do(c)
+
+    def get_checkpoint_row(self, checkpoint_id: str) -> Optional[dict[str, Any]]:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM collection_checkpoints WHERE checkpoint_id = ?",
+                (checkpoint_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_checkpoints(self, investigation_id: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collection_checkpoints WHERE investigation_id = ? "
+                "ORDER BY created_at ASC, checkpoint_id ASC",
+                (investigation_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def latest_resumable_checkpoint(self, investigation_id: str) -> Optional[dict[str, Any]]:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM collection_checkpoints WHERE investigation_id = ? "
+                "AND status IN ('active', 'resumable') "
+                "ORDER BY updated_at DESC, created_at DESC, checkpoint_id DESC LIMIT 1",
+                (investigation_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def put_checkpoint_response_row(
+        self,
+        *,
+        checkpoint_id: str,
+        operation: str,
+        raw_sha256: str,
+        byte_size: int,
+        raw_body: bytes,
+        response_json: str,
+        created_at: str,
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        def _do(c: sqlite3.Connection) -> None:
+            existing = c.execute(
+                "SELECT raw_sha256, byte_size, raw_body FROM collection_checkpoint_responses "
+                "WHERE checkpoint_id=? AND operation=?",
+                (checkpoint_id, operation),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["raw_sha256"] != raw_sha256
+                    or int(existing["byte_size"]) != byte_size
+                    or bytes(existing["raw_body"]) != raw_body
+                ):
+                    raise ValueError("Checkpoint response already exists with different bytes")
+                return
+            c.execute(
+                """INSERT INTO collection_checkpoint_responses
+                   (checkpoint_id, operation, raw_sha256, byte_size, raw_body,
+                    response_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (checkpoint_id, operation, raw_sha256, byte_size, raw_body,
+                 response_json, created_at),
+            )
+
+        if conn is not None:
+            _do(conn)
+        else:
+            with self.transaction() as c:
+                _do(c)
+
+    def get_checkpoint_response_row(
+        self, checkpoint_id: str, operation: str
+    ) -> Optional[dict[str, Any]]:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM collection_checkpoint_responses "
+                "WHERE checkpoint_id=? AND operation=?",
+                (checkpoint_id, operation),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_checkpoint_response_meta(self, checkpoint_id: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT operation, raw_sha256, byte_size, created_at "
+                "FROM collection_checkpoint_responses WHERE checkpoint_id=? ORDER BY operation",
+                (checkpoint_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_checkpoint_responses(
+        self, checkpoint_id: str, *, conn: Optional[sqlite3.Connection] = None
+    ) -> None:
+        def _do(c: sqlite3.Connection) -> None:
+            c.execute(
+                "DELETE FROM collection_checkpoint_responses WHERE checkpoint_id = ?",
+                (checkpoint_id,),
+            )
+
+        if conn is not None:
+            _do(conn)
+        else:
+            with self.transaction() as c:
+                _do(c)
 
     # ------------------------------------------------------------------
     # Evidence

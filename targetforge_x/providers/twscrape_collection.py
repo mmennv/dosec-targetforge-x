@@ -1,11 +1,21 @@
-"""Bounded, sequential twscrape reads. No files, cached results or provider fallback."""
+"""Bounded, sequential twscrape reads with durable per-operation checkpoints.
+
+Each successful operation (profile, timeline/search, about, network sample or
+referenced tweet lookup) is journaled together with its exact raw bytes before
+the next network request is attempted. A resumed collection replays completed
+operations offline from verified checkpoint bytes and never re-requests them.
+Pagination tokens are never invented: twscrape's bounded adapter performs one
+page per operation and records cursor hashes only if a real cursor is present.
+"""
 import json
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 
 from ..models import CapabilityName as Cap
-from .base import (DatasetPage, DatasetSummary, PostsFetch, ProviderAccessBlocked,
-                   ProviderCollection, ProviderError, ProviderMalformedResponse)
+from .base import (DatasetPage, DatasetSummary, PostsFetch, ProfileFetch,
+                   ProviderAccessBlocked, ProviderCollection, ProviderError,
+                   ProviderMalformedResponse, ProviderUpstreamDown)
 from .twscrape_provider import _index_raw_objects, _account_from_raw_user
 
 NETWORK = ("followers", "following", "verified_followers")
@@ -55,29 +65,178 @@ def post_row(post):
                 quoted_post_id=post.quoted_post_id, reposted_post_id=post.reposted_post_id)
 
 
-def collect(provider, username, limit, max_requests):
+def restore_profile(provider, username, raw):
+    """Rebuild a verified profile from stored raw bytes without network I/O."""
+    try:
+        bundle = provider.normalize(raw)
+    except Exception as exc:
+        raise ProviderMalformedResponse("Stored profile response could not be normalized") from exc
+    normalized = username.casefold().lstrip("@")
+    matches = [
+        account for account in bundle.accounts
+        if account.account_id and (account.username or "").casefold() == normalized
+    ]
+    try:
+        payload = json.loads(raw.body)
+        root = (payload.get("data") or {}).get("user") or {}
+        result = root.get("result") if isinstance(root, dict) else None
+    except (ValueError, TypeError, AttributeError, UnicodeDecodeError):
+        raise ProviderMalformedResponse("Stored profile response is malformed")
+    if (
+        len(matches) != 1
+        or not isinstance(result, dict)
+        or result.get("rest_id") != matches[0].account_id
+    ):
+        raise ProviderMalformedResponse("Profile identity mismatch")
+    account = matches[0]
+    if account.protected is not False:
+        raise ProviderAccessBlocked("A confirmed public profile is required")
+    return ProfileFetch(raw=raw, account=account, organizations=bundle.organizations)
+
+
+def _decode_payload(raw):
+    try:
+        payload = json.loads(raw.body)
+    except (ValueError, TypeError, UnicodeDecodeError) as exc:
+        raise ProviderMalformedResponse("No response data") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        raise ProviderMalformedResponse("No response data")
+    return payload
+
+
+def _reset_from_raw(raw):
+    value = (raw.request_metadata or {}).get("x-rate-limit-reset")
+    if isinstance(value, str) and value.strip().isdigit():
+        try:
+            return datetime.fromtimestamp(int(value.strip()), tz=timezone.utc).isoformat()
+        except (OverflowError, OSError, ValueError):
+            return None
+    return None
+
+
+def _reset_from_provider(provider):
+    method = getattr(provider, "_pool_status", None)
+    if not callable(method):
+        return None
+    try:
+        status = method()
+    except Exception:
+        return None
+    if not isinstance(status, dict):
+        return None
+    value = status.get("next_unlock_at")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc).isoformat()
+        except ValueError:
+            pass
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return None
+
+
+def _cursor_hashes(page):
+    """Only persist fingerprints of cursors actually returned by a source."""
+    if page is None:
+        return None, None
+    request_cursor = getattr(page, "request_cursor", None)
+    token = getattr(page, "request_cursor", None) if getattr(page, "error_code", None) == "cursor_stalled" else getattr(page, "next_cursor", None)
+    from ..evidence.hashing import cursor_hash
+    return cursor_hash(request_cursor), cursor_hash(token)
+
+
+def collect(provider, username, limit, max_requests, checkpoint=None):
     """Each source gets at most one yielded page. Related records never become target posts."""
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid post limit")
     if max_requests is not None and (type(max_requests) is not int or max_requests < 1):
         raise ValueError("Invalid request budget")
-    remaining = min(max_requests or MAX_OPERATIONS, MAX_OPERATIONS)
+    budget = min(max_requests or MAX_OPERATIONS, MAX_OPERATIONS)
+    journal = checkpoint
+    remaining = budget - (journal.state.requests_used if journal is not None else 0)
+    remaining = max(0, remaining)
     deadline = time.monotonic() + 120
-    profile = provider.get_profile(username)
-    remaining -= 1
+    provider._require_open("collect_username")
+    approval = provider._approval
+    caps = approval.capabilities
+    source = f"https://x.com/{username}"
+
+    stored_profile = journal.get_operation("profile") if journal is not None else None
+    fresh_profile = stored_profile is None
+    if stored_profile is not None:
+        if stored_profile.status != "completed":
+            raise ProviderMalformedResponse("Stored profile checkpoint is incomplete")
+        raw_profile = journal.load_raw("profile")
+        profile = restore_profile(provider, username, raw_profile)
+    else:
+        if journal is not None and remaining <= 0:
+            journal.record_stop(
+                "request_budget_exhausted",
+                error_code="request_budget_exhausted",
+                progress={
+                    "issues": {"profile": "request_budget_exhausted"},
+                    "dataset_counts": {},
+                    "returned_counts": {},
+                    "stop_reason": "request_budget_exhausted",
+                    "rate_limit_reset": None,
+                },
+            )
+            raise ProviderUpstreamDown(
+                "Request budget exhausted before profile", code="request_budget_exhausted"
+            )
+        if journal is not None:
+            journal.reserve_request("profile")
+        remaining -= 1
+        try:
+            profile = provider.get_profile(username)
+        except ProviderError as exc:
+            if journal is not None:
+                reset = _reset_from_provider(provider) if exc.code == "rate_limited" else None
+                journal.record_stop(
+                    exc.code,
+                    error_code=exc.code,
+                    rate_limit_reset=reset,
+                    progress={
+                        "issues": {"profile": exc.code},
+                        "dataset_counts": {},
+                        "returned_counts": {},
+                        "stop_reason": exc.code,
+                        "rate_limit_reset": reset,
+                    },
+                )
+            raise
     account = profile.account
     target = account.account_id
     if not target or account.protected is not False:
         raise ProviderAccessBlocked("A verified public profile is required")
-    approval = provider._approval
-    caps = approval.capabilities
+
     n = min(10, limit)
     posts, pages, extras = {}, [], []
     groups = defaultdict(dict)
     issues, returned = {}, {}
     owners, references = {}, {}
-    stop = "rate_limited" if profile.raw.request_metadata.get("x-rate-limit-remaining") == "0" else None
-    source = f"https://x.com/{username}"
+    stop = (
+        "rate_limited"
+        if fresh_profile and profile.raw.request_metadata.get("x-rate-limit-remaining") == "0"
+        else None
+    )
+    reset_at = _reset_from_raw(profile.raw) if stop == "rate_limited" else None
+
+    def progress():
+        return {
+            "issues": dict(issues),
+            "dataset_counts": {name: len(rows) for name, rows in groups.items()},
+            "returned_counts": dict(returned),
+            "stop_reason": stop,
+            "rate_limit_reset": reset_at,
+        }
 
     def add(name, key, row, raw):
         entry = groups[name].setdefault(key, {**row, "captures": []})
@@ -86,35 +245,19 @@ def collect(provider, username, limit, max_requests):
 
     add("profile", target, dict(id=target, username=account.username, name=account.display_name,
                                 biography=account.bio, metrics=account.metrics), profile.raw)
-
-    def read(name, method, arg, cap=n):
-        nonlocal remaining, stop
-        if provider._cancel.is_set():
-            stop = "cancelled"
-        if not remaining or time.monotonic() >= deadline:
-            stop = stop or "request_budget_exhausted"
-        if stop:
-            issues[name] = stop
-            return None
-        remaining -= 1
-        try:
-            url = f"https://x.com/i/web/status/{arg}" if method == "tweet_details_raw" else source
-            raw = provider._fetch_page(method, arg, cap, url)
-            if raw.request_metadata.get("x-rate-limit-remaining") == "0":
-                stop = "rate_limited"
-            payload = json.loads(raw.body)
-            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-                raise ProviderMalformedResponse("No response data")
-            if payload.get("errors"):
-                issues[name] = "incomplete_page"
-            return raw, payload
-        except ProviderError as exc:
-            issues[name] = exc.code
-            if exc.code not in {"not_found", "malformed_response"}:
-                stop = exc.code
-        except (ValueError, TypeError, KeyError, AttributeError):
-            issues[name] = "malformed_response"
-        return None
+    if journal is not None and fresh_profile:
+        journal.record_operation(
+            "profile",
+            dataset="profile",
+            raw=profile.raw,
+            progress=progress(),
+            target_account_id=target,
+            item_count=1,
+            returned_count=1,
+        )
+    elif journal is not None and stored_profile is not None:
+        if journal.state.target_account_id and journal.state.target_account_id != target:
+            raise ProviderMalformedResponse("Checkpoint target identity mismatch")
 
     def observe(post, raw, origin):
         pid, author = post.post_id, post.author_account_id
@@ -164,27 +307,80 @@ def collect(provider, username, limit, max_requests):
                     dict(post_id=pid, media_key=media.media_key, type=media.media_type,
                          url=media.url, width=media.width, height=media.height), raw)
 
-    operations = [
-        ("posts", Cap.POSTS, "user_tweets_raw", int(target)),
-        ("replies", Cap.REPLIES, "user_tweets_and_replies_raw", int(target)),
-        ("mentions", Cap.SEARCH, "search_raw", f"@{username}"),
-        ("received", Cap.SEARCH, "search_raw", f"to:{username}"),
-        ("from_target", Cap.SEARCH, "search_raw", f"from:{username}"),
-    ]
-    for name, permission, method, arg in operations:
-        if permission not in caps:
-            issues[name] = "review_required"
-            continue
-        response = read(name, method, arg)
-        if not response:
-            continue
+    def read(name, method, arg, cap=n, key=None):
+        nonlocal remaining, stop, reset_at
+        key = key or f"operation:{name}"
+        if provider._cancel.is_set():
+            stop = "cancelled"
+        if not remaining or time.monotonic() >= deadline:
+            stop = stop or "request_budget_exhausted"
+        if stop:
+            issues[name] = stop
+            if journal is not None:
+                journal.record_stop(
+                    stop,
+                    error_code=stop,
+                    rate_limit_reset=reset_at,
+                    progress=progress(),
+                )
+            return None
+        if journal is not None:
+            journal.reserve_request(key)
+        remaining -= 1
+        try:
+            url = f"https://x.com/i/web/status/{arg}" if method == "tweet_details_raw" else source
+            raw = provider._fetch_page(method, arg, cap, url)
+            if raw.request_metadata.get("x-rate-limit-remaining") == "0":
+                stop = "rate_limited"
+                reset_at = _reset_from_raw(raw) or _reset_from_provider(provider)
+            payload = _decode_payload(raw)
+            if payload.get("errors"):
+                issues[name] = "incomplete_page"
+            return raw, payload
+        except ProviderError as exc:
+            issues[name] = exc.code
+            if exc.code not in {"not_found", "malformed_response"}:
+                stop = exc.code
+                if exc.code == "rate_limited":
+                    reset_at = _reset_from_provider(provider)
+                if journal is not None:
+                    journal.record_stop(
+                        stop,
+                        error_code=exc.code,
+                        rate_limit_reset=reset_at,
+                        progress=progress(),
+                    )
+            elif journal is not None:
+                journal.record_operation(
+                    key,
+                    status="terminal",
+                    dataset=name,
+                    error_code=exc.code,
+                    progress=progress(),
+                )
+            return None
+        except (ValueError, TypeError, KeyError, AttributeError):
+            issues[name] = "malformed_response"
+            if journal is not None:
+                journal.record_operation(
+                    key,
+                    status="terminal",
+                    dataset=name,
+                    error_code="malformed_response",
+                    progress=progress(),
+                )
+            return None
+
+    def process_operation(name, response):
         raw, payload = response
+        if payload.get("errors"):
+            issues[name] = "incomplete_page"
         try:
             batch = provider.normalize(raw).posts
         except (ValueError, TypeError, KeyError, AttributeError, ProviderError):
             issues[name] = "malformed_response"
             extras.append(DatasetPage(dataset="search", raw=raw, partial=True))
-            continue
+            return
         selected = []
         for post in batch[:n]:
             if name in ("mentions", "received") and post.author_account_id == target:
@@ -206,31 +402,138 @@ def collect(provider, username, limit, max_requests):
             extras.append(DatasetPage(dataset=name, raw=raw, available_count=len(batch),
                                       partial=name in issues))
 
+    def replay_completed(key):
+        raw = journal.load_raw(key)
+        return raw, _decode_payload(raw)
+
+    operations = [
+        ("posts", Cap.POSTS, "user_tweets_raw", int(target)),
+        ("replies", Cap.REPLIES, "user_tweets_and_replies_raw", int(target)),
+        ("mentions", Cap.SEARCH, "search_raw", f"@{username}"),
+        ("received", Cap.SEARCH, "search_raw", f"to:{username}"),
+        ("from_target", Cap.SEARCH, "search_raw", f"from:{username}"),
+    ]
+    for name, permission, method, arg in operations:
+        key = f"operation:{name}"
+        if permission not in caps:
+            issues[name] = "review_required"
+            if journal is not None and journal.get_operation(key) is None:
+                journal.record_operation(
+                    key, status="skipped", dataset=name, error_code="review_required",
+                    progress=progress(),
+                )
+            continue
+        stored = journal.get_operation(key) if journal is not None else None
+        if stored is not None:
+            if stored.status == "completed":
+                process_operation(name, replay_completed(key))
+            elif stored.status == "terminal":
+                issues[name] = stored.error_code or "malformed_response"
+            else:
+                issues[name] = stored.error_code or "review_required"
+            continue
+        response = read(name, method, arg, key=key)
+        if not response:
+            continue
+        raw, payload = response
+        process_operation(name, response)
+        if journal is not None:
+            page = pages[-1] if name in ("posts", "replies", "from_target") and pages else (
+                extras[-1] if extras else None
+            )
+            cursor_in, cursor_out = _cursor_hashes(page)
+            journal.record_operation(
+                key,
+                status="completed",
+                dataset=name,
+                raw=raw,
+                error_code=(
+                    issues.get(name)
+                    if issues.get(name) in {"malformed_response", "incomplete_page", "unconfirmed_author"}
+                    else None
+                ),
+                progress=progress(),
+                item_count=len(groups.get(name, {})),
+                returned_count=returned.get(name),
+                cursor_in_sha256=cursor_in,
+                cursor_out_sha256=cursor_out,
+            )
+
+    about_key = "about"
     if not approval.about:
         issues["about"] = "review_required"
-    elif response := read("about", "user_about_raw", username):
-        raw, payload = response
-        try:
-            nodes, _, _ = _index_raw_objects(payload)
-            node = nodes.get(target, {})
-            info = node.get("about_profile")
-            handle = (node.get("core") or {}).get("screen_name","")
-        except (ValueError, TypeError, KeyError, AttributeError):
-            info, handle = None, None
-        if isinstance(info, dict) and isinstance(handle, str) and handle.casefold() == username.casefold():
-            details = {k: info.get(k) for k in ("account_based_in", "location_accurate", "source", "username_changes")}
-            add("about", target, dict(id=target, **details), raw)
-            raw.entity_refs = [f"account:x:{target}"]
+        if journal is not None and journal.get_operation(about_key) is None:
+            journal.record_operation(
+                about_key, status="skipped", dataset="about", error_code="review_required",
+                progress=progress(),
+            )
+    else:
+        stored = journal.get_operation(about_key) if journal is not None else None
+        if stored is not None:
+            if stored.status == "completed":
+                response = replay_completed(about_key)
+            elif stored.status == "terminal":
+                response = None
+                issues["about"] = stored.error_code or "malformed_response"
+            else:
+                response = None
+                issues["about"] = stored.error_code or "review_required"
         else:
-            issues["about"] = "identity_unconfirmed"
-        extras.append(DatasetPage(dataset="about", raw=raw, available_count=len(groups["about"])))
+            response = read("about", "user_about_raw", username, key=about_key)
+        if response:
+            raw, payload = response
+            try:
+                nodes, _, _ = _index_raw_objects(payload)
+                node = nodes.get(target, {})
+                info = node.get("about_profile")
+                handle = (node.get("core") or {}).get("screen_name", "")
+            except (ValueError, TypeError, KeyError, AttributeError):
+                info, handle = None, None
+            if isinstance(info, dict) and isinstance(handle, str) and handle.casefold() == username.casefold():
+                details = {k: info.get(k) for k in ("account_based_in", "location_accurate", "source", "username_changes")}
+                add("about", target, dict(id=target, **details), raw)
+                raw.entity_refs = [f"account:x:{target}"]
+            else:
+                issues["about"] = "identity_unconfirmed"
+            extras.append(DatasetPage(dataset="about", raw=raw, available_count=len(groups["about"])))
+            if journal is not None and stored is None:
+                page = extras[-1]
+                cursor_in, cursor_out = _cursor_hashes(page)
+                journal.record_operation(
+                    about_key,
+                    status="completed",
+                    dataset="about",
+                    raw=raw,
+                    error_code="identity_unconfirmed" if issues.get("about") == "identity_unconfirmed" else None,
+                    progress=progress(),
+                    item_count=len(groups.get("about", {})),
+                    cursor_in_sha256=cursor_in,
+                    cursor_out_sha256=cursor_out,
+                )
 
     for name in NETWORK:
+        key = name
         if name not in approval.network or approval.network_target != username.casefold():
             issues[name] = "review_required"
+            if journal is not None and journal.get_operation(key) is None:
+                journal.record_operation(
+                    key, status="skipped", dataset=name, error_code="review_required",
+                    progress=progress(),
+                )
             continue
         cap = min(n, approval.network_limit)
-        response = read(name, name + "_raw", int(target), cap)
+        stored = journal.get_operation(key) if journal is not None else None
+        if stored is not None:
+            if stored.status == "completed":
+                response = replay_completed(key)
+            elif stored.status == "terminal":
+                response = None
+                issues[name] = stored.error_code or "malformed_response"
+            else:
+                response = None
+                issues[name] = stored.error_code or "review_required"
+        else:
+            response = read(name, name + "_raw", int(target), cap, key=key)
         if not response:
             continue
         raw, payload = response
@@ -245,17 +548,51 @@ def collect(provider, username, limit, max_requests):
         for row in rows:
             groups[name][row["id"]] = row
         extras.append(DatasetPage(dataset=name, raw=raw, items=rows, available_count=count))
+        if journal is not None and stored is None:
+            page = extras[-1]
+            cursor_in, cursor_out = _cursor_hashes(page)
+            journal.record_operation(
+                key,
+                status="completed",
+                dataset=name,
+                raw=raw,
+                error_code="malformed_response" if issues.get(name) == "malformed_response" else None,
+                progress=progress(),
+                item_count=len(rows),
+                returned_count=count,
+                cursor_in_sha256=cursor_in,
+                cursor_out_sha256=cursor_out,
+            )
 
     # Only directly referenced, missing IDs. No recursive expansion.
     references = {key: links for key, links in references.items() if key not in owners}
     name = "referenced_tweets"
     if Cap.POST_LOOKUP not in caps:
         issues[name] = "review_required"
+        if journal is not None and journal.get_operation("referenced_tweets") is None:
+            journal.record_operation(
+                "referenced_tweets", status="skipped", dataset=name,
+                error_code="review_required", progress=progress(),
+            )
     else:
         if len(references) > MAX_REFERENCES:
             issues[name] = "sample_limit"
         for pid in list(references)[:MAX_REFERENCES]:
-            response = read(name, "tweet_details_raw", int(pid))
+            key = f"reference:{pid}"
+            stored = journal.get_operation(key) if journal is not None else None
+            if stored is not None:
+                if stored.status == "completed":
+                    raw = journal.load_raw(key)
+                    _decode_payload(raw)
+                    response = (raw, None)
+                elif stored.status == "terminal":
+                    response = None
+                    issues[name] = stored.error_code or "malformed_response"
+                else:
+                    response = None
+                    issues[name] = stored.error_code or "review_required"
+            else:
+                response = read(name, "tweet_details_raw", int(pid), key=key)
             if not response:
                 continue
             raw, _ = response
@@ -268,8 +605,23 @@ def collect(provider, username, limit, max_requests):
                 raw.entity_refs = [f"post:x:{pid}"]
             else:
                 issues[name] = "unavailable_reference"
-                add("unavailable_references", pid, {"id":pid, "referenced_by":references[pid]}, raw)
+                add("unavailable_references", pid, {"id": pid, "referenced_by": references[pid]}, raw)
             extras.append(DatasetPage(dataset=name, raw=raw, available_count=int(detail is not None)))
+            if journal is not None and stored is None:
+                page = extras[-1]
+                cursor_in, cursor_out = _cursor_hashes(page)
+                journal.record_operation(
+                    key,
+                    status="completed",
+                    dataset=name,
+                    raw=raw,
+                    error_code="unavailable_reference" if not detail else None,
+                    progress=progress(),
+                    item_count=1 if detail else 0,
+                    returned_count=int(detail is not None),
+                    cursor_in_sha256=cursor_in,
+                    cursor_out_sha256=cursor_out,
+                )
 
     if Cap.MEDIA not in caps:
         issues["media"] = "review_required"
@@ -277,30 +629,38 @@ def collect(provider, username, limit, max_requests):
     for name in DATASETS:
         rows = list(groups[name].values())
         issue = issues.get(name)
-        if name in {"own_tweets","context_tweets","media","mentions","replies"}:
+        if name in {"own_tweets", "context_tweets", "media", "mentions", "replies"}:
             affected = [issues[k] for k, *_ in operations if k in issues]
             issue = issue or stop or next((i for i in affected if i != "sample_limit"), None)
             if affected:
                 issue = issue or "sample_limit"
         if name == "unavailable_references" and not rows:
             issue = issues.get("referenced_tweets")
-        size = (1 if name in ("profile","about") else min(n,approval.network_limit or n) if name in NETWORK
+        size = (1 if name in ("profile", "about") else min(n, approval.network_limit or n) if name in NETWORK
                 else MAX_REFERENCES if "reference" in name else n)
         if len(rows) > size:
             issue = issue or "sample_limit"
         rows = rows[:size]
         status = "completed" if rows else "empty"
         if issue:
-            status = "partial" if rows else "rate_limited" if issue=="rate_limited" else (
-                "unavailable" if issue in ("review_required","cancelled","request_budget_exhausted",
-                                           "access_blocked","not_found") else "partial" if issue=="sample_limit" else "failed"
+            status = "partial" if rows else "rate_limited" if issue == "rate_limited" else (
+                "unavailable" if issue in ("review_required", "cancelled", "request_budget_exhausted",
+                                           "access_blocked", "not_found") else "partial" if issue == "sample_limit" else "failed"
             )
         datasets.append(DatasetSummary(dataset=name, requested_limit=size, items=rows,
-                        status=status, collected_count=len(rows), returned_count=max(len(rows),returned.get(name,0)),
+                        status=status, collected_count=len(rows), returned_count=max(len(rows), returned.get(name, 0)),
                         mode="one page per operation", stop_reason=issue or "sample_only",
-                        error_code=None if issue=="sample_limit" else issue))
+                        error_code=None if issue == "sample_limit" else issue))
     for page in extras:
         page.stop_reason = issues.get(page.dataset, "sample_only")
+    if journal is not None:
+        journal.update_progress({
+            "issues": dict(issues),
+            "dataset_counts": {item.dataset: item.collected_count for item in datasets},
+            "returned_counts": {item.dataset: item.returned_count for item in datasets},
+            "stop_reason": stop,
+            "rate_limit_reset": reset_at,
+        })
     return ProviderCollection(provider=provider.provider_id, account=account, profile_raw=profile.raw,
                 posts=list(posts.values()), pages=pages, dataset_pages=extras, datasets=datasets,
                 partial=bool(stop or issues), error_code=stop, stop_reason=stop or "sample_only",

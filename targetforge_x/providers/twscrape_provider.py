@@ -42,6 +42,7 @@ from typing import Any, ClassVar, Optional
 from urllib.parse import urlsplit
 
 from ..collection.normalizer import RT_PREFIX_RE
+from ..evidence.hashing import canonical_json_bytes
 from ..models import (
     Account,
     CapabilityName,
@@ -713,6 +714,96 @@ class TwscrapeProvider(XProvider):
             return "One active, non-proxied collector session is required"
         return None
 
+    def _pool_config(self) -> Optional[dict[str, Any]]:
+        """Read-only immutable session-pool configuration aggregates only.
+
+        Locks and unlock times are intentionally excluded so a rate-limit
+        checkpoint can be resumed after its reset without pretending the
+        session configuration changed. No handle, cookie or credential is read.
+        """
+
+        from contextlib import closing
+
+        if self._approval is None:
+            return None
+        path = self._approval.pool_path
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            return None
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                total, active, proxied = db.execute(
+                    "SELECT count(*), coalesce(sum(active), 0), "
+                    "coalesce(sum(coalesce(proxy, '') != ''), 0) FROM accounts"
+                ).fetchone()
+        except (sqlite3.Error, ValueError, TypeError):
+            return None
+        return {
+            "accounts": int(total or 0),
+            "active": int(active or 0),
+            "proxied": int(proxied or 0),
+        }
+
+    def checkpoint_context(
+        self,
+        username: str,
+        limit: int,
+        max_requests: int,
+        *,
+        dataset_limits: Optional[dict[str, int]] = None,
+    ) -> tuple[dict[str, Any], str]:
+        """Return a sanitized compatibility context and its SHA-256 fingerprint.
+
+        Resume is allowed only when target, provider, approval scope, session
+        configuration and limits match exactly. No credentials, handles, pool
+        path text or proxy values are included; the pool path is hashed.
+        """
+
+        approval = self._approval
+        if approval is None or approval.expired():
+            raise ProviderAccessBlocked(
+                "No unexpired scoped operator approval is configured for checkpointing"
+            )
+        if not approval.covers(username):
+            raise ProviderAccessBlocked("Target is outside the scoped approval for checkpointing")
+        if CapabilityName.PROFILE not in approval.capabilities:
+            raise ProviderAccessBlocked("Profile lookup is outside the scoped approval for checkpointing")
+        pool = self._pool_config()
+        if pool is None:
+            raise ProviderUnavailable("Approved account pool is unavailable for checkpointing")
+        scope = {
+            "reference": approval.reference,
+            "targets": sorted(approval.targets),
+            "capabilities": sorted(cap.value for cap in approval.capabilities),
+            "about": bool(approval.about),
+            "network": sorted(approval.network),
+            "network_target": approval.network_target,
+            "network_limit": int(approval.network_limit),
+        }
+        session = {
+            "provider": self.provider_id,
+            "twscrape_version": TWSCRAPE_VERSION,
+            "enabled": os.environ.get(ENV_ENABLE, "").strip() == "1",
+            "proxy_env_absent": not bool(os.getenv("TWS_PROXY")),
+            "pool_path_sha256": hashlib.sha256(str(approval.pool_path).encode("utf-8")).hexdigest(),
+            "pool_config": pool,
+            "single_active_no_proxy": pool == {"accounts": 1, "active": 1, "proxied": 0},
+        }
+        context: dict[str, Any] = {
+            "schema_version": 1,
+            "provider": self.provider_id,
+            "target_username": username.casefold().lstrip("@"),
+            "approval_scope": scope,
+            "session": session,
+            "limits": {
+                "requested_limit": int(limit),
+                "max_requests": int(max_requests),
+                "dataset_limits": dict(sorted((dataset_limits or {}).items())),
+                "operation_cap": 18,
+            },
+        }
+        fingerprint = hashlib.sha256(canonical_json_bytes(context)).hexdigest()
+        return context, fingerprint
+
     def _pool_status(self) -> Optional[dict[str, Any]]:
         """Read-only aggregate session state. Never returns credentials or handles."""
 
@@ -754,14 +845,14 @@ class TwscrapeProvider(XProvider):
         return self._pool_problem()
 
     def collect_username(self, username, limit=10, *, max_requests=None, dataset_limits=None,
-                         request_key=None):
+                         request_key=None, checkpoint=None):
         from .twscrape_collection import collect
         if not self._collection_lock.acquire(blocking=False):
             raise ProviderAccessBlocked("A twscrape collection is already running")
         try:
             self._cancel.clear()
             self._active_request = request_key
-            return collect(self, username, limit, max_requests)
+            return collect(self, username, limit, max_requests, checkpoint=checkpoint)
         finally:
             self._active_request = None
             self._collection_lock.release()
