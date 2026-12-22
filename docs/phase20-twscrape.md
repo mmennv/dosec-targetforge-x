@@ -191,3 +191,147 @@ Extended fields look like this inside the approval JSON:
   call, and evidence persistence stays atomic per run so a crash cannot leave
   half-verified evidence. A crash before persistence leaves only the durable
   checkpoint, never partial evidence.
+
+## Isolated pilot environment and safe live-pilot procedure
+
+The checkout's `data/` database and evidence directory are production data.
+Opening the production database through `Application`, the CLI or the API runs
+migrations, so **do not run those entry points against production while
+preparing a pilot**. Use the read-only baseline commands and the isolated
+snapshot tool below instead.
+
+### Offline preparation (no live transport)
+
+`targetforge_x.pilot_env` snapshots the source with SQLite's online backup API
+through a read-only (`mode=ro`) connection, migrates only the new pilot copy,
+copies only database-referenced evidence after SHA-256/size validation, and
+writes a manifest. Path guards reject pilot roots overlapping the source
+database/evidence directories or the repository's canonical production
+`data/` and `reports/` paths, including symlink and hard-link escapes.
+
+```zsh
+cd "/Users/menamohamed/Documents/Default Project/dosec-targetforge-x"
+export TARGETFORGE_OFFLINE=1
+# For this shell, do not load twscrape/xfetch live settings or any key.
+unset TARGETFORGE_TWSCRAPE_ENABLED TARGETFORGE_TWSCRAPE_APPROVAL XFETCH_API_KEY
+
+# Read-only production baseline (never runs the application).
+shasum -a 256 data/targetforge_x.sqlite3
+sqlite3 "file:data/targetforge_x.sqlite3?mode=ro" \
+  "PRAGMA integrity_check; PRAGMA foreign_key_check; PRAGMA user_version; SELECT count(*) FROM investigations; SELECT count(*) FROM evidence;"
+
+# Create a fresh, non-existing pilot root outside production data/reports.
+export PILOT_ROOT="$HOME/targetforge-pilots/pilot-$(date +%Y%m%d-%H%M%S)"
+.venv/bin/python -m targetforge_x.pilot_env prepare --root "$PILOT_ROOT"
+.venv/bin/python -m targetforge_x.pilot_env verify --root "$PILOT_ROOT"
+```
+
+The command prints the isolated `data/`, database, evidence and reports paths;
+`verify` rechecks isolation, `PRAGMA integrity_check`, foreign keys, checkpoint
+tables and every evidence file digest. The manifest records source hashes
+before/after, copied evidence hashes and protected paths. If evidence in the
+source or pilot copy is missing, tampered with, symlinked or hard-linked to
+production, preparation/verification fails and preparation removes its partial
+root.
+
+Run the mocked checkpoint/resume tests offline (they use temporary stores and
+an in-memory twscrape transport, and never touch production):
+
+```zsh
+.venv/bin/python -m pytest -o addopts="" -p no:warnings -q \
+  tests/test_pilot_environment.py tests/test_twscrape_checkpoints.py
+```
+
+`TARGETFORGE_OFFLINE=1` is a fail-closed network-boundary switch: twscrape's
+SDK loader reports `offline_mode` before importing/creating a client, and
+xfetch's request, bounded collection and follow-ID paths refuse before any
+`httpx` client is constructed. The test suite additionally replaces socket
+connect/DNS calls with an error. Mocked transports may still inject an
+in-process fake; a forgotten mock fails closed.
+
+### Authorized live pilot (new disposable investigation only)
+
+Do not use `inv_57976bc6baa6` or any other historical investigation as a
+destructive live/cancel/resume target. Historical rows in the pilot copy may be
+checked read-only for integrity, but every live action must create a **new
+disposable investigation** for an explicitly approved disposable target.
+
+Before starting, the operator must have:
+
+- explicit authorization for this live window and a fresh/updated approval
+  file scoped to the new target and only the required capabilities (never read
+  or paste pool credentials; the pool must remain one active, non-proxied
+  private local account);
+- no `XFETCH_API_KEY` in the shell for a twscrape-only pilot, and no xfetch
+  credits authorized or spent;
+- a fresh `PILOT_ROOT` prepared and `verify`d as above, with its production
+  baseline hashes recorded.
+
+Only in the authorized live shell/process, unset `TARGETFORGE_OFFLINE` (or set
+it to `0`) and export **pilot** paths plus the normal gated twscrape settings:
+
+```zsh
+export TARGETFORGE_DATA_DIR="$PILOT_ROOT/data"
+export TARGETFORGE_DB_PATH="$PILOT_ROOT/data/targetforge_x.sqlite3"
+export TARGETFORGE_REPORTS_DIR="$PILOT_ROOT/reports"
+unset TARGETFORGE_OFFLINE XFETCH_API_KEY
+export TARGETFORGE_TWSCRAPE_ENABLED=1
+export TARGETFORGE_TWSCRAPE_APPROVAL="/absolute/path/to/pilot-scoped-approval.json"
+export PYTHONPATH="$PWD/.venv-twscrape/lib/python3.12/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export TWS_TELEMETRY=0
+export TARGETFORGE_MAX_REQUESTS=18          # fixed twscrape operation cap
+export TARGETFORGE_LIVE_COOLDOWN_SECONDS=5
+```
+
+Start the local backend against the verified copy (this loads the manifest and
+revalidates isolation before opening the application; do not substitute the
+default production paths):
+
+```zsh
+.venv/bin/python - <<'PY'
+import os, uvicorn
+from targetforge_x.api.app import create_app
+from targetforge_x.pilot_env import load_pilot_environment
+env = load_pilot_environment(os.environ["PILOT_ROOT"])
+app = env.open_application()
+uvicorn.run(create_app(app), host="127.0.0.1", port=8000)
+PY
+```
+
+1. Create a **new** investigation for the disposable approved target with
+   `limit <= 10` and a fresh idempotency key; never edit or reuse historical
+   investigation IDs. Keep `provider_id=twscrape` explicit. Do not use
+   `approved_credits` or xfetch.
+2. Watch the bounded one-page run. To test cancellation, call
+   `POST /api/v1/collection/cancel` with the same idempotency key used to start
+   it; cancellation takes effect after the current bounded operation and leaves
+   a resumable checkpoint (or use the UI Cancel button). Do not kill the
+   process except to simulate a crash on this disposable investigation.
+3. If a run remains `RUNNING` after a crash, a fresh process returns `409
+   run_in_progress` for 15 minutes. After `STALE_RUN_SECONDS` (15 minutes) a
+   fresh resume closes the stale run as `FAILED / interrupted`, preserves all
+   evidence/files and resumes from the durable checkpoint. Never edit
+   `started_at` or checkpoint rows by hand during a live pilot.
+4. Resume with `POST /api/v1/investigations/{id}/collect` and a **new**
+   idempotency key (twscrape only). Completed operations replay offline from
+   verified checkpoint bytes; only remaining operations may use live requests.
+   Cumulative `requests_used` must stay within the fixed `max_requests`
+   (18); exhausted budgets return `409 checkpoint_budget_exhausted` without a
+   request. Do not change approval scope, target, limits or pool aggregates
+   mid-checkpoint; incompatible resume is refused.
+5. Finish after one bounded lifecycle, record the new investigation/run IDs,
+   status, request count and evidence verification, then stop the backend.
+   Re-run `pilot_env verify --root "$PILOT_ROOT"` and confirm the source
+   production database hash, integrity, evidence hash and absence of checkpoint
+   tables are unchanged from the baseline.
+6. Restore the offline shell (`export TARGETFORGE_OFFLINE=1`, unset live
+   flags/keys) before any offline work. Delete the pilot root only after the
+   sanitized report is retained; never point cleanup at production paths.
+
+What remains live-verification only (not proven by offline mocks): real X
+pagination/cursor behavior, live twscrape pool login/health, approved extended
+datasets (the historical approval lacks About/Media/Post Lookup/Followers/
+Following/Verified Followers), real rate-limit/cancellation timing, stale-run
+recovery across a real process restart, and xfetch paid behavior (unavailable
+without a key and explicit per-run credit approval). No live request or credit
+spend is performed by this preparation.

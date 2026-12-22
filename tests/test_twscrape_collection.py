@@ -16,6 +16,7 @@ from tests.test_phase20_twscrape_provider import USER, TWEET, _approval
 
 
 def lab(tmp_path, monkeypatch, raw, network=False, stop=None):
+    monkeypatch.setenv("TARGETFORGE_OFFLINE","1")
     monkeypatch.setenv(ENV_ENABLE,"1")
     monkeypatch.delenv(ENV_APPROVAL, raising=False)
     monkeypatch.setenv("XFETCH_API_KEY","offline-only")

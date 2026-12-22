@@ -43,6 +43,7 @@ from urllib.parse import urlsplit
 
 from ..collection.normalizer import RT_PREFIX_RE
 from ..evidence.hashing import canonical_json_bytes
+from ..offline import offline_block_reason
 from ..models import (
     Account,
     CapabilityName,
@@ -870,6 +871,9 @@ class TwscrapeProvider(XProvider):
             )
 
     def _twscrape_module(self) -> Any:
+        reason = offline_block_reason("twscrape")
+        if reason:
+            raise ProviderUnavailable(reason, code="offline_mode")
         os.environ["TWS_TELEMETRY"] = "0"
         try:
             import twscrape

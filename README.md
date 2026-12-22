@@ -48,7 +48,10 @@ its import, API surface and config validation are verified locally. No live X
 request was made through the application. The adapter stays permission-gated
 until an independently authorized, explicitly approved access method exists;
 see [configuration](#twscrape-and-xfetch-configuration) below and the
-[compatibility and capability report](docs/phase20-twscrape.md).
+[compatibility and capability report](docs/phase20-twscrape.md). That report
+also documents the read-only online-backup pilot environment, the
+`TARGETFORGE_OFFLINE=1` guard and the safe procedure for a later authorized
+live pilot using a new disposable investigation.
 
 Conversation intelligence is available through the API: threads, reply
 attribution and an evidence-linked conversation graph built only from collected

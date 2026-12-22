@@ -39,6 +39,7 @@ from urllib.parse import quote
 import httpx
 
 from ..collection.normalizer import RT_PREFIX_RE, USERNAME_RE
+from ..offline import offline_block_reason
 from ..models import (
     Account,
     CapabilityName,
@@ -535,6 +536,9 @@ class XFetchProvider(XProvider):
     def _request(self, path: str, *, params: Optional[dict[str, Any]] = None) -> RawResponse:
         """GET one path with bounded retries; returns the exact captured bytes."""
 
+        reason = offline_block_reason("xfetch")
+        if reason:
+            raise ProviderAccessBlocked(reason, code="offline_mode")
         # Also protect older direct methods. No aggregate lookup or 404
         # fallback may turn an unpriced timeline into a paid request.
         if path.startswith("/profiles/by-username/"):
@@ -653,6 +657,9 @@ class XFetchProvider(XProvider):
 
     def collect_follow_ids(self, app, iid, direction, limit, *, approval):
         """One guarded physical GET. Never use the timeline retry or lookup path."""
+        reason = offline_block_reason("xfetch")
+        if reason:
+            raise ProviderAccessBlocked(reason, code="offline_mode")
         from ..network.pilot import preflight
         from ..network.storage import NetworkStore
         from ..network.xfetch import response_bundle

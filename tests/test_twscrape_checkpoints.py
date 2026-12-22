@@ -91,18 +91,29 @@ def full_raw():
     return raw
 
 
-def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_requests=18):
+def checkpoint_lab(
+    tmp_path, monkeypatch, raw, *, network=False, stop=None, max_requests=18,
+    environment=None, lab_root=None,
+):
+    monkeypatch.setenv("TARGETFORGE_OFFLINE", "1")
     monkeypatch.setenv(ENV_ENABLE, "1")
     monkeypatch.delenv(ENV_APPROVAL, raising=False)
     monkeypatch.setenv("XFETCH_API_KEY", "offline-only")
     monkeypatch.setenv("TARGETFORGE_MAX_REQUESTS", str(max_requests))
     monkeypatch.setenv("TARGETFORGE_LIVE_COOLDOWN_SECONDS", "0")
-    app = Application.build(data_dir=tmp_path / "db", reports_dir=tmp_path / "reports")
+    lab_root = Path(lab_root) if lab_root is not None else Path(tmp_path)
+    if environment is None:
+        app = Application.build(data_dir=tmp_path / "db", reports_dir=tmp_path / "reports")
+    else:
+        monkeypatch.setenv("TARGETFORGE_DATA_DIR", str(environment.data_dir))
+        monkeypatch.setenv("TARGETFORGE_DB_PATH", str(environment.db_path))
+        monkeypatch.setenv("TARGETFORGE_REPORTS_DIR", str(environment.reports_dir))
+        app = environment.open_application()
     tw = app.router.get("twscrape")
     target = raw["profile"]["data"]["user"]["result"]
     handle = target.get("core", target.get("legacy"))["screen_name"]
     tw._approval = replace(
-        _approval(tmp_path, (handle,), list(CapabilityName)),
+        _approval(lab_root, (handle,), list(CapabilityName)),
         about=network,
         network=frozenset(("followers", "following", "verified_followers")) if network else frozenset(),
         network_target=handle,
@@ -133,9 +144,11 @@ def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_
             status_code=status,
         )
 
+    pool_path = lab_root / "pool.sqlite"
+
     class Offline:
         def __init__(self, *args, **kw):
-            assert args[0] == str(tmp_path / "pool.sqlite")
+            assert args[0] == str(pool_path)
 
         async def user_by_login_raw(self, name):
             calls.append("profile")
@@ -208,6 +221,8 @@ def checkpoint_lab(tmp_path, monkeypatch, raw, *, network=False, stop=None, max_
         tw=tw,
         raw=raw,
         tmp_path=tmp_path,
+        environment=environment,
+        lab_root=lab_root,
     )
 
 
