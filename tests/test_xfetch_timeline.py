@@ -1,4 +1,4 @@
-"""Offline only. Any numeric contract here is hypothetical, never a live approval."""
+"""Offline only. Only /v1 limits are hypothetical. No provider requests."""
 
 import httpx
 import pytest
@@ -13,7 +13,7 @@ from tests.test_xfetch_provider import FakeResponse, _serve
 
 
 def _lab(tmp_path, monkeypatch, responses):
-    provider = XFetchProvider(api_key="offline-timeline", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(content_source="timeline", api_key="offline-timeline", base_url="https://api.xfetch.io/v1")
     calls = []
 
     def request(path, params=None):
@@ -86,7 +86,7 @@ def test_reserve_profile_plus_whole_page_even_for_one_retained_row(tmp_path, mon
 
 def test_http_boundary_uses_no_undocumented_limits_or_cursor(monkeypatch):
     monkeypatch.setitem(TIMELINE_MAX_ITEMS, "tweets/replies", 4)
-    provider = XFetchProvider(api_key="offline-http-only", base_url="https://api.xfetch.io/v1")
+    provider = XFetchProvider(content_source="timeline", api_key="offline-http-only", base_url="https://api.xfetch.io/v1")
     calls = []
     responses = [
         _ok(_user("12", "tweets"), charged=1),
@@ -202,3 +202,112 @@ def test_empty_timeline_cursor_is_not_a_limit_hit(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert all(d["stop_reason"] == "empty_page_with_cursor" for d in result.run.datasets if d["dataset"] != "profile")
     assert app.report(result.investigation.investigation_id)["coverage"]["pagination_stop"] == "empty_page_with_cursor"
+
+
+def test_compatible_timeline_server_limit_receipt_and_evidence(tmp_path, monkeypatch):
+    provider = XFetchProvider(api_key="offline-compat", base_url="https://api.xfetch.io/v1")
+    app = _app(tmp_path, monkeypatch, provider)
+    client = TestClient(create_app(app))
+    calls = []
+    rows = [
+        {"id": "31", "text": "أهلاً", "author_id": "12", "created_at": "2026-12-16T12:00:00Z",
+         "public_metrics": {"like_count": 15}, "entities": {"mentions": ["alice"]}},
+        _tweet("32", "wrong author", author="42"),
+        _tweet("33", "no author", author=None),
+    ]
+    result = httpx.Response(
+        200, json={"data": rows, "meta": {"result_count": 3, "next_token": "opaque"}},
+        headers={"x-request-id": "req_1", "x-credits-charged": "4", "x-credits-remaining": "77",
+                 "x-ignore": "offline-only"},
+    )
+
+    def offline_get(self, url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            return _ok(_user("12", "jack"), charged=1)
+        assert len(calls) == 2
+        return result
+
+    plan = client.get("/api/v1/preflight", params={"username": "jack"}).json()
+    assert plan["live_start_possible"] and not calls
+    monkeypatch.setattr(httpx.Client, "get", offline_get)
+    assert plan["collection_plan"]["max_credits_at_published_rates"] == 12
+    assert plan["collection_plan"]["max_requests"] == 2
+    outcome = client.post("/api/v1/investigations", json={"username": "jack"}).json()
+    assert calls == ["https://api.xfetch.io/v1/users/by-username/jack",
+                     "https://api.xfetch.io/2/users/12/tweets?max_results=10"]
+    iid = outcome["investigation"]["investigation_id"]
+    report = app.report(iid)
+    assert report["evidence_integrity"]["status"] == "VERIFIED"
+    assert report["collection"]["credit_usage"]["total_charged"] == 5
+    assert report["collection"]["credit_usage"]["latest_remaining"] == 77
+    assert [p["post_id"] for p in report["posts"]] == ["31"]
+    assert report["posts"][0]["metrics"]["like_count"] == 15
+    data = {d["dataset"]: d for d in report["collection"]["datasets"]}
+    assert data["mentions"]["items"][0]["mentioned_username"] == "alice"
+    assert data["media"]["status"] == "unavailable"
+    assert data["posts"]["error_code"] == "incomplete_page"
+    assert all(data[k]["error_code"] == "review_required" for k in ("followers", "following"))
+    page = next(r for r in app.repository.list_evidence(iid) if r.page.index == 1)
+    assert page.page.cursor_out_sha256 and app.evidence.read_bytes(page) == result.content
+    assert page.request_metadata["request_id"] == "req_1" and "x-ignore" not in page.request_metadata
+    assert all(check.valid for check in app.verify_evidence(iid))
+
+
+@pytest.mark.parametrize("limit,budget", [(4, 15), (10, 11), (5, 6)])
+def test_compatible_blocks_before_any_request(monkeypatch, limit, budget):
+    provider = XFetchProvider(api_key="offline-compat")
+    monkeypatch.setattr(provider, "_request", lambda *a, **kw: pytest.fail("Unexpected request"))
+    with pytest.raises(ProviderAccessBlocked):
+        provider.collect_username("jack", limit=limit, credit_budget=budget)
+
+
+@pytest.mark.parametrize("params", [None, {}, {"limit": 10}, {"max_results": 11},
+                                    {"max_results": 10, "next_token": "extra"}])
+def test_compatible_no_unbounded_or_followup_http(monkeypatch, params):
+    monkeypatch.setattr(httpx.Client, "get", lambda *a, **kw: pytest.fail("Unexpected request"))
+    with pytest.raises(ProviderAccessBlocked):
+        XFetchProvider(api_key="offline-compat")._request("/2/users/12/tweets", params=params)
+
+
+@pytest.mark.parametrize("status,expected", [(429, "rate_limited"), (404, "not_found"), (200, "over_limit")])
+def test_compatible_one_attempt_no_fallback(monkeypatch, status, expected):
+    provider = XFetchProvider(api_key="offline-compat")
+    calls = []
+
+    def offline_get(self, url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            return _ok(_user("12", "jack"), charged=1)
+        return httpx.Response(status, json={"data": [_tweet(str(n), "test") for n in range(1, 7)]},
+                              headers={"x-credits-charged": "6", "x-credits-remaining": "40"})
+
+    monkeypatch.setattr(httpx.Client, "get", offline_get)
+    outcome = provider.collect_username("jack", limit=5)
+    assert len(calls) == 2 and calls[-1].endswith("/2/users/12/tweets?max_results=5")
+    assert not outcome.posts and outcome.error_code == expected
+
+
+def test_compatible_verified_id_only_one_request_no_profile_or_cursor(monkeypatch):
+    from targetforge_x.models import Account
+    from targetforge_x.providers.xfetch_bounded import Budget, NAMES, _timeline
+
+    provider = XFetchProvider(api_key="offline-compat")
+    account = Account(account_id="12", username="jack", protected=False, provider=provider.provider_id)
+    calls = []
+
+    def offline_get(self, url, **kwargs):
+        calls.append(url)
+        return httpx.Response(
+            200, json={"data": [_tweet("31", "post")], "meta": {"next_token": "opaque"}},
+            headers={"x-credits-charged": "2", "x-credits-remaining": "70"},
+        )
+
+    monkeypatch.setattr(httpx.Client, "get", offline_get)
+    pages = []
+    budget = Budget(provider, requests=1, credits=11)
+    posts, reason = _timeline(budget, account, "tweets", 10, pages, {key: [] for key in NAMES})
+    assert calls == ["https://api.xfetch.io/2/users/12/tweets?max_results=10"]
+    assert budget.requests == budget.credits == 0
+    assert [post.post_id for post in posts] == ["31"] and reason == "next_page"
+    assert pages[0].raw.request_metadata["credits_charged"] == 2

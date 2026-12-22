@@ -30,7 +30,7 @@ const COLLECTION_DATASETS = [
   { name: "followers", label: "Followers", detail: "Member IDs and available names. Requires scoped review." },
   { name: "following", label: "Following", detail: "Member IDs and available names. Requires scoped review." },
   { name: "mentions", label: "Mentions", detail: "Outgoing mentions in authored content only." },
-  { name: "media", label: "Media", detail: "Post attachments and public URLs where supplied." },
+  { name: "media", label: "Media", detail: "Unavailable on xfetch /2." },
 ] as const;
 
 export function NewInvestigation() {
@@ -65,7 +65,7 @@ export function NewInvestigation() {
     setConfirmed(false);
     const value = normalizedInput;
     const id = ++requestRef.current;
-    if (!value || !Number.isInteger(limit) || limit < 1 || limit > 10) {
+    if (!value || !Number.isInteger(limit) || limit < 5 || limit > 10) {
       setPreflight(null);
       setPreflightError(null);
       setPreflightLoading(false);
@@ -96,6 +96,7 @@ export function NewInvestigation() {
   const reusable = preflight?.same_username_reopen_available === true;
 
   async function startCollection() {
+    if (!canStart || !confirmed) return;
     setConfirmed(false);
     setSubmitting(true);
     setSubmitError(null);
@@ -123,8 +124,10 @@ export function NewInvestigation() {
     }
   }
 
-  const validLimit = Number.isInteger(limit) && limit >= 1 && limit <= 10;
-  const canStart = Boolean(normalized?.normalized_username) && validLimit &&
+  const validLimit = Number.isInteger(limit) && limit >= 5 && limit <= 10;
+  const boundedTimeline = preflight?.collection_plan?.search_mode === "disabled" &&
+    preflight.estimate.maximum_credits === limit + 2;
+  const canStart = Boolean(normalized?.normalized_username) && validLimit && boundedTimeline &&
     !preflightError && !submitting && !preflightLoading && preflight?.live_start_possible === true &&
     preflight.provider_id === "xfetch-api-v1" && (!providerId || providerId === "xfetch-api-v1");
 
@@ -178,17 +181,17 @@ export function NewInvestigation() {
               ))}
             </div>
             <div className="mt-2 flex items-center gap-2 text-xs" style={{ color: "var(--color-muted)" }}>
-              Local per-dataset retention limit
+              Timeline max_results
               <input
                 type="number"
-                min={1}
+                min={5}
                 max={10}
                 value={limit}
                 onChange={(event) => setLimit(Number(event.target.value))}
                 className="w-20 rounded-md px-2 py-1"
                 style={{ background: "var(--color-card-alt)", color: "var(--color-body)" }}
               />
-              (1–10)
+              (5–10)
             </div>
             <Card className="mt-3">
               <div className="flex flex-col gap-1.5">
@@ -211,8 +214,8 @@ export function NewInvestigation() {
                 ))}
               </div>
               <p className="mt-2 text-xs" style={{ color: "var(--color-muted)" }}>
-                One mixed timeline page. Received replies and incoming mentions are outside this sample.
-                The local retention limit does not cap billing. A known maximum charge is required before collection.
+                One fresh profile and one bounded /2 timeline page. No separate reply, media or audience requests.
+                Incoming mentions and received replies are outside this sample.
               </p>
             </Card>
           </div>
@@ -364,14 +367,17 @@ export function NewInvestigation() {
                     <span className="break-all">{normalized?.canonical_profile_url}</span>
                   </KV>
                   <KV label="Timeline budget">
-                    {preflight.collection_plan?.timeline_credit_budget ?? 15} credits · 1 base + 1 per returned tweet
+                    {boundedTimeline
+                      ? `${preflight.estimate.maximum_credits} credits maximum including profile · budget ${preflight.collection_plan?.timeline_credit_budget}`
+                      : "No verified timeline ceiling from the backend"}
                   </KV>
                   {!canStart && !submitting && !preflightLoading && (
                     <KV label="Live collection">
                       {!capabilities.some(c => c.provider_id === "xfetch-api-v1")
                         ? "Unavailable — XFETCH_API_KEY is missing on the backend."
                         : preflight.collection_plan?.timeline_blocker ??
-                          "Unavailable — check xfetch selection, permissions and local limits."}
+                          (boundedTimeline ? "Unavailable — check permissions and local limits."
+                            : "Restart FastAPI with the bounded /2 timeline provider.")}
                     </KV>
                   )}
                   <KV label="Recorded balance">

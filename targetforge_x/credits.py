@@ -255,7 +255,7 @@ def evaluate_live_limits(
         # Each response has at least one base credit, so a budget also bounds
         # the number of provider requests that can be authorised safely.
         effective = min(effective, max(1, normalized_budget))
-        if estimate.get("depends_on_returned_items"):
+        if estimate.get("depends_on_returned_items") and not estimate.get("server_bounded"):
             warnings.append(
                 "The configured credit budget cannot be enforced as an exact cap before collection "
                 "because xfetch also charges per returned item. The request limit bounds the "
@@ -293,7 +293,7 @@ def evaluate_live_limits(
         "budget_requested": budget_credits if budget_credits not in (0, None) else None,
         "requested_max_requests": normalized_requests,
         "effective_max_requests": max(1, effective),
-        "exact_cap_enforceable": not bool(estimate.get("depends_on_returned_items")),
+        "exact_cap_enforceable": bool(estimate.get("server_bounded")) or not estimate.get("depends_on_returned_items"),
         "last_recorded_remaining": remaining,
         "errors": errors,
         "warnings": warnings,

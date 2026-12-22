@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from threading import Lock
@@ -80,6 +81,15 @@ TIMELINE_MAX_ITEMS: dict[str, int | None] = {"tweets": None, "tweets/replies": N
 TIMELINE_BUDGET = 15
 
 
+def compatible_maximum(limit: int, credits: int = TIMELINE_BUDGET) -> int:
+    """xfetch /2 caps billed primary items server-side. /v1 does not."""
+    if type(limit) is not int or not 5 <= limit <= 10:
+        raise ProviderAccessBlocked("Use 5–10 posts for the bounded /2 timeline.")
+    if 1 + limit > min(credits, TIMELINE_BUDGET):
+        raise ProviderAccessBlocked("Timeline maximum charge exceeds the remaining credit budget.")
+    return limit
+
+
 def timeline_maximum(route: str, credits: int = TIMELINE_BUDGET) -> int:
     maximum = TIMELINE_MAX_ITEMS.get(route)
     if type(maximum) is not int or maximum < 1:
@@ -108,7 +118,7 @@ CAPABILITY_REASONS = {
         "GET /v1/users/by-username/{username} for bounded investigations."
     ),
     CapabilityName.POSTS: (
-        "GET /v1/users/{id}/tweets requires a verified maximum charge. "
+        "GET /2/users/{id}/tweets with max_results=5–10. Uncapped /v1 pages stay blocked. "
         "Only exact author IDs are accepted."
     ),
     CapabilityName.POST_LOOKUP: "GET /v1/tweets/{id} (flat 1 credit).",
@@ -243,6 +253,8 @@ def post_from_xfetch_tweet(
         missing.append("canonical_url")
 
     metrics: dict[str, int] = {}
+    public_metrics = tweet.get("public_metrics")
+    counts = public_metrics if isinstance(public_metrics, dict) else tweet
     for attr, key in (
         ("like_count", "like_count"),
         ("retweet_count", "repost_count"),
@@ -251,7 +263,7 @@ def post_from_xfetch_tweet(
         ("bookmark_count", "bookmark_count"),
         ("view_count", "impression_count"),
     ):
-        value = tweet.get(attr)
+        value = counts.get(attr)
         if type(value) is int and value >= 0:
             metrics[key] = value
 
@@ -426,13 +438,13 @@ class XFetchProvider(XProvider):
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         timeout: float = 30.0,
-        content_source: Literal["timeline", "recent_search"] = "timeline",
+        content_source: Literal["compatible", "timeline", "recent_search"] = "compatible",
     ) -> None:
         self._api_key = (api_key if api_key is not None else os.environ.get(ENV_API_KEY, "")).strip()
         self._base_url = (
             base_url or os.environ.get(ENV_BASE_URL) or DEFAULT_BASE_URL
         ).rstrip("/")
-        if content_source not in {"timeline", "recent_search"}:
+        if content_source not in {"compatible", "timeline", "recent_search"}:
             raise ValueError("Unknown xfetch content source")
         self.content_source = content_source
         self._timeout = timeout
@@ -533,7 +545,15 @@ class XFetchProvider(XProvider):
             route = path.split("/", 3)[-1]
             if route in ("tweets", "tweets/replies"):
                 timeline_maximum(route)
-        url = f"{self._base_url}{path}"
+        compatible = path.startswith("/2/")
+        if compatible:
+            if (not self._active() or self._base_url != DEFAULT_BASE_URL
+                    or not re.fullmatch(r"/2/users/[1-9][0-9]{0,19}/tweets", path)
+                    or not params or set(params) != {"max_results"}):
+                raise ProviderAccessBlocked("Only bounded xfetch /2 user timelines are permitted")
+            compatible_maximum(params["max_results"])
+        base = self._base_url.removesuffix("/v1") if compatible else self._base_url
+        url = f"{base}{path}"
         if params:
             url += "?" + "&".join(f"{key}={quote(str(value), safe='')}" for key, value in params.items())
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
@@ -584,11 +604,22 @@ class XFetchProvider(XProvider):
             body = {}
         if self._api_key and self._api_key in json.dumps(body, ensure_ascii=False):
             raise ProviderAccessBlocked("Provider response withheld because it echoed a credential")
+        if compatible:
+            # /2 receipts live in headers. Never copy arbitrary response headers.
+            for key in ("credits_charged", "credits_remaining", "request_id"):
+                value = last_response.headers.get("x-" + key.replace("_", "-"), "")
+                if not value or self._api_key in value:
+                    continue
+                if key == "request_id":
+                    if value.isprintable() and len(value) <= 256:
+                        raw.request_metadata[key] = value
+                elif re.fullmatch(r"-?[0-9]{1,18}", value):
+                    raw.request_metadata[key] = int(value)
         if last_response.status_code < 200 or last_response.status_code >= 300:
             raise _error_for(raw, body)
         if isinstance(body, dict) and isinstance(body.get("error"), dict):
             raise _error_for(raw, body)
-        if isinstance(body, dict) and isinstance(body.get("meta"), dict):
+        if not compatible and isinstance(body, dict) and isinstance(body.get("meta"), dict):
             request_id = body["meta"].get("request_id")
             if request_id:
                 raw.request_metadata["request_id"] = str(request_id)

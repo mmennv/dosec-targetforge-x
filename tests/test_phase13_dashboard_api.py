@@ -26,7 +26,7 @@ from targetforge_x.api.app import create_app
 from targetforge_x.application import Application
 from targetforge_x.collection.service import LiveGuardError
 from targetforge_x.credits import build_credit_ledger, estimate_collection_cost, evaluate_live_limits
-from targetforge_x.providers.xfetch_provider import TIMELINE_MAX_ITEMS, XFetchProvider
+from targetforge_x.providers.xfetch_provider import XFetchProvider
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 HIST_DB_SOURCE = PROJECT_ROOT / "data" / "targetforge_x.sqlite3"
@@ -664,20 +664,19 @@ def test_no_secret_leakage_and_no_live_requests_with_configured_key(historical: 
         assert SENTINEL_KEY not in response.text
         assert "Bearer " not in response.text
     preflight = responses[-1].json()
-    assert preflight["live_start_possible"] is False
-    assert preflight["live_start_will_spend_credits"] is False
-    assert "no documented maximum" in preflight["collection_plan"]["timeline_blocker"]
-    assert preflight["estimate"]["status"] == "unknown"
-    assert preflight["estimate"]["label"] == "Estimate unavailable"
-    assert preflight["estimate"]["estimate_available"] is False
+    assert preflight["live_start_possible"] is True
+    assert preflight["live_start_will_spend_credits"] is True
+    assert preflight["collection_plan"]["timeline_blocker"] is None
+    assert preflight["estimate"]["status"] == "bounded"
+    assert preflight["estimate"]["estimate_available"] is True
     assert preflight["estimate"]["depends_on_returned_items"] is True
-    assert preflight["estimate"]["minimum_credits"] is None
-    assert preflight["estimate"]["maximum_credits"] is None
+    assert preflight["estimate"]["minimum_credits"] == 2
+    assert preflight["estimate"]["maximum_credits"] == 12
     assert preflight["estimate"]["reference_observation"]["credits_charged"] == 21
     xfetch_option = next(item for item in preflight["providers"] if item["provider_id"] == "xfetch-api-v1")
     assert xfetch_option["status"] == "AVAILABLE"
     assert preflight["last_known_balance"]["credits_remaining"] == 937
-    assert any("Estimate" in warning or "estimate" in warning for warning in preflight["limits"]["warnings"])
+    assert preflight["limits"]["exact_cap_enforceable"]
 
     out_dir = historical.reports_dir.parent / "secret_scan_exports"
     outputs = app.export(HIST_ID, formats=["json", "csv", "zip", "pdf"], out_dir=out_dir)
@@ -901,20 +900,20 @@ def test_dashboard_new_investigation_preflight_reopen_and_no_live_start(historic
     assert historical.net_calls == []
 
 
-def test_dashboard_unpriced_timeline_blocks_even_with_key(historical: HistoricalEnv, monkeypatch):
+def test_dashboard_over_budget_timeline_blocks_even_with_key(historical: HistoricalEnv, monkeypatch):
+    monkeypatch.setenv("TARGETFORGE_CREDIT_BUDGET", "11")
     monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
     at.run()
     at.text_input(key="new_username").set_value("jack").run()
     assert not at.exception
-    assert any("no documented maximum" in w.value for w in at.warning)
+    assert any("exceeds the remaining credit budget" in w.value for w in at.warning)
     assert not any(w.key == "new_live_confirm" for w in at.checkbox)
     assert historical.net_calls == []
 
 
 def test_dashboard_live_start_requires_explicit_confirmation(historical: HistoricalEnv, monkeypatch):
-    monkeypatch.setitem(TIMELINE_MAX_ITEMS, "tweets/replies", 10)  # Hypothetical offline contract
     monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"
@@ -1175,7 +1174,6 @@ def test_credit_estimate_is_explicit_when_unknown_and_zero_when_blocked_or_fixtu
 
 
 def test_dashboard_fresh_confirmation_for_changed_request(historical: HistoricalEnv, monkeypatch):
-    monkeypatch.setitem(TIMELINE_MAX_ITEMS, "tweets/replies", 10)  # Hypothetical offline contract
     monkeypatch.setenv("XFETCH_API_KEY", SENTINEL_KEY)
     at = _dashboard(historical, monkeypatch)
     at.session_state["page_selector"] = "New Investigation"

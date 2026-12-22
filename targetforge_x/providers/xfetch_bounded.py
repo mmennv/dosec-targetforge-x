@@ -24,6 +24,7 @@ from .base import (
 from .xfetch_provider import (
     XFetchProvider,
     TIMELINE_BUDGET,
+    compatible_maximum,
     timeline_maximum,
     _compact_post,
     account_from_xfetch_user,
@@ -73,7 +74,13 @@ def _payload(raw, kind):
     try:
         body = json.loads(raw.body)
         data = body["data"]
-        token = body.get("meta", {}).get("pagination", {}).get("next_token")
+        meta = body.get("meta", {})
+        if raw.endpoint.startswith("/2/"):
+            token = meta.get("next_token")
+            if body.get("errors") or ("result_count" in meta and meta["result_count"] != len(data)):
+                raise ValueError
+        else:
+            token = meta.get("pagination", {}).get("next_token")
         if (
             raw.http_status != 200
             or "error" in body
@@ -129,6 +136,7 @@ def _summary(name, limit, items, issue=None, *, mode=None):
         status = "partial"
     elif issue in {
         "review_required",
+        "unsupported_media",
         "credit_budget_exhausted",
         "request_budget_exhausted",
         "missing_credit_receipt",
@@ -263,10 +271,16 @@ def _timeline(budget, account, route, limit, pages, items):
     # would duplicate ordinary posts and incur a separate charge.
     if not valid_id(account.account_id) or account.protected is not False:
         raise ProviderAccessBlocked("Verified public target required")
-    maximum = timeline_maximum(route)
+    compatible = budget.provider.content_source == "compatible"
+    maximum = compatible_maximum(limit) if compatible else timeline_maximum(route)
+    path = f"/users/{account.account_id}/{route}"
+    params = None
+    if compatible:
+        path = f"/2/users/{account.account_id}/tweets"
+        params = {"max_results": maximum}
     try:
         page, rows = _page(
-            budget, f"/users/{account.account_id}/{route}", None,
+            budget, path, params,
             maximum, 1 + maximum, "posts", pages,
         )
     except ProviderError as exc:
@@ -405,7 +419,8 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
         requested.setdefault("mentions", count)
         requested.setdefault("media", count)
     n = min(limit, requested.get("posts", limit))
-    use_timeline = provider.content_source == "timeline"
+    compatible = provider.content_source == "compatible"
+    use_timeline = provider.content_source != "recent_search"
     ceiling = TIMELINE_BUDGET if use_timeline else 49
     budget = Budget(
         provider,
@@ -415,7 +430,11 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
     route = "tweets/replies" if "replies" in requested else "tweets"
     if use_timeline:
         # Reserve the flat profile lookup too. A failed preflight spends nothing.
-        timeline_maximum(route, budget.credits - 1)
+        if compatible:
+            compatible_maximum(n, budget.credits - 1)
+            budget.requests = min(2, budget.requests)
+        else:
+            timeline_maximum(route, budget.credits - 1)
         if budget.requests < 2:
             raise ProviderAccessBlocked("Profile plus timeline requires two requests.")
     raw = budget.read(f"/users/by-username/{username}", 1)
@@ -493,6 +512,9 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
     for name in ("posts", "replies", "mentions", "media"):
         if name not in requested:
             continue
+        if compatible and name == "media":
+            summaries[name] = _summary(name, requested[name], [], "unsupported_media", mode="/2")
+            continue
         issue = outgoing_error
         if name in ("mentions", "replies"):
             issue = search_error or incoming_error or outgoing_error
@@ -503,6 +525,8 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
             mode = {"replies": "authored only", "mentions": "outgoing only"}.get(
                 name, "user timeline sample"
             )
+        if compatible and name == "replies":
+            mode = "explicit references on sampled posts only"
         summaries[name] = _summary(name, requested[name], items[name], issue, mode=mode)
     if "mentions" in summaries:
         # Preserve raw bytes while limiting canonical, directed mentions to the selected rows.
@@ -539,6 +563,8 @@ def collect(provider, username, limit, requested, max_requests, credit_budget):
         ),
         "Media metadata describes attachments observed on posts, not original ownership.",
     ]
+    if compatible:
+        limitations.append("xfetch /2 omits media. No dedicated reply timeline was queried.")
     if any(d.error_code == "review_required" for d in summaries.values()):
         limitations.append(
             "Audience ID and username reads require scoped approval. Profile counts are not lists."

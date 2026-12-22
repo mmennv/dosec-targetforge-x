@@ -272,6 +272,20 @@ class Application:
             source_kind=selected_cap.source_kind if selected_cap else None,
             ledger=ledger,
         )
+        from .providers.xfetch_provider import TIMELINE_BUDGET, compatible_maximum, timeline_maximum
+
+        selected = self.router.get(selected_id) if selected_id else None
+        compatible = selected_id == "xfetch-api-v1" and selected.content_source == "compatible"
+        timeline = compatible or (selected_id == "xfetch-api-v1" and selected.content_source == "timeline")
+        budget = min(TIMELINE_BUDGET, self.settings.live_credit_budget or TIMELINE_BUDGET)
+        if compatible and eligible and 5 <= limit <= 10:
+            estimate.update(
+                status="bounded", estimate_available=True, minimum_credits=2, maximum_credits=limit + 2,
+                label=f"Profile and /2 timeline · up to {limit + 2} credits",
+                uncertainty="One profile and one page. Only returned posts incur item charges.",
+                documented_billing="1 profile credit + 1 timeline credit + 1 per returned tweet.",
+                server_bounded=True,
+            )
         limits = evaluate_live_limits(
             budget_credits=self.settings.live_credit_budget,
             max_requests=self.settings.live_max_requests,
@@ -307,15 +321,13 @@ class Application:
                     "limitations": cap.limitations,
                 }
             )
-        from .providers.xfetch_provider import TIMELINE_BUDGET, timeline_maximum
-
-        selected = self.router.get(selected_id) if selected_id else None
-        timeline = selected_id == "xfetch-api-v1" and selected.content_source == "timeline"
         timeline_blocker = None
-        budget = min(TIMELINE_BUDGET, self.settings.live_credit_budget or TIMELINE_BUDGET)
         if timeline:
             try:
-                timeline_maximum("tweets/replies", budget - 1)
+                if compatible:
+                    compatible_maximum(limit, budget - 1)
+                else:
+                    timeline_maximum("tweets/replies", budget - 1)
                 if limit > 10:
                     timeline_blocker = "Use a local timeline limit of at most ten."
                 elif limits["effective_max_requests"] < 2:
@@ -362,8 +374,8 @@ class Application:
             "collection_plan": {
                 "default_datasets": ["profile", "posts", "replies", "followers", "following", "mentions", "media"],
                 "per_dataset_limit": min(10, limit),
-                "max_requests": min(6 if timeline else 7, limits["effective_max_requests"]),
-                "max_credits_at_published_rates": None if timeline else min(
+                "max_requests": min(2 if compatible else 6 if timeline else 7, limits["effective_max_requests"]),
+                "max_credits_at_published_rates": estimate["maximum_credits"] if timeline else min(
                     9 + 4 * min(limit, 10), self.settings.live_credit_budget or 49
                 ),
                 "timeline_blocker": timeline_blocker,
@@ -372,6 +384,8 @@ class Application:
                 "search_mode": "disabled" if timeline else "recent_only",
                 "historical_search_enabled": False,
                 "note": (
+                    "One profile and one bounded /2 user timeline. No media, dedicated replies or audience reads."
+                    if compatible else
                     "One profile and one mixed timeline page. Only authored replies and outgoing "
                     "mentions are in scope. Audience reads require separate review."
                     if timeline else
@@ -387,6 +401,8 @@ class Application:
                 "explicit live-start action; reopening stored investigations never calls a provider."
             ),
             "credit_warning": (
+                "One profile lookup and one /2 page with server-side max_results. No retries or extra pages."
+                if compatible else
                 "Starting a live investigation can spend xfetch credits. The last recorded balance "
                 "is not refreshed online. When pricing depends on returned items the exact cost is "
                 "unknown before collection; the request limit and credit budget bound the request "
