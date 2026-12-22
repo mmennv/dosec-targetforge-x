@@ -6,7 +6,7 @@ import logging
 import sqlite3
 import uuid
 from contextlib import ExitStack
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Any, Callable, Optional
 
 from .identity import normalize_target_url
@@ -57,6 +57,10 @@ from .normalizer import (
     validate_limit,
     validate_username,
 )
+
+
+# A RUNNING run older than this is treated as interrupted (process crash/kill).
+STALE_RUN_SECONDS = 15 * 60
 
 
 class LiveGuardError(ValueError):
@@ -168,6 +172,7 @@ class CollectionService:
             if provider_id and provider_id != investigation.provider:
                 raise LiveGuardError("provider_conflict", "Use a separate investigation for another provider")
             provider_id = investigation.provider
+        self._guard_resumable(investigation)
         max_requests, action_key = self._live_guard(
             investigation.target_username,
             investigation.requested_limit,
@@ -182,6 +187,59 @@ class CollectionService:
         return self._run_collection(
             investigation, provider_id=provider_id, max_requests=max_requests, request_key=action_key
         )
+
+    def _guard_resumable(self, investigation: Investigation) -> None:
+        """Block concurrent resume and close stale RUNNING runs left by a crash.
+
+        A RUNNING run younger than ``STALE_RUN_SECONDS`` means a collection is
+        still active and resume is refused without reserving any live action.
+        Older RUNNING runs are closed as FAILED/interrupted so a deliberate
+        resume can proceed. Stored records and evidence are never modified.
+        """
+
+        running = [
+            run for run in self.repo.list_collection_runs(investigation.investigation_id)
+            if run.status == CollectionStatus.RUNNING
+        ]
+        if not running:
+            return
+        now = utc_now()
+        fresh = []
+        for run in running:
+            started = run.started_at
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            if (now - started).total_seconds() < STALE_RUN_SECONDS:
+                fresh.append(run)
+        if fresh:
+            raise LiveGuardError(
+                "run_in_progress",
+                f"Collection run {fresh[0].run_id} is still marked RUNNING. "
+                "Wait for it to finish or cancel it before resuming.",
+            )
+        for run in running:
+            interrupted = run.model_copy(
+                update={
+                    "status": CollectionStatus.FAILED,
+                    "error_code": "interrupted",
+                    "error_message": "Interrupted run recovered before resume; no partial records were committed.",
+                    "finished_at": now,
+                    "limitations": unique_strings(
+                        [*run.limitations, "Stale RUNNING run recovered before resume."]
+                    ),
+                }
+            )
+            self.repo.save_collection_run(interrupted)
+        if investigation.status == InvestigationStatus.RUNNING:
+            self.repo.update_investigation(
+                investigation.investigation_id,
+                status=InvestigationStatus.FAILED,
+                completed_at=now,
+                notes=unique_strings(
+                    [*investigation.notes,
+                     "A stale RUNNING collection run was recovered as FAILED (interrupted)."]
+                ),
+            )
 
     @staticmethod
     def _validate_dataset_limits(dataset_limits: Optional[dict[str, int]]) -> dict[str, int]:

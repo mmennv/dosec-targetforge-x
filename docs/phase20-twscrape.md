@@ -118,3 +118,61 @@ permitted live test actually succeeds and is recorded as evidence.
   These paths are exercised in tests against a fake in-memory module and have
   never made a real X request.
 - Tests: `tests/test_phase20_twscrape_provider.py` (22 tests, all offline).
+
+## Authorization scope for extended datasets
+
+Every dataset is gated by the operator approval file. A dataset reported as
+`unavailable / review_required` means the approval does not include its scope;
+it is an authorization outcome, not a transport failure. The operator writes
+the approval record themselves; nothing in the codebase creates or approves it.
+
+| Dataset | Approval field / capability | Notes |
+| --- | --- | --- |
+| Profile | `profile` capability | Required for every run. |
+| About | `"about": true` | Requires `profile` too. Identity mismatch is `identity_unconfirmed`. |
+| Posts / Own Tweets / Context Tweets / Replies | `posts`, `replies` capabilities | Derived views of the same bounded timeline pages. |
+| Mentions | `search` capability | One page each for `@target`, `to:target`, `from:target`. |
+| Media | `media` capability | Only media objects already returned in collected pages; no extra media endpoint. |
+| Referenced Tweets / Post Lookup | `post_lookup` capability | Up to 8 explicit missing references; no recursive expansion. |
+| Followers / Following / Verified Followers | `network_review` object | All four flags must be `true`; `target` must match; `directions` subset of the three lists; `max_items` in 1..10. |
+
+Extended fields look like this inside the approval JSON:
+
+```json
+{
+  "about": true,
+  "capabilities": ["profile", "posts", "replies", "search", "media", "post_lookup"],
+  "network_review": {
+    "public_target_confirmed": true,
+    "provider_permission": true,
+    "platform_permission": true,
+    "retention_permission": true,
+    "target": "black1hp",
+    "directions": ["followers", "following", "verified_followers"],
+    "max_items": 10
+  }
+}
+```
+
+## Resilience behaviour (offline-tested)
+
+- **Session health**: `health()` and `capabilities()` report sanitized pool
+  aggregates (accounts, active, locked queues, proxied) plus approval expiry.
+  Credentials and handles are never returned. A locked queue is surfaced and is
+  never waited out.
+- **Explicit error classification**: `_map_error` maps twscrape SDK exception
+  types to stable provider codes: `rate_limited`, `no_active_account`,
+  `http_401`/`http_403`, `malformed_response`, `request_blocked`, `x_api_error`,
+  `handled_error`, `transport_error`, `unclassified_error`. A pool whose only
+  account is locked is classified as `rate_limited` rather than "no account".
+- **Safe resume**: `recollect` refuses to start while a RUNNING run is younger
+  than 15 minutes (`run_in_progress`) and reserves no live action. Older
+  RUNNING runs left by a crash are closed as `FAILED / interrupted` before
+  resume; stored records and evidence are never rewritten.
+- **Responsible rate limits**: no retry loop. `x-rate-limit-remaining: 0`,
+  HTTP 429 and an account lock stop collection as `rate_limited`; pages already
+  returned are retained with honest dataset stop reasons.
+- **Incremental checkpoints**: a RUNNING run row is written before any provider
+  call, and evidence persistence stays atomic per run so a crash cannot leave
+  half-verified evidence. Per-dataset mid-run evidence checkpoints are deferred
+  until they can be added without weakening evidence integrity.

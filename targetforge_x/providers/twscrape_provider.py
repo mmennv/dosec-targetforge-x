@@ -713,6 +713,36 @@ class TwscrapeProvider(XProvider):
             return "One active, non-proxied collector session is required"
         return None
 
+    def _pool_status(self) -> Optional[dict[str, Any]]:
+        """Read-only aggregate session state. Never returns credentials or handles."""
+
+        from contextlib import closing
+
+        if self._approval is None:
+            return None
+        path = self._approval.pool_path
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            return None
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                total, active, proxied = db.execute(
+                    "SELECT count(*), coalesce(sum(active), 0), "
+                    "coalesce(sum(coalesce(proxy, '') != ''), 0) FROM accounts"
+                ).fetchone()
+                locked, next_unlock = db.execute(
+                    "SELECT count(*), min(l.value) FROM accounts a, json_each(a.locks) l "
+                    "WHERE a.active = 1 AND l.value IS NOT NULL AND datetime(l.value) > datetime('now')"
+                ).fetchone()
+        except (sqlite3.Error, ValueError, TypeError):
+            return None
+        return {
+            "accounts": int(total or 0),
+            "active": int(active or 0),
+            "proxied": int(proxied or 0),
+            "locked_queues": int(locked or 0),
+            "next_unlock_at": next_unlock,
+        }
+
     def target_blocker(self, username):
         locked, reason = self._gate_detail()
         if locked:
@@ -766,20 +796,61 @@ class TwscrapeProvider(XProvider):
         return twscrape
 
     def _map_error(self, exc: Exception) -> ProviderError:
+        """Classify a twscrape SDK failure into an explicit provider error.
+
+        Only the exception type and public attributes are inspected; untrusted
+        exception text is never reflected into stored records.
+        """
+
         name = type(exc).__name__
-        if name in {"RateLimitError", "TooManyRequests"} or getattr(exc, "status_code", None) == 429:
-            return ProviderRateLimited("Rate limited. Collection stopped.")
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        if name in {"RateLimitError", "TooManyRequests"} or status == 429:
+            return ProviderRateLimited("Rate limited. Collection stopped. No retry.")
         if name == "NoAccountError":
+            status = self._pool_status()
+            if status and status["active"] > 0 and status["locked_queues"] > 0:
+                return ProviderRateLimited(
+                    "Collector session is temporarily locked or rate-limited; collection stopped. "
+                    "No retry is attempted."
+                )
             return ProviderAccessBlocked(
-                "twscrape pool has no active account; this adapter never adds accounts or cookies"
+                "twscrape pool has no active account; this adapter never adds accounts or cookies",
+                code="no_active_account",
             )
-        if name in {"TransportError", "RequestError", "CurlError", "TimeoutError"} or isinstance(exc, OSError):
-            return ProviderUpstreamDown(f"twscrape transport failure: {name}")
+        if name == "GqlFeaturesOutdatedError":
+            return ProviderMalformedResponse("twscrape GraphQL feature flags are outdated")
+        if name in {"ParseError", "UserParseError", "XClIdParseError"}:
+            return ProviderMalformedResponse(f"twscrape could not parse the response ({name})")
+        if name == "AbortReqError":
+            return ProviderUpstreamDown(
+                "twscrape request blocked by the platform transport", code="request_blocked"
+            )
+        if name == "ApiError":
+            return ProviderUpstreamDown("X answered with errors and no data", code="x_api_error")
+        if name == "HandledError":
+            return ProviderUpstreamDown(
+                "twscrape ended the request after internal handling", code="handled_error"
+            )
+        if name == "HttpStatusError":
+            if status in (401, 403):
+                return ProviderAccessBlocked(
+                    "Collector authentication or access denied", code=f"http_{status}"
+                )
+            return ProviderUpstreamDown(
+                f"twscrape HTTP status {status or 'unknown'}",
+                code=f"http_{status}" if status else "http_error",
+            )
+        if name in {
+            "TransportError", "RequestError", "CurlError", "TimeoutError", "ConnectError",
+            "NetworkError", "HttpError",
+        } or isinstance(exc, OSError):
+            return ProviderUpstreamDown(f"twscrape transport failure: {name}", code="transport_error")
         if name == "RuntimeError":
-            return ProviderUpstreamDown("twscrape request failed")
+            return ProviderUpstreamDown("twscrape request failed", code="runtime_error")
         if name in {"ValueError", "TypeError", "KeyError", "IndexError", "AttributeError"}:
             return ProviderMalformedResponse(f"twscrape returned an unexpected payload: {name}")
-        return ProviderUpstreamDown(f"twscrape error ({name})")
+        return ProviderUpstreamDown(f"twscrape error ({name})", code="unclassified_error")
 
     # -- contract -------------------------------------------------------
     def capabilities(self) -> ProviderCapabilityReport:
@@ -813,17 +884,25 @@ class TwscrapeProvider(XProvider):
                         reason=NOT_IMPLEMENTED[name],
                     )
                 )
+        notes = [
+            f"twscrape {TWSCRAPE_VERSION} is installed and import-verified in the isolated .venv-twscrape environment.",
+            "No live collection test has been performed; all live rows remain 'requires authorization / untested'.",
+            "The account pool path is only read from an explicit operator approval; no pool is auto-discovered.",
+        ]
+        if not locked:
+            pool = self._pool_status()
+            if pool is not None:
+                notes.append(
+                    f"Session pool: {pool['accounts']} account(s), {pool['active']} active, "
+                    f"{pool['locked_queues']} locked queue(s), {pool['proxied']} proxied."
+                )
         return ProviderCapabilityReport(
             provider_id=self.provider_id,
             display_name=self.display_name,
             status=ProviderStatus.BLOCKED if locked else ProviderStatus.PARTIAL,
             source_kind="account_pool",
             capabilities=caps,
-            notes=[
-                f"twscrape {TWSCRAPE_VERSION} is installed and import-verified in the isolated .venv-twscrape environment.",
-                "No live collection test has been performed; all live rows remain 'requires authorization / untested'.",
-                "The account pool path is only read from an explicit operator approval; no pool is auto-discovered.",
-            ],
+            notes=notes,
             limitations=[BASE_REASON],
             checked_at=utc_now(),
         )
@@ -855,6 +934,18 @@ class TwscrapeProvider(XProvider):
                 checked_at=utc_now(),
                 detail=problem,
             )
+        status = self._pool_status() or {}
+        locked = status.get("locked_queues", 0)
+        session = (
+            f"Session pool: {status.get('accounts', 0)} account(s), {status.get('active', 0)} active, "
+            f"{locked} locked queue(s), {status.get('proxied', 0)} proxied. "
+            f"Approval expires {self._approval.expires_at.isoformat()}."
+        )
+        if locked:
+            session += (
+                f" Temporarily locked until {status.get('next_unlock_at')}; "
+                "no retry is attempted while locked."
+            )
         return ProviderHealth(
             provider_id=self.provider_id,
             status=ProviderStatus.PARTIAL,
@@ -862,7 +953,7 @@ class TwscrapeProvider(XProvider):
             detail=(
                 "Operator approval and environment flag present; bounded single-pass calls only. "
                 "No live collection test has been performed and every collection remains subject "
-                "to the normal guards and evidence pipeline."
+                "to the normal guards and evidence pipeline. " + session
             ),
         )
 
