@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { PostMedia } from "../components/Media";
+import { parseSource, exact } from "../api/json";
 import { api } from "../api/client";
 import { ErrorBox, Loading } from "../components/ui";
 import "./explorer.css";
@@ -51,26 +53,6 @@ const title = (key: string) => ({
 function label(s: Section) {
   return s.count == null ? (s.status === "unavailable" ? "—" : "{ }") :
     String(s.count) + (s.unit === "pages" ? (s.count === 1 ? " page" : " pages") : "");
-}
-
-// Keep long numeric identifiers exact even on engines without JSON.parse source context.
-export function parseSource(text: string): unknown {
-  const safe = text.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, token =>
-    /^-?\d{16,}$/.test(token) && !Number.isSafeInteger(Number(token)) ? '{"#tfInteger":"' + token + '"}' : token);
-  return JSON.parse(safe, (_, value) =>
-    value && typeof value === "object" && Object.keys(value).length === 1 &&
-      typeof value["#tfInteger"] === "string" && /^-?\d+$/.test(value["#tfInteger"])
-      ? BigInt(value["#tfInteger"]) : value);
-}
-
-function exact(value: unknown, pad = ""): string {
-  if (typeof value === "bigint") return String(value);
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  const array = Array.isArray(value);
-  const child = pad + "  ";
-  const lines = Object.entries(value).map(([key, v]) =>
-    child + (array ? "" : JSON.stringify(key) + ": ") + exact(v, child));
-  return (array ? "[" : "{") + (lines.length ? "\n" + lines.join(",\n") + "\n" + pad : "") + (array ? "]" : "}");
 }
 
 function Branch({ name, value }: { name: string; value: unknown }) {
@@ -286,6 +268,8 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
           <p dir="auto">{current.bio}</p><small>{current.location} · Created {current.created || "—"}</small>
         </div>}
         {!member && current.text && <p dir="auto" className="whitespace-pre-wrap py-2">{current.text}</p>}
+        {(isPost || section.key === "normalized.posts" || section.key === "normalized.media") &&
+          <PostMedia key={current.pid} postId={current.pid}/>}
         {memberships && <div className="tf-links">
           <small>Source appearances · {memberships.length}</small>
           {memberships.map(([name, n]) => <Link key={name+n} to={"?section=data."+name+"&row="+n}>{name} [{n}]</Link>)}

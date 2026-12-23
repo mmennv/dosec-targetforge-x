@@ -66,6 +66,17 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
     app.state.application = application or Application.build(**build_kwargs)
     app.include_router(explorer_router)
 
+    @app.get("/api/v1/investigations/{investigation_id}/media-gallery")
+    def media_gallery(investigation_id: str, request: Request, download: bool = False):
+        from .explorer import HEADERS, get_snapshot
+        from ..reporting.gallery import build_gallery
+
+        _, report, doc, source = get_snapshot(request, investigation_id)
+        headers = HEADERS.copy()
+        if download:
+            headers["Content-Disposition"] = 'attachment; filename="media-gallery.json"'
+        return JSONResponse(build_gallery(report, doc, source), headers=headers)
+
     @app.get("/health")
     def health(request: Request) -> dict[str, Any]:
         application = _app(request)

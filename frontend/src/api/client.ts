@@ -40,6 +40,8 @@ async function request<T>(
 }
 
 export const api = {
+  mediaUrl: (id: string, download = false) =>
+    BASE + "/api/v1/investigations/" + encodeURIComponent(id) + "/media-gallery" + (download ? "?download=true" : ""),
   catalog: (id: string) => request<import("../pages/Explorer").Catalog>(
     "/api/v1/investigations/" + id + "/explorer", {cache: "no-store"}),
   sourceUrl: (id: string, section: string, download = false) =>

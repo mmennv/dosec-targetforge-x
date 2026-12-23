@@ -1,3 +1,4 @@
+import { MediaProvider } from "./Media";
 import { NavLink, Outlet, useParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -15,6 +16,7 @@ const INVESTIGATION_NAV = [
   { path: "explorer", label: "All Collected Data" },
   { path: "profile", label: "Unified Profile" },
   { path: "posts", label: "Posts Explorer" },
+  { path: "media", label: "Media Gallery" },
   { path: "conversations", label: "Replies & Conversations" },
   { path: "network", label: "Network Intelligence" },
   { path: "evidence", label: "Evidence Center" },
@@ -180,7 +182,9 @@ export function Layout() {
               Backend unavailable or returned an error: {error}
             </div>
           )}
-          <Outlet />
+          {investigationId ? <MediaProvider key={investigationId} id={investigationId}>
+            <Outlet />
+          </MediaProvider> : <Outlet />}
         </div>
       </main>
     </div>

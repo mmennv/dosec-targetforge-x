@@ -5,6 +5,7 @@ import { NewInvestigation } from "./pages/NewInvestigation";
 import { ProviderManagement } from "./pages/ProviderManagement";
 import { InvestigationDetail } from "./pages/InvestigationDetail";
 import { Profile } from "./pages/Profile";
+import { MediaGallery } from "./pages/MediaGallery";
 import { Posts } from "./pages/Posts";
 import { Conversations } from "./pages/Conversations";
 import { NetworkIntelligence } from "./pages/NetworkIntelligence";
@@ -24,6 +25,7 @@ export default function App() {
           <Route path="explorer" element={<Explorer />} />
           <Route path="detail" element={<InvestigationDetail />} />
           <Route path="profile" element={<Profile />} />
+          <Route path="media" element={<MediaGallery />} />
           <Route path="posts" element={<Posts />} />
           <Route path="conversations" element={<Conversations />} />
           <Route path="network" element={<NetworkIntelligence />} />

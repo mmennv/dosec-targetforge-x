@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { MediaSwitch, PostMedia } from "../components/Media";
 import { DatasetRows } from "../components/DatasetRows";
 import { api } from "../api/client";
 import {
@@ -95,6 +96,7 @@ export function Posts() {
           {posts.length} of {totalPosts} posts shown
         </span>
       </header>
+      <MediaSwitch />
       <DatasetRows datasets={body?.datasets} names={["replies", "mentions", "media", "context_tweets", "referenced_tweets", "unavailable_references"]} />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -145,7 +147,6 @@ export function Posts() {
           {posts.map((post, index) => {
             const classification = (post.post_classification as Record<string, unknown>) ?? {};
             const metrics = (post.metrics as Record<string, number>) ?? {};
-            const media = (post.media as Record<string, unknown>[]) ?? [];
             const missing = (post.missing_fields as string[]) ?? [];
             const attribution = (classification.attribution_notes as string[]) ?? [];
             const postKind = String(classification.kind ?? "unclassified");
@@ -189,11 +190,7 @@ export function Posts() {
                     ))}
                   </div>
                 )}
-                {media.length > 0 && (
-                  <div className="mt-2 text-xs" style={{ color: "var(--color-muted)" }}>
-                    Media: {media.length} object(s) recorded with the post.
-                  </div>
-                )}
+                <PostMedia postId={String(post.post_id)} />
                 {missing.length > 0 && (
                   <p className="mt-1 text-xs" style={{ color: "var(--color-subtle)" }}>
                     Missing fields: {missing.join(", ")}

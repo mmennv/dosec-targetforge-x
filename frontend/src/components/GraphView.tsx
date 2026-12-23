@@ -1,3 +1,4 @@
+import { GraphMedia } from "./Media";
 import { Link } from "react-router-dom";
 import cytoscape from "cytoscape";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -793,6 +794,9 @@ export function GraphView({
   }
 
   const metadata = graph.metadata;
+  const needle = search.trim().toLowerCase();
+  const mediaNodes = graph.nodes.filter(n => n.type === "media" && n.properties?.media_key &&
+    [n.id, n.label, abbreviateLabel(n.label, n.type)].some(value => value.toLowerCase().includes(needle)));
   const graphHeight = isFullscreen ? "100%" : layout.canvasHeight;
 
   return (
@@ -806,6 +810,20 @@ export function GraphView({
           {metadata.node_count} nodes · {metadata.edge_count} edges · verification:{" "}
           {metadata.edge_verification ?? "—"}
         </span>
+        {mediaNodes.length > 0 && !hiddenTypes.has("media") &&
+          <select className="mg-node" aria-label="Select media node" value="" onChange={event => {
+            const cy = cyRef.current;
+            const node = cy?.getElementById(event.target.value);
+            if (cy && node?.visible()) {
+              cy.elements(":selected").unselect();
+              node.select();
+            }
+          }}>
+            <option value="">Inspect media node…</option>
+            {mediaNodes.map(n => <option key={n.id} value={n.id}>
+              {n.label} · {String(n.properties?.media_key)}
+            </option>)}
+          </select>}
         <input
           type="search"
           value={search}
@@ -941,6 +959,11 @@ export function GraphView({
         </div>
       </div>
 
+      {selection?.kind === "node" && selection.type === "media" && selection.properties.media_key != null &&
+        <GraphMedia mediaId={String(selection.properties.media_key)} close={() => {
+          cyRef.current?.elements(":selected").unselect();
+          setSelection(null);
+        }}/>}
       {selection && (
         <div className="rounded-lg p-3 text-sm" style={{ background: "var(--color-card)" }}>
           <div className="flex flex-wrap items-center gap-2">
