@@ -4,14 +4,14 @@ Open **All Collected Data** on an investigation. The `Collected` group preserves
 
 A source object is marked `{ }`. Only profile and about objects represent single records. Arrays under raw operations count response pages, not accounts or posts. Profile totals describe the account at observation time. Engagement counts do not identify who liked a post. A referenced post need not have been retrieved. Replies and mentions with a documented direction relative to the account form subsets of the graph.
 
-The server reads the source artifact from verified local evidence. Its SHA-256 applies to the retained file. The explorer serves filtered JSON projections. It removes viewer state, credentials and nested membership lists. Composite downloads omit network lists even when a separate direction is approved. Profile picture and banner addresses remain text when only remote URLs were retained. The UI never loads external media.
+The server reads the source artifact from verified local evidence. Its SHA-256 applies to the retained file. The explorer serves filtered JSON projections. It removes viewer state, credentials and nested membership lists. Composite downloads omit network lists even when a separate direction is approved. Profile picture and banner addresses remain text when only remote URLs were retained. The explorer defaults to offline mode. Public previews require an explicit opt-in.
 
 ## Review procedure
 
 This pilot runs on loopback for one trusted operator. The host account must protect the approval files, audit directory and server port. Anyone able to access this backend shares its current decisions. Do not publish the backend as a multi-user service.
 
 1. In **All Collected Data** select **Followers**, **Following** or **Verified followers**. Compare the stored sample with the reported total. A missing total remains unknown. Use **Request local review** for inspection. Select **Request export too** only when also requesting copy and download. The browser creates a local receipt in `$TARGETFORGE_DATA_DIR/dataset-review/`. No records are included and no request is sent externally.
-2. Give the receipt to the responsible reviewer. The reviewer must establish the actual basis for inspecting that specific stored sample and document a decision. An import, a collection authorization, a receipt alone or an unverified decision cannot release members. Review export separately.
+2. Use **Download review request** beside the receipt and give the file to the responsible reviewer. This file contains the exact request scope and review instructions without any members or approval. Reuse the existing view-only receipt for the same list. The reviewer must establish the actual basis for inspecting that specific stored sample and document a decision. An import, a collection authorization, a receipt alone or an unverified decision cannot release members. Review export separately.
 3. The operator configures **both** external files below. They are trusted server-side records outside the repository and reports. The browser cannot submit grants. Keep the scope closed if the documentation is unavailable.
 4. A trusted operator checks the original document, reviewer, target, direction, source SHA-256, validity interval and each permission independently. In the backend environment with the same isolated data directory, run the terminal command below for that receipt. Confirm only after checking the decision against the document. This action records a fingerprint of an existing decision. It cannot create that decision or authorize an X request.
 5. Use **Recheck permissions**. If the backend environment paths change, restart the local backend with the same paths. The contents are checked again on each request. Changing a decision requires another verification. Remove the decision or the target scope to revoke it. A new export request requires an export-capable receipt and its own reviewed decision.
@@ -29,9 +29,13 @@ This pilot runs on loopback for one trusted operator. The host account must prot
 | `inspect` | Explicit boolean true for an approved inspection |
 | `export` | Explicit boolean decision for copy and download. A view-only request cannot be upgraded by editing the decision |
 
-From the repository root in the isolated offline environment with both document paths and `TARGETFORGE_DATA_DIR` configured, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable.
+From the repository root in the isolated offline environment with both document paths and `TARGETFORGE_DATA_DIR` configured, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable. The check validates the matching local receipt and decision without contacting the provider or writing a confirmation. It cannot verify that a document is genuine. The browser rechecks evidence and scope on the data request.
 
 ```zsh
+# Check first. This command never writes an approval or prints decision contents.
+TARGETFORGE_OFFLINE=1 .venv/bin/python -m targetforge_x.imports.dataset_review --check "$RECEIPT_ID"
+
+# Trusted operator only, after independent verification of the original approval.
 TARGETFORGE_OFFLINE=1 .venv/bin/python -m targetforge_x.imports.dataset_review "$RECEIPT_ID"
 ```
 
@@ -46,6 +50,7 @@ All paths below are relative to `/api/v1/investigations/{investigation_id}/explo
 | GET | base | Section keys, source identity, counts, access status and source row indices |
 | GET | `/{section}` | One permitted JSON section. Use the exact catalog key |
 | GET | `/{section}?download=true` | Filtered attachment after an export check |
+| GET | `/review/{direction}/{receipt}` | Download a scoped request without member records or a decision |
 | POST | `/review/{direction}` | Local request receipt only. Optional `request_export=true` requests export review |
 
 Raw membership evidence and the aggregate file cannot be downloaded through the generic evidence route. Older imports with stored approved membership rows must use the filtered routes instead of archived mixed payloads. Unrelated historical investigations retain their verified normalized views. No source artifact is synthesized when one is missing.

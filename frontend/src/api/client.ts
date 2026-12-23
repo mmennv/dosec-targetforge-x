@@ -47,6 +47,9 @@ export const api = {
   sourceUrl: (id: string, section: string, download = false) =>
     BASE + "/api/v1/investigations/" + id + "/explorer/" + encodeURIComponent(section)
       + (download ? "?download=true" : ""),
+  reviewRequestUrl: (id: string, direction: string, receipt: string) =>
+    BASE + "/api/v1/investigations/" + encodeURIComponent(id) + "/explorer/review/" +
+      encodeURIComponent(direction) + "/" + encodeURIComponent(receipt),
   requestReview: (id: string, direction: string, requestExport: boolean) =>
     request<{receipt: string; at: string; request_export: boolean}>(
       "/api/v1/investigations/" + id + "/explorer/review/" + encodeURIComponent(direction)

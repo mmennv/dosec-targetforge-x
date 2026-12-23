@@ -8,7 +8,13 @@ import re
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from ..imports.dataset_review import request_access, review, root_for, write_event
+from ..imports.dataset_review import (
+    request_access,
+    review,
+    review_packet,
+    root_for,
+    write_event,
+)
 from ..evidence.manager import EvidenceIntegrityError
 from ..imports.twscrape_import import (
     NETWORK_DATASETS,
@@ -240,6 +246,29 @@ def request_review(
         raise HTTPException(403, "Review requires isolated offline storage.") from exc
     except OSError as exc:
         raise HTTPException(503, "Cannot record a local review request.") from exc
+
+
+@router.get("/review/{direction}/{receipt}")
+def download_review_request(
+    investigation_id: str,
+    direction: str,
+    receipt: str,
+    request: Request,
+    response: Response,
+):
+    app, report, doc, source = get_snapshot(request, investigation_id)
+    if not doc or direction not in NETWORK_DATASETS or direction not in doc["data"]:
+        raise HTTPException(404, "No such network dataset")
+    scope = scope_for(investigation_id, report, source, direction)
+    try:
+        packet = review_packet(app.settings.data_dir, scope, receipt)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise HTTPException(404, "No matching local review request.") from exc
+    response.headers.update(HEADERS)
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="review-{direction}-{receipt}.json"'
+    )
+    return packet
 
 
 @router.get("/{section}")

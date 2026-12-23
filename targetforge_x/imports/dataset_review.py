@@ -121,24 +121,34 @@ def request_access(data_dir, scope, request_export):
 
 def check_documents(root, scope):
     missing = []
-    try:
-        grants = load_network_authorization(
-            os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
-        )
-    except (OSError, ValueError):
-        grants = {}
-    if not network_authorized(grants, scope["target"], scope["dataset"]):
+    direction_file = os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+    if not direction_file:
         missing.append(
-            "TARGETFORGE_NETWORK_AUTHORIZATION must cover this target and direction."
+            "TARGETFORGE_NETWORK_AUTHORIZATION is not configured on the backend."
         )
+    else:
+        try:
+            grants = load_network_authorization(direction_file)
+        except (OSError, ValueError):
+            missing.append(
+                "TARGETFORGE_NETWORK_AUTHORIZATION is unreadable or invalid."
+            )
+        else:
+            if not network_authorized(grants, scope["target"], scope["dataset"]):
+                missing.append(
+                    "The direction file does not authorize this target and list."
+                )
+    decision_file = os.getenv("TARGETFORGE_DATASET_REVIEWS")
+    if not decision_file:
+        missing.append("TARGETFORGE_DATASET_REVIEWS is not configured on the backend.")
+        return None, missing
     try:
-        decisions = read_json(
-            Path(os.environ["TARGETFORGE_DATASET_REVIEWS"]).expanduser()
-        )
+        decisions = read_json(Path(decision_file).expanduser())
         if not isinstance(decisions, list):
             raise ValueError
-    except (OSError, KeyError, ValueError):
-        decisions = []
+    except (OSError, ValueError):
+        missing.append("TARGETFORGE_DATASET_REVIEWS must be a readable JSON array.")
+        return None, missing
     matches = [
         row
         for row in decisions
@@ -146,7 +156,9 @@ def check_documents(root, scope):
     ]
     if len(matches) != 1:
         missing.append(
-            "TARGETFORGE_DATASET_REVIEWS needs exactly one matching documented decision."
+            "Multiple decisions match this scope. The reviewer must resolve the conflict."
+            if matches
+            else "No documented decision matches this investigation, source, target and list."
         )
         return None, missing
     grant = matches[0]
@@ -175,6 +187,30 @@ def check_documents(root, scope):
     except (OSError, ValueError):
         missing.append("A matching local request receipt is required.")
     return (None if missing else grant), missing
+
+
+def review_packet(data_dir, scope, receipt):
+    """Share a pending request without sharing records, decisions or operator details."""
+    event = read_request(root_for(data_dir), receipt)
+    if any(event.get(k) != v for k, v in scope.items()):
+        raise ValueError("Request scope mismatch")
+    return {
+        "kind": "stored_membership_review_request",
+        "scope": scope,
+        "receipt": receipt,
+        "requested_at": event["at"],
+        "requested_access": ["inspect", "export"]
+        if event.get("request_export") is True
+        else ["inspect"],
+        "purpose": "Local inspection of a retained sample and its filtered raw section. No live collection.",
+        "decision_fields": REQUIRED,
+        "reviewer_instructions": [
+            "Verify the documented rights for this target, direction, investigation and source digest.",
+            "Record reviewer, document_ref and timezone-aware approved_at and expires_at.",
+            "Decide inspect and export separately. View-only requests cannot authorize export.",
+            "A trusted local operator must independently check the decision. This request grants no access.",
+        ],
+    }
 
 
 def fingerprint(grant):
@@ -208,11 +244,22 @@ def review(data_dir, scope):
             missing.append(
                 "A trusted operator must verify the document for this receipt."
             )
+    if pending is None:
+        missing.append("Request local review for this stored list.")
     inspect = decision_id is not None
     export = inspect and grant["export"] is True
     if not export:
         missing.append("Copy and download require separate export permission.")
     return {
+        "stage": (
+            "verified"
+            if inspect
+            else "operator_verification"
+            if grant
+            else "documents"
+            if pending
+            else "request"
+        ),
         "inspect": inspect,
         "export": export,
         "scope": scope,
@@ -265,11 +312,31 @@ def main():
         description="Confirm an existing documented decision for one stored dataset."
     )
     parser.add_argument("receipt")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate the receipt and configured documents without granting access or writing an event.",
+    )
     args = parser.parse_args()
     try:
-        outcome = confirm_document(
-            Path(os.environ["TARGETFORGE_DATA_DIR"]).expanduser(), args.receipt
-        )
+        data_dir = Path(os.environ["TARGETFORGE_DATA_DIR"]).expanduser()
+        if args.check:
+            root = root_for(data_dir)
+            event = read_request(root, args.receipt)
+            scope = {key: event[key] for key in SCOPE}
+            grant, missing = check_documents(root, scope)
+            if missing or grant["receipt"] != args.receipt:
+                raise ValueError(
+                    " ".join(missing) or "Receipt does not match this decision."
+                )
+            verified = review(data_dir, scope)["decision_id"] == fingerprint(grant)
+            print(
+                "Operator verification recorded."
+                if verified
+                else "Documents match. Independent operator verification is pending."
+            )
+            return
+        outcome = confirm_document(data_dir, args.receipt)
     except (OSError, KeyError, ValueError, EOFError) as exc:
         parser.error(
             str(exc)

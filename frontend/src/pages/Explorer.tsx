@@ -18,6 +18,7 @@ export interface Section {
     request?: {receipt: string; at: string; request_export: boolean} | null;
     request_id?: string | null;
     decision_id?: string | null;
+    stage: "request" | "documents" | "operator_verification" | "verified";
     required_fields: string[];
     inspect: boolean;
     export: boolean;
@@ -75,7 +76,7 @@ export function Tree({ value }: { value: unknown }) {
   </dl>;
 }
 
-function Review({ section, id }: { section: Section; id: string }) {
+export function Review({ section, id }: { section: Section; id: string }) {
   const access = section.access!;
   const [receipt, setReceipt] = useState(access.request);
   const [pending, setPending] = useState(false);
@@ -84,9 +85,11 @@ function Review({ section, id }: { section: Section; id: string }) {
   const direction = access.scope.dataset;
   const isRaw = section.key.startsWith("raw.");
   const sample = section.sample_size;
-  const stage = access.inspect ? "View approved" : receipt ? "Review requested" : "Restricted";
+  const stage = access.inspect ? "View approved" : access.stage === "operator_verification" ?
+    "Operator check pending" : receipt ? "Awaiting documents" : "Restricted";
   const alreadyRequested = receipt && receipt.request_export === includeExport &&
-    !access.inspect && !access.missing.some(reason => reason.includes("expired"));
+    (!access.inspect || receipt.receipt !== access.request_id) &&
+    !access.missing.some(reason => reason.includes("expired"));
   async function send() {
     setPending(true);
     setError("");
@@ -116,18 +119,35 @@ function Review({ section, id }: { section: Section; id: string }) {
     </div>}
     <div className={access.inspect ? "tf-approved" : "tf-review"}>
       <h3>{access.inspect ? "Documented inspection" : "Restricted member records"}</h3>
-      {!access.inspect && <p>No member details are visible. A request stays local until you share the receipt with the reviewer.</p>}
-      <ul>{access.missing.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      {!access.inspect && <p>{access.stage === "operator_verification"
+        ? "A trusted operator must independently check the documented decision before you can view members."
+        : receipt ? "Send the request file to the responsible reviewer. It contains the scope and receipt only. No member details are included."
+        : "Request a review of this stored sample. No member records will be shared."}</p>}
+      <ul>{access.missing.filter(reason => !(receipt && reason.startsWith("Request local review")))
+        .map(reason => <li key={reason}>{reason}</li>)}</ul>
+      {receipt && <div className="tf-receipt">
+        <p role="status">{receipt.receipt === access.request_id ? "Verified receipt" : "Local request"} · {receipt.request_export ? "View and export" : "View only"}</p>
+        <code>{receipt.receipt}</code><small>{receipt.at}</small>
+        <div className="tf-tools">
+          <a className="tf-action" download href={api.reviewRequestUrl(id,direction,receipt.receipt)}>Download review request ↓</a>
+        </div>
+      </div>}
       <details>
         <summary>Review scope and required documentation</summary>
         <Tree value={access.scope} />
         <p>Required decision fields · {access.required_fields.join(", ")}</p>
-        <p>A trusted operator checks the external document, confirms its scope and records verification in the local terminal. This never permits new collection.</p>
+        <p>The reviewer must confirm local viewing rights for this exact source and list.
+          The decision needs a reviewer, document reference, start and expiry with time zones,
+          plus separate inspect and export decisions. A collection permit alone cannot open these records.</p>
+        <p>The operator configures TARGETFORGE_NETWORK_AUTHORIZATION and TARGETFORGE_DATASET_REVIEWS on the offline backend.
+          Restart it if the file paths changed. Local review never permits new collection.</p>
+        {receipt && <>
+          <p>Check these documents from the project directory in the same offline environment.
+            This check does not grant access.</p>
+          <pre>.venv/bin/python -m targetforge_x.imports.dataset_review --check {receipt.receipt}</pre>
+          <p>After independent verification in the operator terminal, use Recheck permissions.</p>
+        </>}
       </details>
-      {receipt && <p role="status" className="tf-receipt">
-        {receipt.receipt === access.request_id ? "Verified receipt" : "Local request"} · {receipt.request_export ? "View and export" : "View only"}
-        <code>{receipt.receipt}</code><small>{receipt.at}</small>
-      </p>}
       {error && <p role="alert">{error}</p>}
       <div className="tf-tools">
         {!access.export && <>
@@ -177,7 +197,7 @@ function Statistics({ value }: {value: Row}) {
     </Link>)}</div>;
 }
 
-function Records({ payload, section, menu, id }: { payload: unknown; section: Section; menu: Catalog; id: string }) {
+export function Records({ payload, section, menu, id }: { payload: unknown; section: Section; menu: Catalog; id: string }) {
   const [params] = useSearchParams();
   const record = params.get("record");
   const [query, setQuery] = useState(params.get("q") ?? "");
@@ -207,6 +227,7 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
       .sort((a,b) => order.compare(String(a[sort]), String(b[sort])) * (ascending ? 1 : -1));
   }, [rows, query, kind, sort, ascending, record]);
   const visible = filtered.slice(page*12, (page+1)*12);
+  if (section.access && !section.access.inspect) return null;
   const current = visible.find(row => row.index === selected) ?? visible[0];
   const memberships = current && menu.memberships[current.pid];
   const options = [...new Set(rows.map(row => row.kind).filter(Boolean))].sort();
@@ -284,7 +305,8 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
 function Content({ id, section, menu }: {id: string; section: Section; menu: Catalog}) {
   const [data,setData] = useState<unknown>();
   const [error,setError] = useState("");
-  const closed = ["restricted","unavailable"].includes(section.status);
+  const closed = ["restricted","unavailable"].includes(section.status) ||
+    (!!section.access && !section.access.inspect);
   useEffect(() => {
     if (closed) return;
     const abort = new AbortController();
@@ -300,7 +322,8 @@ function Content({ id, section, menu }: {id: string; section: Section; menu: Cat
     async function recheck() {
       try {
         const next = (await api.catalog(id)).sections.find(s => s.key === section.key);
-        if (next?.access?.inspect && next.access.decision_id === section.access?.decision_id) return;
+        if (next?.access?.inspect && next.access.decision_id === section.access?.decision_id &&
+            next.access.export === section.access?.export) return;
       } catch { /* Remove stale member details if the server cannot verify access. */ }
       if (!abort.signal.aborted) {
         abort.abort();
