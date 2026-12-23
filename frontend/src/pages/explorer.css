@@ -89,3 +89,9 @@
 .tf-member-metrics {grid-template-columns:repeat(auto-fit,minmax(76px,1fr));border-top:1px solid var(--color-line-strong);padding-top:10px}
 .tf-member-metrics dt {font-size:12px;color:var(--color-muted)}
 .tf-member-metrics dd {color:var(--color-ink);font-size:16px;font-variant-numeric:tabular-nums}
+
+.tf-explorer table.tf-names {min-width:0;font-size:14px}
+.tf-explorer .tf-names th:nth-child(n) {width:50%}
+.tf-explorer .tf-names td {white-space:normal;overflow-wrap:anywhere}
+.tf-explorer .tf-names tbody tr {cursor:default}
+.tf-links[aria-label="Relationship lists"] a[aria-current] {background:var(--color-select);color:var(--color-select-ink)}

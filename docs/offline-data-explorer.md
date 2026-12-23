@@ -18,6 +18,16 @@ An approved list opens with initials and its own offline preview setting. Galler
 
 Select a row for account metadata and the filtered source JSON. Statistics in the detail card describe that member. The sample and total above the table describe the investigated account at observation time. Missing totals are unknown. Export requires its own reviewed decision.
 
+## Local names viewer
+
+For an indexed pilot, the three Collected membership sections open a searchable **Name** and **@Username** table. Each direction uses one row per stable account ID, taking both fields from the first eligible occurrence in page, instruction and entry order. Missing values display a dash. Search stays in the browser. The indexed count, number visible and profile total have different meanings. The original sample remains available separately under the full review procedure.
+
+The local review is a TargetForge safeguard. It makes no determination about external platform requirements. The reviewer must identify a policy, licence or permission covering local inspection of names and handles across the retained pages for this specific source and direction. A collection approval, a receipt or a decision limited to the parsed sample cannot open the index.
+
+Use **Review requirements** to reach the existing receipt. The operator files, exact scope, validity interval and independent confirmation below still apply. For this narrower decision the reviewer must explicitly record `inspect_names=true`, `inspect=false` and `export=false`. Only one matching decision is allowed. This is a separate alternative to full source review. A changed decision needs new confirmation. No historical approval is upgraded. A names-only decision cannot release parsed records, raw sections, previews or downloads. It grants no right to share or collect records.
+
+Use a single trusted operator, an isolated pilot and `TARGETFORGE_OFFLINE=1`. Bind the dashboard and API to loopback only, use a same-origin local server and disable proxy header trust. Never expose the service through a remote proxy or tunnel. The server checks the peer, host, origin when present, decision, retained evidence and index before releasing the projection. The local audit logs the section and decision without names. Browser access cannot prevent someone manually transcribing visible information.
+
 ## Review procedure
 
 This pilot runs on loopback for one trusted operator. The host account must protect the approval files, audit directory and server port. Anyone able to access this backend shares its current decisions. Do not publish the backend as a multi-user service.
@@ -38,7 +48,8 @@ This pilot runs on loopback for one trusted operator. The host account must prot
 | `receipt` | ID of the local review request for that scope |
 | `reviewer`, `document_ref` | Reviewer identity and reference to the actual approval document |
 | `approved_at`, `expires_at` | Timezone-aware ISO 8601 values with the current time inside the interval |
-| `inspect` | Explicit boolean true for an approved inspection |
+| `inspect` | Explicit boolean true for full inspection, false for names only |
+| `inspect_names` | Explicit boolean true for names only. Omitted or false for full inspection |
 | `export` | Explicit boolean decision for copy and download. A view-only request cannot be upgraded by editing the decision |
 
 From the repository root in the isolated offline environment with both document paths and `TARGETFORGE_DATA_DIR` configured, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable. The check validates the matching local receipt and decision without contacting the provider or writing a confirmation. It cannot verify that a document is genuine. The browser rechecks evidence and scope on the data request.
@@ -86,6 +97,7 @@ All paths below are relative to `/api/v1/investigations/{investigation_id}/explo
 | --- | --- | --- |
 | GET | base | Section keys, source identity, counts, access status and source row indices |
 | GET | `/{section}` | One permitted JSON section. Use the exact catalog key |
+| GET | `/names/{direction}` | Offline loopback only. Requires confirmed names-only review. Returns only name and username. No query parameters |
 | GET | `/data.{direction}?previews=true` | Inspection-only avatar locations for the current decision. Cannot be combined with download |
 | GET | `/{section}?download=true` | Filtered attachment after an export check |
 | GET | `/review/{direction}/{receipt}` | Download a scoped request without member records or a decision |

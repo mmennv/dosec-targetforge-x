@@ -93,3 +93,27 @@ test("membership coverage keeps parsed, normalized and reported counts separate"
   assert.match(restricted,/Restricted member records/);
   assert.doesNotMatch(restricted,/Open record|Load public previews|Download dataset JSON/);
 });
+
+
+test("names projection displays only two text columns and filters both locally", async () => {
+  const {NameTable,filterNames,MemberNames} = await vite.ssrLoadModule("/src/pages/MemberNames.tsx");
+  const rows = [{name:"مثال", username:"Example", rawDescription:"forbidden", id:"secret"},
+    {name:"Another", username:null}];
+  const html = renderToStaticMarkup(h(NameTable,{rows}));
+  assert.deepEqual(html.match(/<th>[^<]+<\/th>/g), ["<th>Name</th>","<th>@Username</th>"]);
+  assert.match(html,/مثال/);
+  assert.match(html,/@Example/);
+  assert.doesNotMatch(html,/secret|forbidden|<img|<a |<button|JSON|Download|Copy/);
+  assert.deepEqual(filterNames(rows," @exAM "),[rows[0]]);
+  assert.deepEqual(filterNames(rows,"مثال"),[rows[0]]);
+  assert.deepEqual(filterNames(rows,"forbidden"),[]);
+  for (const dataset of ["followers","following","verified_followers"]) {
+    const section={key:"data."+dataset,raw_membership_counts:{normalized:2,coverage:"partial"},
+      access:{scope:{dataset},inspect:false,inspect_names:false,missing:[]}};
+    const locked = renderToStaticMarkup(h(MemoryRouter,null,h(MemberNames,{section,id:"test"})));
+    assert.match(locked,/Names restricted/);
+    assert.match(locked,/Indexed members<\/small><strong>2/);
+    assert.match(locked,/Visible records<\/small><strong>0/);
+    assert.doesNotMatch(locked,/<table|<img|<input|Download|Copy|JSON|Request export/);
+  }
+});

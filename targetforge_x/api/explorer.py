@@ -193,13 +193,55 @@ def index(investigation_id: str, request: Request, response: Response):
 
     snapshot = get_snapshot(request, investigation_id)
     menu = catalog(*snapshot)[0]
-    summary = restricted_summary(snapshot[0], investigation_id) if menu["source"] else None
+    summary = (
+        restricted_summary(snapshot[0], investigation_id) if menu["source"] else None
+    )
     if summary:
         for entry in menu["sections"]:
             if entry["access"]:
                 direction = entry["access"]["scope"]["dataset"]
                 entry["raw_membership_counts"] = summary["datasets"][direction]
     return menu
+
+
+@router.get("/names/{direction}")
+def names_only(investigation_id: str, direction: str, request: Request):
+    from ..imports.raw_memberships import reviewed_names
+    from ..offline import offline_mode
+
+    headers = request.headers
+    if (
+        not offline_mode()
+        or not request.client
+        or request.client.host not in ("127.0.0.1", "::1")
+        or not re.fullmatch(
+            r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", headers.get("host", "")
+        )
+        or any(
+            key.startswith(("forwarded", "x-forwarded", "x-real-ip")) for key in headers
+        )
+        or headers.get("sec-fetch-site", "same-origin") != "same-origin"
+        or headers.get("origin", str(request.base_url).rstrip("/"))
+        != str(request.base_url).rstrip("/")
+        or request.query_params
+    ):
+        raise HTTPException(403, "Local offline inspection only.")
+    app, report, doc, source = get_snapshot(request, investigation_id)
+    if not doc or direction not in NETWORK_DATASETS or direction not in doc["data"]:
+        raise HTTPException(404, "Unknown membership list.")
+    scope = scope_for(investigation_id, report, source, direction)
+    access = review(app.settings.data_dir, scope)
+    if not access["inspect_names"]:
+        raise HTTPException(403, "Documented names-only inspection required.")
+    rows = reviewed_names(app, access)
+    if rows is None:
+        raise HTTPException(409, "Cannot verify the isolated membership index.")
+    if review(app.settings.data_dir, scope)["decision_id"] != access["decision_id"]:
+        raise HTTPException(403, "Inspection permission changed.")
+    audit(app, access, "inspect", "names." + direction)
+    return JSONResponse(
+        rows, headers={**HEADERS, "Cross-Origin-Resource-Policy": "same-origin"}
+    )
 
 
 @router.post("/review/{direction}", status_code=202)

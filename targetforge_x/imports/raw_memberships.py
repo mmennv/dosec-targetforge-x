@@ -278,8 +278,7 @@ def _indexed(conn, iid):
     )
 
 
-def restricted_summary(app, iid):
-    """Public surface contains only counts recomputed from a matching private index."""
+def _verified_index(app, iid):
     if not offline_mode():
         return None
     try:
@@ -291,7 +290,7 @@ def restricted_summary(app, iid):
             if not _indexed(conn, iid):
                 return None
             projection = _project(conn, app.settings, iid)
-            return projection[3] if _matches(conn, iid, projection) else None
+            return projection if _matches(conn, iid, projection) else None
     except (
         OSError,
         ValueError,
@@ -302,6 +301,49 @@ def restricted_summary(app, iid):
         sqlite3.Error,
     ):
         return None
+
+
+def restricted_summary(app, iid):
+    """Public surface contains only counts recomputed from a matching private index."""
+    projection = _verified_index(app, iid)
+    return projection[3] if projection else None
+
+
+def reviewed_names(app, access):
+    """Project one reviewed direction without carrying identifiers to the client."""
+    if access.get("inspect_names") is not True:
+        return None
+    scope = access["scope"]
+    iid, direction = scope["investigation_id"], scope["dataset"]
+    if direction not in OPERATIONS:
+        return None
+    try:
+        pilot = load_pilot_environment(app.settings.data_dir.parent)
+        if (
+            pilot.db_path != app.repository.db_path
+            or pilot.reports_dir != app.settings.reports_dir
+        ):
+            return None
+    except (ValueError, OSError, RuntimeError):
+        return None
+    projection = _verified_index(app, iid)
+    if not projection:
+        return None
+    # Use a single observation per stable ID, in numeric page/instruction/entry
+    # order. Never splice missing fields from other appearances or directions.
+    ordered = sorted(
+        (r for r in projection[1] if r[1] == direction),
+        key=lambda r: tuple(int(s) for s in r[4].split("/") if s.isdecimal()),
+    )
+    names = {}
+    for row in ordered:
+        if row[2] not in names:
+            profile = json.loads(row[-1])
+            names[row[2]] = {
+                "name": profile["displayname"],
+                "username": profile["username"],
+            }
+    return list(names.values())
 
 
 def reconcile(pilot_root, iid, *, apply=False):

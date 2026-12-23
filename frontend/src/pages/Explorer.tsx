@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { MemberAvatar, MemberSummary, useMemberPreviews } from "./MemberDetails";
+import { MemberNames } from "./MemberNames";
 import type { MemberCounts } from "../components/MembershipCoverage";
 import { EvidenceStatus } from "../components/EvidenceStatus";
 import { EvidenceOrigin, PostMedia } from "../components/Media";
@@ -26,6 +27,7 @@ export interface Section {
     required_fields: string[];
     basis_requirement?: string;
     inspect: boolean;
+    inspect_names?: boolean;
     export: boolean;
     expires_at?: string;
     missing: string[];
@@ -124,8 +126,13 @@ export function Review({ section, id }: { section: Section; id: string }) {
     </p>}
     <p className="tf-caption">Snapshot only · {direction === "following" ? "@" + access.scope.target + " → member" :
       "member → @" + access.scope.target}. Each list is a sample. Membership may overlap.</p>
+    {isRaw && section.raw_membership_counts && <div className="tf-links">
+      <Link to={"?section=data." + direction}>Names only</Link>
+      <small>{access.inspect_names ? "Names approved" :
+        "A reviewer may approve only names and handles across retained pages. Full source access stays separate."}</small>
+    </div>}
     {access.inspect && <div className="tf-links">
-      <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction}>{isRaw ? "Member table" : "Reviewed raw source"}</Link>
+      <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction + (isRaw ? "&view=source" : "")}>{isRaw ? "Member table" : "Reviewed raw source"}</Link>
       <small>Access expires {access.expires_at}</small>
     </div>}
     <details key={String(access.inspect)} open={!access.inspect} className={access.inspect ? "tf-approved" : "tf-review"}>
@@ -403,6 +410,8 @@ function Workspace({id}: {id: string}) {
   if (error) return <ErrorBox error={error}/>;
   if (!menu) return <Loading/>;
   const active = menu.sections.find(item => item.key === (params.get("section") || "normalized.posts"));
+  const names = active?.access && active.raw_membership_counts && active.key.startsWith("data.")
+    && !(params.get("view") === "source" && active.access.inspect);
   return <div className="tf-explorer">
     <div className="tf-heading">
       <div><small>@{menu.target} · Investigation integrity · {menu.integrity}</small><h1>All Collected Data</h1></div>
@@ -426,12 +435,13 @@ function Workspace({id}: {id: string}) {
             <h3>{group}</h3>
             {items.map(s => <Link key={s.key} to={"?section="+encodeURIComponent(s.key)}
               aria-current={active === s ? "page" : undefined} data-section={s.key}>
-              <span>{title(s.key)}{s.status === "restricted" && <small> · restricted</small>}</span><b>{label(s)}</b>
+              <span>{title(s.key)}{s.status === "restricted" && !(s.access?.inspect_names && s.raw_membership_counts && s.key.startsWith("data.")) && <small> · restricted</small>}</span><b>{label(s)}</b>
             </Link>)}
           </div>;
         })}
       </nav>
-      {active ? <Content key={params.toString()} id={id} section={active} menu={menu}/> :
+      {names ? <MemberNames key={active.key} section={active} id={id} /> :
+        active ? <Content key={params.toString()} id={id} section={active} menu={menu}/> :
         <p>Section unavailable here. Choose a dataset from this investigation.</p>}
     </div>
   </div>;

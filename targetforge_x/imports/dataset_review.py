@@ -20,9 +20,10 @@ from .network_permissions import (
 )
 
 LOCAL_BASIS = (
-    "A reviewer must cite a documented right to inspect this stored sample and its "
+    "For full inspection, a reviewer must cite a documented right to inspect this stored sample and its "
     "filtered raw section locally. This review accepts a relevant policy, licence or "
-    "permission covering the use. It does not require a particular issuer."
+    "permission covering the use. It does not require a particular issuer. "
+    "Names-only inspection needs a documented right to view names and handles across retained pages."
 )
 
 SCOPE = ("investigation_id", "target", "source_sha256", "dataset")
@@ -177,7 +178,14 @@ def check_documents(root, scope):
     for name in ("reviewer", "document_ref"):
         if not isinstance(grant.get(name), str) or not grant[name].strip():
             missing.append(f"Missing {name}.")
-    if grant.get("inspect") is not True:
+    # A narrower decision can use an existing view receipt. Never promote
+    # this flag to inspection of parsed rows, raw sections or previews.
+    if grant.get("inspect_names") is True:
+        if grant.get("inspect") is not False or grant.get("export") is not False:
+            missing.append("Names-only review requires inspect=false and export=false.")
+    elif grant.get("inspect_names", False) is not False:
+        missing.append("Invalid inspect_names decision.")
+    elif grant.get("inspect") is not True:
         missing.append("Explicit inspect approval is missing.")
     if not isinstance(grant.get("export"), bool):
         missing.append("A separate boolean export decision is required.")
@@ -221,6 +229,8 @@ def review_packet(data_dir, scope, receipt):
         "decision_fields": REQUIRED,
         "reviewer_instructions": [
             LOCAL_BASIS,
+            "For a narrower decision covering only names and handles across retained pages, "
+            "document that scope with inspect_names=true, inspect=false and export=false.",
             "Verify the documented rights for this target, direction, investigation and source digest.",
             "The source hash identifies the sample. A collection permit alone does not establish viewing rights.",
             "Record reviewer, document_ref and timezone-aware approved_at and expires_at.",
@@ -250,7 +260,9 @@ def review(data_dir, scope):
             confirmation = read_json(root / f"verified-{digest}.json")
             if (
                 not isinstance(confirmation, dict)
-                or confirmation.get("inspect") is not True
+                or confirmation.get("inspect") is not grant["inspect"]
+                or confirmation.get("inspect_names", False)
+                is not grant.get("inspect_names", False)
                 or confirmation.get("export") is not grant["export"]
                 or confirmation.get("expires_at") != grant["expires_at"]
                 or confirmation.get("action") != "operator_verified"
@@ -275,14 +287,20 @@ def review(data_dir, scope):
             )
     if pending is None:
         missing.append("Request local review for this stored list.")
-    inspect = decision_id is not None
+    verified = decision_id is not None
+    inspect = verified and grant["inspect"] is True
+    names = verified and grant.get("inspect_names") is True
+    if names:
+        missing.append(
+            "Only names and handles are approved. Full inspection is restricted."
+        )
     export = inspect and grant["export"] is True
     if not export:
         missing.append("Copy and download require separate export permission.")
     return {
         "stage": (
             "verified"
-            if inspect
+            if verified
             else "operator_verification"
             if grant
             else "documents"
@@ -291,13 +309,14 @@ def review(data_dir, scope):
         ),
         "basis_requirement": LOCAL_BASIS,
         "inspect": inspect,
+        "inspect_names": names,
         "export": export,
         "scope": scope,
         "missing": missing,
         "request": pending,
         "required_fields": REQUIRED,
-        "expires_at": grant["expires_at"] if inspect else None,
-        "request_id": grant["receipt"] if inspect else None,
+        "expires_at": grant["expires_at"] if verified else None,
+        "request_id": grant["receipt"] if verified else None,
         "decision_id": decision_id,
     }
 
@@ -312,7 +331,14 @@ def confirm_document(data_dir, receipt, *, prompt=input):
         raise ValueError(" ".join(missing) or "Receipt does not match this decision.")
     digest = fingerprint(grant)
     print(
-        json.dumps({key: grant[key] for key in REQUIRED}, indent=2, ensure_ascii=True)
+        json.dumps(
+            {
+                **{key: grant[key] for key in REQUIRED},
+                "inspect_names": grant.get("inspect_names", False),
+            },
+            indent=2,
+            ensure_ascii=True,
+        )
     )
     if (
         prompt(
@@ -331,7 +357,8 @@ def confirm_document(data_dir, receipt, *, prompt=input):
         decision_id=digest,
         request_id=receipt,
         operator_uid=os.getuid() if hasattr(os, "getuid") else None,
-        inspect=True,
+        inspect=grant["inspect"],
+        inspect_names=grant.get("inspect_names", False),
         export=grant["export"],
         expires_at=grant["expires_at"],
     )

@@ -210,3 +210,103 @@ def test_inconsistent_evidence_and_private_index_are_withheld(lab):
     (env.evidence_dir / record.stored_path).write_bytes(b"changed test evidence")
     with pytest.raises(PilotIsolationError):
         index.reconcile(env.root, iid, apply=True)
+
+
+@pytest.mark.parametrize("direction", index.OPERATIONS)
+def test_names_only_is_a_separate_local_permission(
+    lab, tmp_path, monkeypatch, direction
+):
+    from datetime import timedelta
+    from targetforge_x.imports import dataset_review as policy
+
+    env, app, iid, _ = lab
+    index.reconcile(env.root, iid, apply=True)
+    backend = create_app(app)
+    local = "http://127.0.0.1:5188"
+    client = TestClient(backend, base_url=local, client=("127.0.0.1", 39500))
+    base = f"/api/v1/investigations/{iid}/explorer"
+    path = f"{base}/names/{direction}"
+    assert client.get(path).status_code == 403
+    req = client.post(base + "/review/" + direction).json()
+    receipt = req["receipt"]
+    scopes, decisions = tmp_path / "scope.json", tmp_path / "decision.json"
+    scopes.write_text(json.dumps({req["target"]: {direction: True}}))
+    monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(scopes))
+    monkeypatch.setenv("TARGETFORGE_DATASET_REVIEWS", str(decisions))
+    now = policy.now()
+    grant = {k: req[k] for k in (*policy.SCOPE, "receipt")}
+    grant.update(
+        reviewer="Test only",
+        document_ref="SYNTHETIC ONLY",
+        approved_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=2)).isoformat(),
+        inspect_names=True,
+        inspect=False,
+        export=False,
+    )
+    for change in (
+        {"inspect": True},
+        {"export": True},
+        {"inspect_names": "true"},
+        {"source_sha256": "0" * 64},
+    ):
+        decisions.write_text(json.dumps([{**grant, **change}]))
+        with pytest.raises(ValueError):
+            policy.confirm_document(
+                app.settings.data_dir, receipt, prompt=lambda _: "VERIFY " + receipt
+            )
+    decisions.write_text(json.dumps([grant]))
+    assert client.get(path).status_code == 403
+    policy.confirm_document(
+        app.settings.data_dir, receipt, prompt=lambda _: "VERIFY " + receipt
+    )
+    meta = next(
+        s
+        for s in client.get(base).json()["sections"]
+        if s["key"] == "data." + direction
+    )
+    assert meta["status"] == "restricted" and not meta["access"]["inspect"]
+    assert meta["access"]["inspect_names"] and not meta["access"]["export"]
+    result = client.get(
+        path, headers={"origin": local, "sec-fetch-site": "same-origin"}
+    )
+    assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
+    assert result.json() == [
+        {"name": None, "username": None},
+        {"name": "خاص", "username": "private_sentinel"},
+    ]
+    audit = [
+        json.loads(f.read_text())
+        for f in (env.data_dir / "dataset-review").glob("*.json")
+    ]
+    assert any(
+        e.get("section") == "names." + direction and e["request_id"] == receipt
+        for e in audit
+    )
+    assert "private_sentinel" not in json.dumps(audit)
+    for suffix in ("?download=true", "?previews=true", "?q=x"):
+        assert client.get(path + suffix).status_code == 403
+    for name in index.OPERATIONS:
+        if name != direction:
+            assert client.get(base + "/names/" + name).status_code == 403
+        for key in ("data.", "raw."):
+            for suffix in ("", "?download=true", "?previews=true"):
+                assert client.get(base + "/" + key + name + suffix).status_code == 403
+    for headers in (
+        {"Host": "other.invalid"},
+        {"Origin": "https://other.invalid"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"X-Forwarded-For": "127.0.0.1"},
+    ):
+        assert client.get(path, headers=headers).status_code == 403
+    remote = TestClient(backend, base_url=local, client=("192.0.2.5", 1234))
+    assert remote.get(path).status_code == 403
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, "now", lambda: now + timedelta(minutes=3))
+        assert client.get(path).status_code == 403
+    scopes.write_text("{}")
+    assert client.get(path).status_code == 403
+    scopes.write_text(json.dumps({req["target"]: {direction: True}}))
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
+    assert client.get(path).status_code == 409
