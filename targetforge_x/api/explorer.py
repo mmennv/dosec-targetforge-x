@@ -189,7 +189,17 @@ def catalog(app, report, doc, source):
 @router.get("")
 def index(investigation_id: str, request: Request, response: Response):
     response.headers.update(HEADERS)
-    return catalog(*get_snapshot(request, investigation_id))[0]
+    from ..imports.raw_memberships import restricted_summary
+
+    snapshot = get_snapshot(request, investigation_id)
+    menu = catalog(*snapshot)[0]
+    summary = restricted_summary(snapshot[0], investigation_id) if menu["source"] else None
+    if summary:
+        for entry in menu["sections"]:
+            if entry["access"]:
+                direction = entry["access"]["scope"]["dataset"]
+                entry["raw_membership_counts"] = summary["datasets"][direction]
+    return menu
 
 
 @router.post("/review/{direction}", status_code=202)

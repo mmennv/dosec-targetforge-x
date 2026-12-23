@@ -1,0 +1,212 @@
+"""No real users, provider calls, or permission changes."""
+
+import json
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from targetforge_x.api.app import create_app
+from targetforge_x.evidence.hashing import canonical_json_bytes, sha256_bytes
+from targetforge_x.imports import raw_memberships as index
+from targetforge_x.imports.twscrape_import import TwscrapeImportError
+from targetforge_x.pilot_env import prepare_pilot_environment, PilotIsolationError
+from tests.test_twscrape_import import build_artifact, do_import, make_app
+
+
+EXTRA = "9100000000000000099"
+
+
+def entry(uid, **attrs):
+    user = {"__typename": "User", "rest_id": uid, **attrs}
+    item = {"itemType": "TimelineUser", "user_results": {"result": user}}
+    return {
+        "entryId": "user-" + uid,
+        "content": {"entryType": "TimelineTimelineItem", "itemContent": item},
+    }
+
+
+def page(entries):
+    instructions = [{"type": "TimelineAddEntries", "entries": entries}]
+    return {
+        "data": {
+            "user": {
+                "result": {"timeline": {"timeline": {"instructions": instructions}}}
+            }
+        }
+    }
+
+
+@pytest.fixture
+def lab(tmp_path):
+    source = make_app(tmp_path / "source")
+    env = prepare_pilot_environment(
+        root=tmp_path / "pilot",
+        source_db=source.settings.db_path,
+        source_evidence_dir=source.settings.evidence_dir,
+    )
+    doc = build_artifact()
+    for key in index.OPERATIONS:
+        first = doc["data"][key][0]["id_str"]
+        pages = [
+            page(
+                [
+                    entry(first),
+                    entry(
+                        EXTRA,
+                        core={"screen_name": "private_sentinel", "name": "خاص"},
+                        profile_bio={"description": "restricted_bio"},
+                        privacy={"protected": True},
+                        avatar={
+                            "image_url": "https://pbs.twimg.com/profile_images/1/restricted_avatar.jpg"
+                        },
+                    ),
+                ]
+            )
+        ]
+        if key == "followers":
+            pages.append(
+                page(
+                    [
+                        entry(EXTRA),
+                        entry("bad"),
+                        entry(doc["metadata"]["target_user_id"]),
+                        {"content": {"entryType": "TimelineTimelineCursor"}},
+                        entry("833", __typename="UserUnavailable"),
+                    ]
+                )
+            )
+        doc["raw"][key] = pages
+        doc["provenance"][key].update(
+            raw_payload_sha256=sha256_bytes(canonical_json_bytes(pages)),
+            pages_fetched=len(pages),
+            http_statuses=[200] * len(pages),
+        )
+    app = env.open_application()
+    iid = do_import(app, doc)["investigation_id"]
+    return env, app, iid, doc
+
+
+def test_replay_preserves_duplicates_as_observations_only(lab):
+    env, app, iid, doc = lab
+    report = app.report(iid)
+    assert index.reconcile(env.root, iid)["result"] == "preview"
+    assert index.restricted_summary(app, iid) is None
+    result = index.reconcile(env.root, iid, apply=True)
+    assert result.pop("result") == "inserted"
+    assert result["unique_accounts"] == 4 and result["observations"] == 7
+    assert (
+        result["directed_edges"] == 5
+        and result["incoming"] == 3
+        and result["outgoing"] == 2
+    )
+    assert result["datasets"]["followers"] == dict(
+        parsed=1, normalized=2, appearances=3, coverage="partial", reported_total=10
+    )
+    assert result["datasets"]["verified_followers"]["reported_total"] is None
+    assert do_import(app, doc)["idempotent_replay"]
+    assert index.reconcile(env.root, iid, apply=True) == {
+        "result": "unchanged",
+        **result,
+    }
+    assert index.restricted_summary(app, iid) == result
+    with app.repository.transaction() as conn:
+        rows = conn.execute(
+            "SELECT * FROM restricted_member_observations WHERE account_id=? AND dataset='followers' ORDER BY source_pointer",
+            (EXTRA,),
+        ).fetchall()
+        assert len(rows) == 2
+        first, second = [json.loads(r["profile_json"]) for r in rows]
+        assert first["displayname"] == "خاص" and first["protected"] is True
+        assert all(value is None for value in second.values())
+        assert "/followers/1/" in rows[1]["source_pointer"]
+        target = doc["metadata"]["target_user_id"]
+        edges = set(
+            map(
+                tuple,
+                conn.execute(
+                    "SELECT follower_id,followed_id FROM restricted_member_edges"
+                ),
+            )
+        )
+        assert len(edges) == 5 and (EXTRA, target) in edges and (target, EXTRA) in edges
+        assert conn.execute("pragma foreign_key_check").fetchall() == []
+    assert report["evidence"] == app.report(iid)["evidence"]
+    assert report["collection"]["datasets"] == app.report(iid)["collection"]["datasets"]
+
+
+def test_aggregates_never_expose_members_or_enable_access(lab):
+    env, app, iid, _ = lab
+    index.reconcile(env.root, iid, apply=True)
+    client = TestClient(create_app(app))
+    base = "/api/v1/investigations/" + iid
+    network = client.get(base + "/network").json()
+    assert network["restricted_membership_summary"]["directed_edges"] == 5
+    assert all(
+        not d["items"] and d["status"] == "restricted" for d in network["datasets"]
+    )
+    menu = client.get(base + "/explorer").json()
+    for d in index.OPERATIONS:
+        section = next(s for s in menu["sections"] if s["key"] == "data." + d)
+        assert section["status"] == "restricted" and section["sample_size"] == 1
+        assert section["raw_membership_counts"]["normalized"] == 2
+        for kind in ("data.", "raw."):
+            for suffix in ("", "?download=true", "?previews=true"):
+                assert (
+                    client.get(base + "/explorer/" + kind + d + suffix).status_code
+                    == 403
+                )
+    for path in (
+        "/network",
+        "/report",
+        "/graph",
+        "/media-gallery",
+        "/explorer",
+        "/explorer/raw",
+        "/explorer/original",
+        "/dataset-exports/full_investigation",
+    ):
+        response = client.get(base + path)
+        assert response.status_code == 200
+        for token in (EXTRA, "private_sentinel", "restricted_bio", "restricted_avatar"):
+            assert token not in response.text
+
+
+def test_atomic_rollback_and_pilot_guard(lab, monkeypatch):
+    env, app, iid, _ = lab
+    with pytest.raises(PilotIsolationError):
+        index.reconcile(env.source_db.parent, iid, apply=True)
+    monkeypatch.setenv("TARGETFORGE_OFFLINE", "0")
+    with pytest.raises(TwscrapeImportError):
+        index.reconcile(env.root, iid, apply=True)
+    monkeypatch.setenv("TARGETFORGE_OFFLINE", "1")
+    monkeypatch.setattr(
+        index,
+        "SCHEMA",
+        (
+            *index.SCHEMA,
+            "CREATE TRIGGER stop_write BEFORE INSERT ON restricted_member_observations BEGIN SELECT RAISE(ABORT,'test'); END",
+        ),
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        index.reconcile(env.root, iid, apply=True)
+    with app.repository.transaction() as conn:
+        assert not conn.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'restricted_member_%'"
+        ).fetchall()
+
+
+def test_inconsistent_evidence_and_private_index_are_withheld(lab):
+    env, app, iid, _ = lab
+    index.reconcile(env.root, iid, apply=True)
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
+    assert index.restricted_summary(app, iid) is None
+    with pytest.raises(TwscrapeImportError):
+        index.reconcile(env.root, iid, apply=True)
+    record = next(
+        r for r in app.repository.list_evidence(iid) if r.endpoint == "Followers"
+    )
+    (env.evidence_dir / record.stored_path).write_bytes(b"changed test evidence")
+    with pytest.raises(PilotIsolationError):
+        index.reconcile(env.root, iid, apply=True)

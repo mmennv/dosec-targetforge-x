@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { MemberAvatar, MemberSummary, useMemberPreviews } from "./MemberDetails";
+import type { MemberCounts } from "../components/MembershipCoverage";
 import { EvidenceStatus } from "../components/EvidenceStatus";
 import { EvidenceOrigin, PostMedia } from "../components/Media";
 import { parseSource, exact } from "../api/json";
@@ -15,6 +16,7 @@ export interface Section {
   count: number | null;
   unit: string;
   sample_size?: number | null;
+  raw_membership_counts?: MemberCounts;
   reported_total?: number | null;
   access?: {
     request?: {receipt: string; at: string; request_export: boolean} | null;
@@ -55,6 +57,7 @@ const title = (key: string) => ({
 } as Record<string,string>)[key] ?? key.split(".").pop()!.replaceAll("_", " ").replace(/^./, s => s.toUpperCase());
 
 function label(s: Section) {
+  if (s.raw_membership_counts && s.key.startsWith("data.")) return s.raw_membership_counts.normalized+" indexed";
   return s.count == null ? (s.status === "unavailable" ? "—" : "{ }") :
     String(s.count) + (s.unit === "pages" ? (s.count === 1 ? " page" : " pages") : "");
 }
@@ -109,11 +112,16 @@ export function Review({ section, id }: { section: Section; id: string }) {
           to={"?section=data." + name}>{title("data." + name)}</Link>)}
     </div>
     <div className="tf-sample">
-      <div><small>Stored sample</small><strong>{sample ?? "—"}</strong></div>
+      <div><small>{section.raw_membership_counts ? "Normalized members" : "Stored sample"}</small>
+        <strong>{section.raw_membership_counts?.normalized ?? sample ?? "—"}</strong></div>
       <div><small>Profile-reported total</small><strong>{section.reported_total ?? "Not reported"}</strong></div>
       <div><small>Inspection</small><strong>{stage}</strong></div>
       <div><small>Copy & download</small><strong>{access.export ? "Approved" : "Restricted"}</strong></div>
     </div>
+    {section.raw_membership_counts && <p className="tf-caption">
+      Raw appearances · {section.raw_membership_counts.appearances} · Original parsed rows · {sample ?? "—"} · Coverage · {section.raw_membership_counts.coverage}.
+      The private index does not expand access to the original table.
+    </p>}
     <p className="tf-caption">Snapshot only · {direction === "following" ? "@" + access.scope.target + " → member" :
       "member → @" + access.scope.target}. Each list is a sample. Membership may overlap.</p>
     {access.inspect && <div className="tf-links">

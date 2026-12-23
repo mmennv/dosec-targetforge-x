@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { GraphDocument } from "../api/types";
+import { MembershipCoverage, type MembershipSummary } from "../components/MembershipCoverage";
 import { DatasetRows } from "../components/DatasetRows";
 import { GraphView } from "../components/GraphView";
 import { Card, Chip, EmptyState, ErrorBox, Loading, MetricCard, SectionTitle, StatusPill } from "../components/ui";
@@ -28,6 +29,7 @@ export function NetworkIntelligence() {
     let cancelled = false;
     setLoading(true);
     setGraph(null);
+    setNetwork(null);
     setComparison(null);
     setTab("content");
     setError(null);
@@ -72,6 +74,8 @@ export function NetworkIntelligence() {
     };
   }, [investigationId, mode]);
 
+  const members = network?.investigation_id === investigationId
+    ? network?.restricted_membership_summary as MembershipSummary | null : null;
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} />;
 
@@ -167,6 +171,7 @@ export function NetworkIntelligence() {
 
       {tab === "follow" && (
         <>
+          {members && <MembershipCoverage summary={members}/>}
           <Card title="Live collection status">
             <div className="flex items-center gap-2">
               <StatusPill status="BLOCKED" />
@@ -201,7 +206,7 @@ export function NetworkIntelligence() {
                 );
               })}
             </div>
-          ) : (
+          ) : members ? null : (
             <EmptyState
               title="No separate follow snapshots"
               note="Verified member samples appear in Sample observations when available. Profile totals cannot identify members."

@@ -77,3 +77,19 @@ test("member previews require a separate opt-in even when gallery previews are e
   assert.match(missing,/No biography recorded/);
   assert.doesNotMatch(missing,/Member profile metrics/);
 });
+
+test("membership coverage keeps parsed, normalized and reported counts separate", async () => {
+  const { MembershipCoverage } = await vite.ssrLoadModule("/src/components/MembershipCoverage.tsx");
+  const counts={normalized:7,parsed:2,appearances:8,reported_total:null,coverage:"partial"};
+  const summary={datasets:{followers:counts},unique_accounts:7,observations:8,directed_edges:7,incoming:7,outgoing:0};
+  const html=renderToStaticMarkup(h(MembershipCoverage,{summary}));
+  for (const label of ["Unique members","8 raw appearances","Directed follows","Normalized members","Not reported","Partial"])
+    assert.ok(html.includes(label),label);
+  const section={key:"data.followers",sample_size:2,raw_membership_counts:counts,access:{
+    stage:"documents",inspect:false,export:false,missing:[],required_fields:[],scope:{target:"local",dataset:"followers"}}};
+  const restricted=renderToStaticMarkup(h(MemoryRouter,null,h(Review,{section,id:"inv_test"})));
+  assert.match(restricted,/Normalized members<\/small><strong>7/);
+  assert.match(restricted,/Original parsed rows · 2/);
+  assert.match(restricted,/Restricted member records/);
+  assert.doesNotMatch(restricted,/Open record|Load public previews|Download dataset JSON/);
+});

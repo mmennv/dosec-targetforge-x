@@ -53,6 +53,31 @@ TARGETFORGE_OFFLINE=1 .venv/bin/python -m targetforge_x.imports.dataset_review "
 
 The local audit directory records requests, operator confirmations and successful inspections and exports. Events contain the scope, action, timestamp, receipt references and decision fingerprint where applicable. No member records are logged. Approval depends on a trusted human verifying the external document. The software does not independently authenticate the reviewer or the issuer. The local log relies on OS file permissions. Revocation cannot recall already viewed information. Active member panels recheck when the window regains focus, at expiry and periodically. Close the view after use.
 
+## Offline membership reconciliation
+
+An imported twscrape aggregate can have more members in its retained response pages than in the parsed lists. The original importer uses `data.<list>` and withholds its rows when the direction lacks approval. Import replay intentionally returns the retained investigation. To index a restricted import in an existing isolated pilot, preview first and repeat with `--apply` to commit the private index.
+
+```sh
+TARGETFORGE_OFFLINE=1 .venv/bin/python -m targetforge_x.imports.raw_memberships --pilot "$PILOT" --investigation "$IID"
+TARGETFORGE_OFFLINE=1 .venv/bin/python -m targetforge_x.imports.raw_memberships --pilot "$PILOT" --investigation "$IID" --apply
+```
+
+This command requires the original aggregate and three restricted response sections to match the target, import manifest, operation, stored evidence and declared raw digests. It reads existing local evidence only. New tables and the view are created in the pilot in one transaction. A matching replay returns `unchanged`. A conflicting index is rejected. Protect this SQLite file and any backups as restricted evidence.
+
+| Source | Private index |
+| --- | --- |
+| Verified profile ID, raw profile ID | Subject of the observation |
+| Direct TimelineUser result with matching entry ID and decimal `rest_id` | Stable member ID scoped to the investigation in `restricted_member_accounts` |
+| `raw.followers`, `raw.verified_followers` | Member follows subject, preserving list membership separately |
+| `raw.following` | Subject follows member |
+| Source JSON pointer, aggregate and section evidence IDs, collection timestamp | One row per occurrence in `restricted_member_observations`. Collection time is not a follow start date |
+| `core.screen_name/name/created_at`, `profile_bio.description`, `location.location` | Username, display name, account creation date, biography and location per observation |
+| `avatar.image_url`, `banner.image_url` | Eligible retained URL strings only. No media requests |
+| `relationship_counts`, `tweet_counts`, `action_counts.favorites_count` | Follower, following, post, media and favourite counts |
+| `privacy.protected`, `verification.verified`, `is_blue_verified` | Independent flags. Missing values remain null |
+
+`restricted_member_edges` deduplicates ordered pairs within one investigation. The Explorer and Network Intelligence show aggregate coverage only after rechecking the index. The original parsed sample size, profile totals and normalized distinct members are separate measures. These limited observations cannot establish complete coverage. No approvals, export rules, historical runs or public graphs are changed.
+
 ## Local API
 
 All paths below are relative to `/api/v1/investigations/{investigation_id}/explorer`.

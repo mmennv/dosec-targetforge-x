@@ -194,6 +194,7 @@ class Application:
 
         if self.repository.get_investigation(investigation_id) is None:
             raise KeyError(investigation_id)
+        from .imports.raw_memberships import restricted_summary
         from .network.analytics import analyze, build_follow_graph, compare
         from .network.storage import NetworkStore
 
@@ -218,10 +219,16 @@ class Application:
                 comparison = compare(bundles[0], bundles[1])
             except ValueError as exc:
                 comparison = {"unavailable": str(exc)}
+        report = self.report(investigation_id)
+        collection = report["collection"]
+        summary = None
+        if report["evidence_integrity"]["status"] == "VERIFIED":
+            summary = restricted_summary(self, investigation_id)
         return {
             "investigation_id": investigation_id,
             "has_snapshots": bool(snapshots),
-            "sample_graph": (collection := self.report(investigation_id)["collection"]).get("sample_graph"),
+            "restricted_membership_summary": summary,
+            "sample_graph": collection.get("sample_graph"),
             "datasets": [d for d in collection["datasets"] if d["dataset"] in
                          ("followers", "following", "verified_followers")],
             "snapshots": snapshots,
