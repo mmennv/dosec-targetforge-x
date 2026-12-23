@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Card, EmptyState, ErrorBox, KV, Loading, Timestamp } from "../components/ui";
 
@@ -8,6 +8,11 @@ interface AccountRow {
   username?: string | null;
   display_name?: string | null;
   bio?: string | null;
+  created_at?: string;
+  location?: string;
+  website?: string;
+  profile_image_url?: string;
+  banner_url?: string;
   verified?: boolean | null;
   protected?: boolean | null;
   provider?: string | null;
@@ -57,6 +62,11 @@ export function Profile() {
           nothing is silently overwritten.
         </p>
       </header>
+      {body?.report_status === "IMPORTED" && <div className="tf-links">
+        <Link to="../explorer?section=data.profile">All original profile fields</Link>
+        <Link to="../explorer?section=data.about">Extended About</Link>
+        <Link to="../explorer?section=reported_totals">Reported totals vs collected samples</Link>
+      </div>}
       {((body?.about as Record<string, unknown>[]) ?? []).map(info => (
         <Card key={String(info.id)} title="About this account" subtitle="Provider observations for this account ID">
           {Object.entries(info).filter(([, value]) => value != null).map(([key, value]) =>
@@ -98,11 +108,17 @@ export function Profile() {
                 <KV label="Provider">{String(account.provider ?? "—")}</KV>
                 <KV label="Collected"><Timestamp value={String(account.collected_at ?? "")} /></KV>
                 <KV label="Profile URL">{String(account.source_url ?? "—")}</KV>
+                <KV label="Created"><Timestamp value={account.created_at ?? ""}/></KV>
+                <KV label="Location">{account.location ?? "—"}</KV>
+                <KV label="Website">{account.website ?? "—"}</KV>
+                <KV label="Profile picture URL">{account.profile_image_url ?? "—"}</KV>
+                <KV label="Banner URL">{account.banner_url ?? "—"}</KV>
                 <KV label="Bio">{String(account.bio ?? "—")}</KV>
                 <KV label="Evidence record">
                   <span className="font-mono text-xs">{String(account.evidence_id ?? "—")}</span>
                 </KV>
               </dl>
+              <p className="mt-3 text-xs">Profile-reported statistics at collection time · external images are not fetched offline</p>
               <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-4">
                 {Object.entries(metrics).map(([key, value]) => (
                   <div key={key} className="rounded-md px-3 py-2"

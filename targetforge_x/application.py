@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from threading import Lock
 from collections import Counter
@@ -159,21 +158,24 @@ class Application:
             return {}
         return build_dataset_exports(report, import_manifest=self.import_manifest(iid))
 
+    def import_has_network_rows(self, iid):
+        from .imports.twscrape_import import NETWORK_DATASETS
+        inv = self.repository.get_investigation(iid)
+        return bool(inv and inv.status.value == "IMPORTED" and any(
+            d.get("items") for run in self.repository.list_collection_runs(iid)
+            for d in run.datasets if d["dataset"] in NETWORK_DATASETS
+        ))
+
     def evidence_download_allowed(self, iid, eid):
-        from .imports.twscrape_import import load_network_authorization, network_authorized
+        from .imports.twscrape_import import NETWORK_DATASETS
         record = self.repository.get_evidence(iid, eid)
         if not record or not self.evidence.verify(record).valid:
             return False, "Evidence verification failed"
         meta = record.request_metadata
-        if not meta.get("restricted"):
-            return True, ""
-        direction = meta.get("dataset")
-        if direction != "source_artifact":
-            review = load_network_authorization(os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION"))
-            subject = self.repository.get_investigation(iid)
-            if network_authorized(review, subject.target_username, direction):
-                return True, ""
-        return False, "Restricted source material"
+        if meta.get("restricted") or (meta.get("import_source_sha256")
+                                      and meta.get("dataset") in NETWORK_DATASETS):
+            return False, "Restricted source material. Use reviewed per-dataset exports."
+        return True, ""
 
     @property
     def imports(self):

@@ -26,6 +26,7 @@ def forbid_real_network(monkeypatch):
     monkeypatch.setenv("TARGETFORGE_OFFLINE", "1")
     monkeypatch.delenv("TARGETFORGE_TWSCRAPE_POLICY", raising=False)
     monkeypatch.delenv("TARGETFORGE_NETWORK_AUTHORIZATION", raising=False)
+    monkeypatch.delenv("TARGETFORGE_DATASET_REVIEWS", raising=False)
     monkeypatch.setattr(socket.socket, "connect", _forbidden_network)
     monkeypatch.setattr(socket.socket, "connect_ex", _forbidden_network)
     monkeypatch.setattr(socket, "create_connection", _forbidden_network)

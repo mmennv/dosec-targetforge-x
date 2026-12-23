@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { DatasetRows } from "../components/DatasetRows";
 import { api } from "../api/client";
 import {
@@ -204,6 +204,7 @@ export function Posts() {
                     (value): value is string => typeof value === "string" && value.length > 0,
                   )} limit={2} />
                 </div>
+                <Link className="text-xs" to={"../explorer?section=normalized.posts&record=" + post.post_id}>Inspect source appearances →</Link>
                 <details className="mt-2">
                   <summary className="cursor-pointer text-xs font-medium" style={{ color: "var(--color-muted)" }}>
                     Technical JSON

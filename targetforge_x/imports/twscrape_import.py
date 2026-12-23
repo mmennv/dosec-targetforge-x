@@ -1361,16 +1361,20 @@ def import_twscrape_aggregate(
         raise TwscrapeImportError(f"Import source is not valid JSON: {exc}") from exc
     if not isinstance(document, dict):
         raise TwscrapeImportError("Import source must be a JSON object")
+    from .privacy import PRIVATE, SENSITIVE_TEXT
+
     def check_keys(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key.casefold() in {"ct0", "authorization", "cookie", "cookies", "auth_token", "password",
-                                      "api_key", "access_token", "set-cookie", "session_cookie"}:
+                if PRIVATE.search(re.sub("[^a-z0-9]", "", key.lower())) or SENSITIVE_TEXT.search(key):
                     raise TwscrapeImportError("Credential-bearing files cannot be imported")
                 check_keys(child)
         elif isinstance(value, list):
             for child in value:
                 check_keys(child)
+
+        elif isinstance(value, str) and SENSITIVE_TEXT.search(value):
+            raise TwscrapeImportError("Credential-bearing files cannot be imported")
 
     check_keys(document)
     validated = validate_artifact(document)

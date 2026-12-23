@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Card, EmptyState, ErrorBox, Loading, MetricCard, PrimaryButton, SectionTitle, SourceLinks, Timestamp } from "../components/ui";
 
@@ -152,7 +152,12 @@ export function Evidence() {
                     <SourceLinks urls={[record.source_url].filter(Boolean)} limit={1} />
                   </td>
                   <td className="py-1.5">
-                    {record.request_metadata?.restricted ? (
+                    {record.request_metadata?.import_source_sha256 ? (
+                      <Link to={"../explorer?section=" + (record.request_metadata.dataset === "source_artifact" ? "original" :
+                        record.request_metadata.dataset === "posts" ? "normalized.posts" : "raw." + record.request_metadata.dataset)}>
+                        Review in Explorer
+                      </Link>
+                    ) : record.request_metadata?.restricted ? (
                       <span className="text-xs" style={{ color: "var(--color-muted)" }}>
                         Authorization required
                       </span>

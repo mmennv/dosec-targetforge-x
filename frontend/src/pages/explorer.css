@@ -1,0 +1,52 @@
+.tf-explorer {font-size:13px; color:var(--color-body); max-width:1680px; margin:auto}
+.tf-heading,.tf-tools,.tf-links {display:flex; flex-wrap:wrap; gap:8px; align-items:center}
+.tf-heading {justify-content:space-between}
+.tf-explorer h1,.tf-content h2 {font-size:23px; color:var(--color-ink); font-weight:700; line-height:1.3}
+.tf-content h2 {font-size:19px;margin:3px 0 6px}
+.tf-explorer small,.tf-caption {color:var(--color-muted);font-size:12px}
+.tf-caption {margin:7px 0 14px;overflow-wrap:anywhere}
+.tf-heading small,.tf-content>small {color:var(--color-coral)}
+.tf-work {display:grid;grid-template-columns:221px minmax(0,1fr);gap:18px;align-items:start}
+.tf-work nav,.tf-content {border:1px solid var(--color-line-strong); border-radius:12px;background:var(--color-card);min-width:0}
+.tf-work nav {position:sticky;top:0;overflow:auto;max-height:calc(100vh - 125px);padding:6px}
+.tf-work nav h3 {font-size:10px;letter-spacing:1.7px;text-transform:uppercase;color:var(--color-muted);padding:12px 8px 6px}
+.tf-work nav a {font-size:12px;color:var(--color-body);display:flex;justify-content:space-between;padding:7px 8px;gap:5px;border-radius:6px}
+.tf-work nav a[aria-current] {color:var(--color-select-ink);background:var(--color-select)}
+.tf-work nav a small {color:var(--color-warn-ink);font-size:10px}
+.tf-work nav b {font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.tf-content {padding:18px;overflow-wrap:anywhere}
+.tf-content h3 {font-weight:650;font-size:15px;margin-right:auto}
+.tf-explorer button,.tf-action,.tf-explorer input,.tf-explorer select,.tf-links a {border:1px solid var(--color-line-strong);background:var(--color-card-alt);border-radius:6px;padding:6px 10px;font-size:12px}
+.tf-explorer button,.tf-explorer summary,.tf-explorer tbody tr {cursor:pointer}
+.tf-explorer button:disabled {opacity:.5;cursor:default}
+.tf-explorer input {min-width:150px; flex:1;max-width:300px}
+.tf-explorer .tf-action,.tf-explorer button[aria-pressed=true] {background:var(--color-accent);color:var(--color-coral-ink)}
+.tf-action {margin-left:auto}
+.tf-explorer button:hover,.tf-work nav a:hover,.tf-links a:hover,.tf-explorer tbody tr:hover {background:var(--color-line-strong)}
+.tf-tools {margin:12px 0}
+.tf-scroll {overflow:auto;max-height:358px;border:1px solid var(--color-line);border-radius:8px}
+.tf-explorer table {table-layout:fixed;width:100%;min-width:660px;text-align:left;font-size:12px}
+.tf-explorer thead {background:var(--color-canvas-deep);position:sticky;top:0;color:var(--color-muted)}
+.tf-explorer table button {border:0;background:none;padding:0}
+.tf-explorer th,.tf-explorer td {padding:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-bottom:1px solid var(--color-line)}
+.tf-explorer th:nth-child(1){width:6%}
+.tf-explorer th:nth-child(2){width:17%}
+.tf-explorer th:nth-child(3){width:31%}
+.tf-explorer th:nth-child(4){width:21%}
+.tf-explorer th:nth-child(5){width:12%}
+.tf-explorer tr[aria-selected=true] {background:var(--color-select);color:var(--color-select-ink)}
+.tf-explorer pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto;background:var(--color-canvas-deep);padding:14px;font-size:12px}
+.tf-record {margin-top:16px;border-top:1px solid var(--color-line-strong)}
+.tf-tree {font-size:12px;margin:10px 0;max-height:66vh;overflow:auto}
+.tf-tree .tf-tree {margin:0 0 0 10px; border-left:2px solid var(--color-line-strong);padding-left:10px;max-height:none}
+.tf-field,.tf-tree summary {padding:7px 3px;border-bottom:1px solid var(--color-line)}
+.tf-tree summary {color:var(--color-select-ink)}
+.tf-field {display:grid;grid-template-columns:minmax(95px,28%) 1fr;gap:12px;white-space:pre-wrap}
+.tf-field dt {font-family:var(--font-mono);color:var(--color-muted)}
+.tf-review {margin-top:12px;padding:16px;color:var(--color-warn-ink);background:#2c241a;border-radius:8px}
+.tf-review p {margin:10px 0}
+.tf-review button {margin:5px 8px 5px 0}
+.tf-bars a {display:grid;grid-template-columns:75px 1fr 80px;gap:12px;align-items:center;margin:12px 0}
+.tf-bars meter {width:100%}
+@media(max-width:1050px){.tf-work{grid-template-columns:1fr}.tf-work nav{position:static;max-height:220px;display:grid;grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.tf-work nav{display:block}.tf-content{padding:10px}}

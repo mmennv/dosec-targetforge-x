@@ -40,6 +40,14 @@ async function request<T>(
 }
 
 export const api = {
+  catalog: (id: string) => request<import("../pages/Explorer").Catalog>(
+    "/api/v1/investigations/" + id + "/explorer", {cache: "no-store"}),
+  sourceUrl: (id: string, section: string, download = false) =>
+    BASE + "/api/v1/investigations/" + id + "/explorer/" + encodeURIComponent(section)
+      + (download ? "?download=true" : ""),
+  requestReview: (id: string, direction: string) =>
+    request<{receipt: string}>("/api/v1/investigations/" + id + "/explorer/review/" + encodeURIComponent(direction),
+      { method: "POST" }),
   health: () => request<Record<string, unknown>>("/health"),
 
   capabilities: () =>

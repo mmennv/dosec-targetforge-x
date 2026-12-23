@@ -573,6 +573,21 @@ def build_report(
         )
 
     runs_dump = [_dump(run) for run in runs]
+    # Import-time permission does not grant ongoing inspection or export.
+    # The reviewed explorer reads from the sealed file, never from these rows.
+    if investigation.status == InvestigationStatus.IMPORTED:
+        from ..imports.twscrape_import import NETWORK_DATASETS
+
+        def public_rows(rows):
+            return [
+                {**item, "items": [], "status": "restricted", "stop_reason": "restricted",
+                 "collected_count": 0, "returned_count": 0}
+                if item["dataset"] in NETWORK_DATASETS else item for item in rows
+            ]
+
+        recorded_datasets = public_rows(recorded_datasets)
+        for run_row in runs_dump:
+            run_row["datasets"] = public_rows(run_row["datasets"])
     if evidence and not all_valid:
         for run_row in runs_dump:
             run_row["datasets"] = []

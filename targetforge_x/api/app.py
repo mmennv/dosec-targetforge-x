@@ -62,7 +62,9 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
             "Local investigation review never starts collection."
         ),
     )
+    from .explorer import router as explorer_router
     app.state.application = application or Application.build(**build_kwargs)
+    app.include_router(explorer_router)
 
     @app.get("/health")
     def health(request: Request) -> dict[str, Any]:
@@ -309,6 +311,12 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         allowed, reason = application.evidence_download_allowed(investigation_id, evidence_id)
         if not allowed:
             raise HTTPException(403, {"code": "restricted_evidence", "message": reason})
+        if record.request_metadata.get("import_source_sha256"):
+            import json
+            from ..imports.privacy import clean
+            payload = json.loads(application.evidence.read_bytes(record))
+            if clean(payload) != payload:
+                raise HTTPException(403, "Use the filtered source view in All Collected Data")
         path = application.evidence.resolve_path(record)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Evidence file is missing from disk")
@@ -368,6 +376,8 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Generated report artifact not found") from exc
+        if application.import_has_network_rows(investigation_id):
+            raise HTTPException(403, "Use the reviewed per-dataset export instead")
         lowered = path.name.lower()
         if lowered.endswith(".pdf"):
             media_type = "application/pdf"

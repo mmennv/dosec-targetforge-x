@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import cytoscape from "cytoscape";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GraphDocument } from "../api/types";
@@ -427,6 +428,7 @@ export function GraphView({
   const cyRef = useRef<cytoscape.Core | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [search, setSearch] = useState("");
+  const [hiddenEdges, setHiddenEdges] = useState<Set<string>>(new Set());
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
   const [stats, setStats] = useState({ shown: 0, total: 0, edges: 0, edgeTotal: 0 });
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -735,6 +737,7 @@ export function GraphView({
       cy.edges().forEach((edge) => {
         edge.style(
           "display",
+          !hiddenEdges.has(String(edge.data("type"))) &&
           edge.source().style("display") !== "none" && edge.target().style("display") !== "none"
             ? "element"
             : "none",
@@ -754,7 +757,7 @@ export function GraphView({
       });
     }
     return () => cancelAnimationFrame(rafId);
-  }, [search, hiddenTypes]);
+  }, [search, hiddenTypes, hiddenEdges, elements]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -919,11 +922,20 @@ export function GraphView({
           </div>
           <div className="flex flex-col gap-1.5">
             {allEdgeTypes.map((type) => (
-              <div key={type} className="flex items-center gap-1.5">
+              <label key={type} className="flex items-center gap-1.5">
+                <input type="checkbox" checked={!hiddenEdges.has(type)} aria-label={"Show " + type}
+                  onChange={() => {
+                    setSelection(null);
+                    setHiddenEdges(old => {
+                      const next = new Set(old);
+                      if (next.has(type)) next.delete(type); else next.add(type);
+                      return next;
+                    });
+                  }} />
                 <span className="inline-block h-0.5 w-3"
                   style={{ background: EDGE_COLORS[type] ?? "#8f9bb3" }} />
                 <span style={{ color: "var(--color-body)" }}>{EDGE_LABELS[type] ?? type}</span>
-              </div>
+              </label>
             ))}
           </div>
         </div>
@@ -999,7 +1011,11 @@ export function GraphView({
                 Evidence records
               </dt>
               <dd className="break-all font-mono text-xs">
-                {selection.evidenceIds.length > 0 ? selection.evidenceIds.join(", ") : "—"}
+                {selection.evidenceIds.length ? selection.evidenceIds.map(id =>
+                  <Link key={id} className="mr-2" to={"../explorer?section=normalized.evidence&record=" + encodeURIComponent(id)}>{id}</Link>) : "—"}
+                {Boolean(selection.properties.source_post_id || selection.type === "post") &&
+                  <Link className="block mt-2" to={"../explorer?section=normalized.posts&record=" +
+                    encodeURIComponent(String(selection.properties.source_post_id ?? selection.id.split(":").pop()))}>Inspect source post →</Link>}
               </dd>
             </div>
             <div>

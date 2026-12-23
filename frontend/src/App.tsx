@@ -9,6 +9,7 @@ import { Posts } from "./pages/Posts";
 import { Conversations } from "./pages/Conversations";
 import { NetworkIntelligence } from "./pages/NetworkIntelligence";
 import { Evidence } from "./pages/Evidence";
+import { Explorer } from "./pages/Explorer";
 import { Reports } from "./pages/Reports";
 
 export default function App() {
@@ -20,6 +21,7 @@ export default function App() {
         <Route path="/providers" element={<ProviderManagement />} />
         <Route path="/investigations/:investigationId">
           <Route index element={<Navigate to="detail" replace />} />
+          <Route path="explorer" element={<Explorer />} />
           <Route path="detail" element={<InvestigationDetail />} />
           <Route path="profile" element={<Profile />} />
           <Route path="posts" element={<Posts />} />

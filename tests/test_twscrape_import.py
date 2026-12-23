@@ -481,7 +481,9 @@ def test_restricted_datasets_release_with_authorization(tmp_path):
     authorization = {"smoketest": {"followers": True}}
     result = do_import(app, build_artifact(), authorization=authorization)
     report = app.report(result["investigation_id"])
-    datasets = {d["dataset"]: d for d in report["collection"]["datasets"]}
+    assert not next(d for d in report["collection"]["datasets"] if d["dataset"] == "followers")["items"]
+    run = app.repository.list_collection_runs(result["investigation_id"])[0]
+    datasets = {d["dataset"]: d for d in run.datasets}
     assert datasets["followers"]["status"] == "completed"
     assert [item["username"] for item in datasets["followers"]["items"]] == [
         "follower1"
@@ -596,7 +598,7 @@ def test_import_api_and_gating(tmp_path):
     assert report.json()["report_status"] == "IMPORTED"
 
 
-def test_evidence_gating_released_by_authorization_file(tmp_path, monkeypatch):
+def test_raw_evidence_stays_private_despite_legacy_inspection_scope(tmp_path, monkeypatch):
     app = make_app(tmp_path)
     result = do_import(app, build_artifact())
     investigation_id = result["investigation_id"]
@@ -618,7 +620,7 @@ def test_evidence_gating_released_by_authorization_file(tmp_path, monkeypatch):
     allowed, reason = app.evidence_download_allowed(
         investigation_id, record.evidence_id
     )
-    assert allowed is True and reason == ""
+    assert not allowed and "Restricted" in reason
 
 
 def test_replay_via_api_returns_existing_investigation(tmp_path):

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { DatasetExportRow, DatasetSummary, ImportManifest, Report } from "../api/types";
 import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, PrimaryButton, SecondaryButton, SectionTitle, StatusPill, Timestamp } from "../components/ui";
@@ -171,6 +171,7 @@ export function InvestigationDetail() {
           </p>
         </header>
         <div className="flex items-center gap-2">
+          <Link className="rounded-md bg-select px-3 py-2 text-sm" to="../explorer">All Collected Data →</Link>
           <StatusPill status={status} />
           <StatusPill status={integrity.status} />
         </div>
@@ -253,7 +254,7 @@ export function InvestigationDetail() {
               <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
                 {Object.entries(rawCounts).map(([name, count]) => (
                   <div key={name} className="flex justify-between gap-2">
-                    <dt>{name.replaceAll("_", " ")}</dt>
+                    <dt><Link to={"../explorer?section=data." + name}>{name.replaceAll("_", " ")}</Link></dt>
                     <dd>{count}{restricted.includes(name) && " · members restricted"}</dd>
                   </div>
                 ))}
