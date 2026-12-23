@@ -13,6 +13,8 @@ const vite = await createServer({
   oxc: { jsx: { runtime: "automatic" } },
 });
 after(() => vite.close());
+const { MediaContext } = await vite.ssrLoadModule("/src/components/Media.tsx");
+const { MemberAvatar, MemberSummary } = await vite.ssrLoadModule("/src/pages/MemberDetails.tsx");
 const { Records, Review } = await vite.ssrLoadModule("/src/pages/Explorer.tsx");
 
 for (const direction of ["followers","following","verified_followers"]) {
@@ -25,6 +27,8 @@ for (const direction of ["followers","following","verified_followers"]) {
     const section = {key:"data."+direction, sample_size:13, access};
     const payload = Array.from({length:13},(_,i) => ({
       username:"user"+i, displayname:"Test member "+i, rawDescription:"تجربة", created:"2026-01-02",
+      protected:false, profileImageUrl:"https://pbs.twimg.com/profile_images/123/test.jpg",
+      followersCount:0, friendsCount:44, statusesCount:17, mediaCount:5,
       location:"Sample location", id_str:"9007199254740993123",
     }));
     const render = component => renderToStaticMarkup(h(MemoryRouter,null,
@@ -32,13 +36,20 @@ for (const direction of ["followers","following","verified_followers"]) {
     assert.match(render(Review), new RegExp("/review/"+direction+"/"+receipt));
     assert.match(render(Review),/Awaiting documents/);
     assert.equal(render(Records),"");
+    assert.match(render(Review),/Document viewing rights/);
+    assert.doesNotMatch(render(Review),/Load public previews|Test member|<img /);
     access.inspect=true;
     access.stage="verified";
     const view=render(Records);
     for (const field of ["user0","Test member 0","9007199254740993123","تجربة","Sample location",
       "2026-01-02","Search all fields","aria-sort","Page 1 / 2","Open record 12",">JSON<"])
       assert.ok(view.includes(field),field);
-    assert.doesNotMatch(view,/Open record 13|Copy record JSON|Download dataset JSON/);
+    assert.doesNotMatch(view,/Open record 13|Copy record JSON|Download dataset JSON|<img /);
+    assert.match(view,/Offline · metadata only/);
+    assert.match(view,/Member profile metrics/);
+    assert.match(view,/Load public previews/);
+    assert.match(view,/Followers<\/dt><dd>0<\/dd>/);
+    assert.match(view,/Following<\/dt><dd>44<\/dd>/);
     access.export=true;
     assert.match(render(Records),/Download dataset JSON/);
     assert.match(render(Records),/Copy record JSON/);
@@ -47,3 +58,20 @@ for (const direction of ["followers","following","verified_followers"]) {
     assert.equal(render(Records),"");
   });
 }
+
+test("member previews require a separate opt-in even when gallery previews are enabled", () => {
+  const row = {displayname:"Example", protected:false,profileImageUrl:"https://pbs.twimg.com/profile_images/123/test.jpg"};
+  const render = (profile,src) => renderToStaticMarkup(h(MediaContext.Provider,
+    {value:{online:true}}, h(MemberAvatar,{row:profile,src})));
+  assert.doesNotMatch(render(row),/<img /);
+  const image=render(row,row.profileImageUrl);
+  assert.match(image,/no-referrer/);
+  assert.match(image,/anonymous/);
+  assert.match(image,/<img /);
+  assert.doesNotMatch(render({...row,protected:true},row.profileImageUrl),/<img /);
+  assert.doesNotMatch(render({...row,protected:undefined},row.profileImageUrl),/<img /);
+  const missing = renderToStaticMarkup(h(MemberSummary,{row}));
+  assert.match(missing,/Location unavailable/);
+  assert.match(missing,/No biography recorded/);
+  assert.doesNotMatch(missing,/Member profile metrics/);
+});

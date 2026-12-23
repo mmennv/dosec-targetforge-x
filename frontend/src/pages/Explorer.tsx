@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { MemberAvatar, MemberSummary, useMemberPreviews } from "./MemberDetails";
 import { PostMedia } from "../components/Media";
 import { parseSource, exact } from "../api/json";
 import { api } from "../api/client";
@@ -117,8 +118,13 @@ export function Review({ section, id }: { section: Section; id: string }) {
       <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction}>{isRaw ? "Member table" : "Reviewed raw source"}</Link>
       <small>Access expires {access.expires_at}</small>
     </div>}
-    <div className={access.inspect ? "tf-approved" : "tf-review"}>
-      <h3>{access.inspect ? "Documented inspection" : "Restricted member records"}</h3>
+    <details key={String(access.inspect)} open={!access.inspect} className={access.inspect ? "tf-approved" : "tf-review"}>
+      <summary>{access.inspect ? "Review receipt and export options" : "Restricted member records"}</summary>
+      {!access.inspect && <ol className="tf-review-steps" aria-label="Local inspection review">
+        <li data-complete={!!receipt}>1 · {receipt ? "Request recorded" : "Request review"}</li>
+        <li data-complete={access.stage==="operator_verification"}>2 · {access.stage==="operator_verification" ? "Documents matched" : "Document viewing rights"}</li>
+        <li>3 · Operator verification</li>
+      </ol>}
       {!access.inspect && <p>{access.stage === "operator_verification"
         ? "A trusted operator must independently check the documented decision before you can view members."
         : receipt ? "Send the request file to the responsible reviewer. It contains the scope and receipt only. No member details are included."
@@ -160,7 +166,7 @@ export function Review({ section, id }: { section: Section; id: string }) {
         </>}
         <button onClick={() => window.location.reload()}>Recheck permissions</button>
       </div>
-    </div>
+    </details>
   </>;
 }
 
@@ -206,6 +212,7 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
   const [selected, setSelected] = useState(Array.isArray(payload) && Number.isInteger(requestedRow)
     && requestedRow >= 0 && requestedRow < payload.length ? requestedRow : 0);
   const member = !!section.access && section.key.startsWith("data.");
+  const previews = useMemberPreviews(id, section);
   const columns = member ? ["index", "handle", "display", "memberId", "bio", "location", "created"] as const :
     ["index", "author", "text", "id", "kind", "date"] as const;
   const headings = member ? ["#", "Username", "Name", "Account ID", "Biography", "Location", "Created"] :
@@ -229,11 +236,12 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
   const visible = filtered.slice(page*12, (page+1)*12);
   if (section.access && !section.access.inspect) return null;
   const current = visible.find(row => row.index === selected) ?? visible[0];
-  const memberships = current && menu.memberships[current.pid];
+  const memberships = !section.access && current && menu.memberships[current.pid];
   const options = [...new Set(rows.map(row => row.kind).filter(Boolean))].sort();
   const reset = () => { setPage(0); setSelected(-1); setNotice(""); };
   const isPost = section.key.startsWith("data.") && !!memberships;
   return <>
+    {member && previews.controls}
     <div className="tf-tools">
       {record && <Link to={"?section=" + section.key}>Show all records ×</Link>}
       {multi && <>
@@ -257,7 +265,10 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
           <td><button aria-label={"Open record " + (row.index+1)}>{row.index+1}</button></td>
           {columns.slice(1).map(key => <td key={key} dir="auto" title={String(row[key])}
             className={key === "memberId" || key === "id" ? "font-mono" : undefined}>
-            {key === "date" || key === "created" ? row[key].slice(0,10) || "—" : row[key] || "—"}
+            {member && key === "handle" ? <span className="tf-member-handle">
+              <MemberAvatar key={previews.urls?.[row.index] ?? "offline"} row={row.value as Row} src={previews.urls?.[row.index]} />
+              <span>{row.handle === "—" ? "—" : "@"+row.handle}</span>
+            </span> : key === "date" || key === "created" ? row[key].slice(0,10) || "—" : row[key] || "—"}
           </td>)}
         </tr>)}</tbody>
       </table>
@@ -284,10 +295,10 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
           }}>Copy record JSON</button>}
           <small role="status">{notice}</small>
         </div>
-        {member && <div className="tf-member-detail">
-          <strong dir="auto">{current.display}</strong>
-          <p dir="auto">{current.bio}</p><small>{current.location} · Created {current.created || "—"}</small>
-        </div>}
+        {member && <>
+          <MemberSummary key={previews.urls?.[current.index] ?? "offline"} row={current.value as Row} src={previews.urls?.[current.index]} />
+          <p className="tf-caption">Stored record {current.index+1} · {view === "JSON" ? "Original JSON" : "Source fields"} · Sensitive fields and nested lists are withheld.</p>
+        </>}
         {!member && current.text && <p dir="auto" className="whitespace-pre-wrap py-2">{current.text}</p>}
         {(isPost || section.key === "normalized.posts" || section.key === "normalized.media") &&
           <PostMedia key={current.pid} postId={current.pid}/>}
@@ -356,7 +367,7 @@ function Content({ id, section, menu }: {id: string; section: Section; menu: Cat
     {section.access && <Review section={section} id={id} />}
     {section.status === "unavailable" && <p>Unavailable in this investigation.</p>}
     {!closed && (error ? <ErrorBox error={error}/> : data === undefined ? <Loading /> :
-      <Records id={id} section={section} payload={data} menu={menu} />)}
+      <Records key={section.access?.decision_id} id={id} section={section} payload={data} menu={menu} />)}
   </div>;
 }
 

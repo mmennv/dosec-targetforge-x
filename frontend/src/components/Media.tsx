@@ -59,12 +59,18 @@ export function useMedia() {
 
 export function MediaSwitch() {
   const {online, enable} = useMedia();
+  return <PreviewSwitch online={online} enable={enable}/>;
+}
+
+export function PreviewSwitch({online, enable, scope="this investigation", busy=false}: {
+  online: boolean; enable: (value: boolean) => void; scope?: string; busy?: boolean;
+}) {
   return <div className="mg-switch">
-    <button type="button" aria-pressed={online} onClick={() => enable(!online)}>
-      {online ? "Switch to offline" : "Load public previews"}
+    <button type="button" disabled={busy} aria-pressed={online} onClick={() => enable(!online)}>
+      {busy ? "Checking permission…" : online ? "Switch to offline" : "Load public previews"}
     </button>
     <span><b>{online ? "Public previews enabled" : "Offline · metadata only"}</b>
-      {" · "}Loading media sends your IP to the public CDN for this investigation. No files are archived.</span>
+      {" · "}Loading media sends your IP to the public CDN for {scope}. No files are archived.</span>
   </div>;
 }
 
@@ -76,6 +82,12 @@ export function dateText(post?: Post) {
     {month:"short",day:"numeric",year:"numeric",timeZone:"UTC"}) : "No post date";
 }
 
+export function PublicImage({src, alt, report}: {src: string; alt: string; report: (value: Result) => void}) {
+  return <img src={src} alt={alt} referrerPolicy="no-referrer" crossOrigin="anonymous"
+    onLoad={e => report(e.currentTarget.naturalWidth > 0 ? "Loaded" : "Unavailable")}
+    onError={() => report("Unavailable")} />;
+}
+
 function Preview({item}: {item: Asset}) {
   const {online, mark, results} = useMedia();
   const result = results[item.key];
@@ -83,10 +95,8 @@ function Preview({item}: {item: Asset}) {
   const state = item.status !== "unchecked" ? item.status.replaceAll("_"," ") :
     !online ? "Offline" : !src ? "No thumbnail" : result ?? "Loading…";
   return <span className="mg-preview">
-    {src && result !== "Unavailable" && <img src={src} alt={kinds[item.kind]}
-      referrerPolicy="no-referrer" crossOrigin="anonymous"
-      onLoad={e => mark(item.key, e.currentTarget.naturalWidth > 0 ? "Loaded" : "Unavailable")}
-      onError={() => mark(item.key,"Unavailable")} />}
+    {src && result !== "Unavailable" && <PublicImage src={src} alt={kinds[item.kind]}
+      report={value => mark(item.key,value)} />}
     {state !== "Loaded" && <span className="mg-state">
       <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
         <rect x="2" y="3" width="20" height="18" rx="3"/><circle cx="8" cy="9" r="2"/>

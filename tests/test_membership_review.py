@@ -16,9 +16,12 @@ def test_receipt_and_review_scope(tmp_path, monkeypatch, direction, capsys):
     app = make_app(tmp_path)
     doc = build_artifact()
     doc["data"][direction][0]["displayname"] = "TEST MEMBER ONLY"
+    avatar = "https://pbs.twimg.com/profile_images/123/synthetic_normal.jpg"
+    doc["data"][direction][0]["profileImageUrl"] = avatar
     client, url = setup(app, doc)
     dataset = url + "/data." + direction
     raw = url + "/raw." + direction
+    previews = dataset + "?previews=true"
     request_url = url + "/review/" + direction
 
     def access():
@@ -51,6 +54,7 @@ def test_receipt_and_review_scope(tmp_path, monkeypatch, direction, capsys):
             )
     assert client.get(dataset).status_code == 403
     assert client.get(raw).status_code == 403
+    assert client.get(previews).status_code == 403
     decisions = tmp_path / "decisions.json"
     grants = tmp_path / "directions.json"
     monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(grants))
@@ -98,6 +102,21 @@ def test_receipt_and_review_scope(tmp_path, monkeypatch, direction, capsys):
     assert access()["stage"] == "verified"
     assert client.get(dataset).json()[0]["displayname"] == "TEST MEMBER ONLY"
     assert client.get(raw).status_code == 200
+    preview = client.get(previews)
+    assert preview.json() == {
+        "decision_id": access()["decision_id"],
+        "avatars": [avatar],
+    }
+    assert "no-store" in preview.headers["cache-control"]
+    assert client.get(previews + "&download=true").status_code == 403
+    assert client.get(raw + "?previews=true").status_code == 403
+    assert client.get(url + "/data.profile?previews=true").status_code == 403
+    events = [json.loads(p.read_bytes()) for p in root.glob("*.json")]
+    assert any(
+        e.get("section") == f"data.{direction}.previews" and e["action"] == "inspect"
+        for e in events
+    )
+    assert avatar not in json.dumps(events)
     for path in (dataset, raw):
         assert client.get(path + "?download=true").status_code == 403
     for other in NETWORK_DATASETS:
@@ -115,7 +134,28 @@ def test_receipt_and_review_scope(tmp_path, monkeypatch, direction, capsys):
         res = client.get(url.removesuffix("/explorer") + path)
         assert res.status_code == 200
         assert "TEST MEMBER ONLY" not in res.text
+        assert avatar not in res.text
     grants.write_text("{}")
     assert client.get(dataset).status_code == 403
     assert client.get(raw).status_code == 403
+    assert client.get(previews).status_code == 403
     assert all(record.valid for record in app.verify_evidence(url.split("/")[-2]))
+
+
+def test_member_images_are_scoped_to_public_unsigned_avatar_paths():
+    from targetforge_x.api.explorer import member_preview
+
+    image = "https://pbs.twimg.com/profile_images/123/avatar.jpg"
+    row = {"profileImageUrl": image, "protected": False}
+    assert member_preview(row) == image
+    for changes in (
+        {"protected": True},
+        {"protected": None},
+        {"placeholder_author": True},
+        {"profileImageUrl": image + "?Signature=private"},
+        {"profileImageUrl": "https://pbs.twimg.com/media/other.jpg"},
+        {"profileImageUrl": "https://example.org/profile_images/id.png"},
+    ):
+        assert member_preview({**row, **changes}) is None
+    assert member_preview({"profileImageUrl": image}) is None
+    assert member_preview(None) is None

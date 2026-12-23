@@ -7,6 +7,7 @@ import json
 import re
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from ..imports.dataset_review import (
     request_access,
@@ -271,9 +272,34 @@ def download_review_request(
     return packet
 
 
+def member_preview(row):
+    """Return a retained public profile image location. Never resolve a remote URL."""
+    from ..reporting.gallery import public_url
+
+    if (
+        not isinstance(row, dict)
+        or row.get("protected") is not False
+        or row.get("placeholder_author")
+    ):
+        return None
+    url = public_url(row.get("profileImageUrl") or row.get("profile_image_url_https"))
+    if url and url.startswith(
+        (
+            "https://pbs.twimg.com/profile_images/",
+            "https://abs.twimg.com/sticky/default_profile_images/",
+        )
+    ):
+        return url
+    return None
+
+
 @router.get("/{section}")
 def dataset(
-    investigation_id: str, section: str, request: Request, download: bool = False
+    investigation_id: str,
+    section: str,
+    request: Request,
+    download: bool = False,
+    previews: bool = False,
 ):
     app, report, doc, source = get_snapshot(request, investigation_id)
     menu, values = catalog(app, report, doc, source)
@@ -281,11 +307,29 @@ def dataset(
     if entry is None or entry["status"] == "unavailable":
         raise HTTPException(404, "Section not available")
     access = entry["access"]
+    if previews and (not access or not section.startswith("data.") or download):
+        raise HTTPException(403, "Previews require a reviewed member table.")
     if access:
         if not access["export" if download else "inspect"]:
             raise HTTPException(403, "Documented dataset permission required")
-        audit(app, access, "export" if download else "inspect", section)
+        audit(
+            app,
+            access,
+            "export" if download else "inspect",
+            section + ".previews" if previews else section,
+        )
     value = values[section]
+    if previews:
+        # Preserve row positions. No identifiers or preview URLs enter the shared gallery.
+        return JSONResponse(
+            {
+                "decision_id": access["decision_id"],
+                "avatars": [member_preview(row) for row in value]
+                if isinstance(value, list)
+                else [],
+            },
+            headers=HEADERS,
+        )
     # Composite views never include member lists. Each direction has its own reviewed route.
     if section in ("original", "raw"):
 

@@ -4,7 +4,15 @@ Open **All Collected Data** on an investigation. The `Collected` group preserves
 
 A source object is marked `{ }`. Only profile and about objects represent single records. Arrays under raw operations count response pages, not accounts or posts. Profile totals describe the account at observation time. Engagement counts do not identify who liked a post. A referenced post need not have been retrieved. Replies and mentions with a documented direction relative to the account form subsets of the graph.
 
-The server reads the source artifact from verified local evidence. Its SHA-256 applies to the retained file. The explorer serves filtered JSON projections. It removes viewer state, credentials and nested membership lists. Composite downloads omit network lists even when a separate direction is approved. Profile picture and banner addresses remain text when only remote URLs were retained. The explorer defaults to offline mode. Public previews require an explicit opt-in.
+The server reads the source artifact from verified local evidence. Its SHA-256 applies to the retained file. The explorer serves filtered JSON projections. It removes viewer state, credentials and nested membership lists. Composite downloads omit network lists even when a separate direction is approved. The original JSON view keeps image addresses as text. The explorer defaults to offline mode. Public previews require an explicit opt-in.
+
+## Stored member lists
+
+The inspection and export checks below are project safeguards. Import provenance establishes which sample was retained. It does not establish rights to display, redistribute or collect member data. The project cannot determine the underlying rights from an HTTP success or the existence of a source file.
+
+An approved list opens with initials and its own offline preview setting. Gallery preferences never opt a list into loading images. **Load public previews** rechecks the current inspection decision, records an inspection event and returns only retained public avatar locations in source order. Rendering them can send the browser IP to the public CDN. Protected profiles, uncertain visibility, placeholders, signed URLs and unsupported locations stay offline. Switching lists resets the preview choice. Member images do not enter the shared gallery.
+
+Select a row for account metadata and the filtered source JSON. Statistics in the detail card describe that member. The sample and total above the table describe the investigated account at observation time. Missing totals are unknown. Export requires its own reviewed decision.
 
 ## Review procedure
 
@@ -49,6 +57,7 @@ All paths below are relative to `/api/v1/investigations/{investigation_id}/explo
 | --- | --- | --- |
 | GET | base | Section keys, source identity, counts, access status and source row indices |
 | GET | `/{section}` | One permitted JSON section. Use the exact catalog key |
+| GET | `/data.{direction}?previews=true` | Inspection-only avatar locations for the current decision. Cannot be combined with download |
 | GET | `/{section}?download=true` | Filtered attachment after an export check |
 | GET | `/review/{direction}/{receipt}` | Download a scoped request without member records or a decision |
 | POST | `/review/{direction}` | Local request receipt only. Optional `request_export=true` requests export review |
