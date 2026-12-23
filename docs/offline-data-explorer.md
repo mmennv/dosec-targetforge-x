@@ -8,23 +8,34 @@ The server reads the source artifact from verified local evidence. Its SHA-256 a
 
 ## Review procedure
 
-This is a single-operator, loopback-only pilot. Anyone with access to the running server shares its active decisions. Restrict the computer, files and port to the authorized operator. Do not publish it as a multi-user service.
+This pilot runs on loopback for one trusted operator. The host account must protect the approval files, audit directory and server port. Anyone able to access this backend shares its current decisions. Do not publish the backend as a multi-user service.
 
-1. Select a restricted direction and choose **Request local review**. An exclusive new JSON receipt appears in `$TARGETFORGE_DATA_DIR/dataset-review/`. No approval is created or sent. Pass the receipt to the responsible reviewer through the project's existing review process.
-2. The reviewer must establish a documented basis for inspection of those stored records, scope and validity period. Review export separately. If this is unavailable leave the dataset closed.
-3. A trusted operator maintains both server-side documents, outside the repository and reports. The existing `TARGETFORGE_NETWORK_AUTHORIZATION` file maps each reviewed target handle to explicit boolean scopes per direction. The additional `TARGETFORGE_DATASET_REVIEWS` file is a JSON array of decisions. Each decision must contain all the fields below. Do not use the request receipt as a decision.
-4. Configure both paths in the backend environment. Restart the local backend if the environment changes. Click **Recheck permissions** after a decision changes. On every access the server re-reads the operator files. An absent, ambiguous, malformed, expired or mismatched decision denies access.
-5. Inspect the local audit receipts. They contain the scope, event time, action, receipt ID and a decision fingerprint for successful access. Receipts contain no member records. These local files rely on OS access controls. They are not a signed external ledger.
+1. In **All Collected Data** select **Followers**, **Following** or **Verified followers**. Compare the stored sample with the reported total. A missing total remains unknown. Use **Request local review** for inspection. Select **Request export too** only when also requesting copy and download. The browser creates a local receipt in `$TARGETFORGE_DATA_DIR/dataset-review/`. No records are included and no request is sent externally.
+2. Give the receipt to the responsible reviewer. The reviewer must establish the actual basis for inspecting that specific stored sample and document a decision. An import, a collection authorization, a receipt alone or an unverified decision cannot release members. Review export separately.
+3. The operator configures **both** external files below. They are trusted server-side records outside the repository and reports. The browser cannot submit grants. Keep the scope closed if the documentation is unavailable.
+4. A trusted operator checks the original document, reviewer, target, direction, source SHA-256, validity interval and each permission independently. In the backend environment with the same isolated data directory, run the terminal command below for that receipt. Confirm only after checking the decision against the document. This action records a fingerprint of an existing decision. It cannot create that decision or authorize an X request.
+5. Use **Recheck permissions**. If the backend environment paths change, restart the local backend with the same paths. The contents are checked again on each request. Changing a decision requires another verification. Remove the decision or the target scope to revoke it. A new export request requires an export-capable receipt and its own reviewed decision.
 
-| Decision field | Meaning |
+### Operator files and confirmation
+
+`TARGETFORGE_NETWORK_AUTHORIZATION` points to a JSON object mapping target handles without the leading @ to boolean permissions keyed by direction. Only an explicit true for the requested direction qualifies. `TARGETFORGE_DATASET_REVIEWS` points to a JSON array of documented decisions. The server requires exactly one matching decision for the scope. An invalid or ambiguous decision is refused.
+
+| Decision field | Required value |
 | --- | --- |
-| `investigation_id`, `source_sha256`, `target`, `dataset` | Must exactly match the review request, including the direction |
-| `reviewer`, `document_ref` | Nonempty reviewer identity and reference to actual approval documentation |
-| `approved_at`, `expires_at` | Timezone-aware ISO 8601 timestamps bounding the approval |
-| `inspect` | Explicit boolean permission to view that direction |
-| `export` | Separate boolean permission for application copy and download actions, also requires inspection |
+| `investigation_id`, `source_sha256`, `target`, `dataset` | Exact fields from this request, including the specific list |
+| `receipt` | ID of the local review request for that scope |
+| `reviewer`, `document_ref` | Reviewer identity and reference to the actual approval document |
+| `approved_at`, `expires_at` | Timezone-aware ISO 8601 values with the current time inside the interval |
+| `inspect` | Explicit boolean true for an approved inspection |
+| `export` | Explicit boolean decision for copy and download. A view-only request cannot be upgraded by editing the decision |
 
-A review never authorizes a new collection or grants provider access. Offline import alone does not authorize review. Neither requests nor evidence uploads can submit approval decisions. The app does not authenticate the external document itself. The operator must verify it. Users able to inspect records can still manually reproduce visible data. Revocation cannot recall material already seen. Close the view after use.
+From the repository root in the isolated offline environment with both document paths and `TARGETFORGE_DATA_DIR` configured, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable.
+
+```zsh
+TARGETFORGE_OFFLINE=1 .venv/bin/python -m targetforge_x.imports.dataset_review "$RECEIPT_ID"
+```
+
+The local audit directory records requests, operator confirmations and successful inspections and exports. Events contain the scope, action, timestamp, receipt references and decision fingerprint where applicable. No member records are logged. Approval depends on a trusted human verifying the external document. The software does not independently authenticate the reviewer or the issuer. The local log relies on OS file permissions. Revocation cannot recall already viewed information. Active member panels recheck when the window regains focus, at expiry and periodically. Close the view after use.
 
 ## Local API
 
@@ -35,6 +46,6 @@ All paths below are relative to `/api/v1/investigations/{investigation_id}/explo
 | GET | base | Section keys, source identity, counts, access status and source row indices |
 | GET | `/{section}` | One permitted JSON section. Use the exact catalog key |
 | GET | `/{section}?download=true` | Filtered attachment after an export check |
-| POST | `/review/{direction}` | Local request receipt only |
+| POST | `/review/{direction}` | Local request receipt only. Optional `request_export=true` requests export review |
 
 Raw membership evidence and the aggregate file cannot be downloaded through the generic evidence route. Older imports with stored approved membership rows must use the filtered routes instead of archived mixed payloads. Unrelated historical investigations retain their verified normalized views. No source artifact is synthesized when one is missing.

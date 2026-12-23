@@ -10,7 +10,13 @@ export interface Section {
   status: string;
   count: number | null;
   unit: string;
+  sample_size?: number | null;
+  reported_total?: number | null;
   access?: {
+    request?: {receipt: string; at: string; request_export: boolean} | null;
+    request_id?: string | null;
+    decision_id?: string | null;
+    required_fields: string[];
     inspect: boolean;
     export: boolean;
     expires_at?: string;
@@ -88,31 +94,86 @@ export function Tree({ value }: { value: unknown }) {
 }
 
 function Review({ section, id }: { section: Section; id: string }) {
-  const [message, setMessage] = useState("");
   const access = section.access!;
-  return <div className="tf-review">
-    <h3>{access.inspect ? "Reviewed sample" : "Restricted member records"}</h3>
-    <p>{section.count} {section.unit} retained · @{access.scope.target} · {access.scope.dataset}. A stored sample does not establish a complete list.</p>
-    {access.missing.map(reason => <p key={reason}>{reason}</p>)}
-    <p>Review covers this snapshot only. It never permits collection. An operator must verify the document and record the decision outside this dashboard.</p>
-    {!access.export && <button disabled={!!message} onClick={async () => {
-      setMessage("Recording…");
-      try {
-        const event = await api.requestReview(id, access.scope.dataset);
-        setMessage("Local request recorded · " + event.receipt + " · Share this receipt with the reviewer. No approval granted.");
-      } catch { setMessage("Review request could not be saved. Check offline storage."); }
-    }}>Request local review</button>}
-    <button onClick={() => window.location.reload()}>Recheck permissions</button>
-    {message && <p role="status">{message}</p>}
-  </div>;
+  const [receipt, setReceipt] = useState(access.request);
+  const [pending, setPending] = useState(false);
+  const [includeExport, setIncludeExport] = useState(access.inspect);
+  const [error, setError] = useState("");
+  const direction = access.scope.dataset;
+  const isRaw = section.key.startsWith("raw.");
+  const sample = section.sample_size;
+  const stage = access.inspect ? "View approved" : receipt ? "Review requested" : "Restricted";
+  const alreadyRequested = receipt && receipt.request_export === includeExport &&
+    !access.inspect && !access.missing.some(reason => reason.includes("expired"));
+  async function send() {
+    setPending(true);
+    setError("");
+    try {
+      setReceipt(await api.requestReview(id, direction, includeExport));
+    } catch {
+      setError("Could not record the request. Check the isolated storage and offline setting.");
+    } finally { setPending(false); }
+  }
+  return <>
+    <div role="navigation" className="tf-links" aria-label="Relationship lists">
+      {["followers","following","verified_followers"].map(name =>
+        <Link key={name} aria-current={direction === name && !isRaw ? "page" : undefined}
+          to={"?section=data." + name}>{title("data." + name)}</Link>)}
+    </div>
+    <div className="tf-sample">
+      <div><small>Stored sample</small><strong>{sample ?? "—"}</strong></div>
+      <div><small>Profile-reported total</small><strong>{section.reported_total ?? "Not reported"}</strong></div>
+      <div><small>Inspection</small><strong>{stage}</strong></div>
+      <div><small>Copy & download</small><strong>{access.export ? "Approved" : "Restricted"}</strong></div>
+    </div>
+    <p className="tf-caption">Snapshot only · {direction === "following" ? "@" + access.scope.target + " → member" :
+      "member → @" + access.scope.target}. Each list is a sample. Membership may overlap.</p>
+    {access.inspect && <div className="tf-links">
+      <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction}>{isRaw ? "Member table" : "Reviewed raw source"}</Link>
+      <small>Access expires {access.expires_at}</small>
+    </div>}
+    <div className={access.inspect ? "tf-approved" : "tf-review"}>
+      <h3>{access.inspect ? "Documented inspection" : "Restricted member records"}</h3>
+      {!access.inspect && <p>No member details are visible. A request stays local until you share the receipt with the reviewer.</p>}
+      <ul>{access.missing.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      <details>
+        <summary>Review scope and required documentation</summary>
+        <Tree value={access.scope} />
+        <p>Required decision fields · {access.required_fields.join(", ")}</p>
+        <p>A trusted operator checks the external document, confirms its scope and records verification in the local terminal. This never permits new collection.</p>
+      </details>
+      {receipt && <p role="status" className="tf-receipt">
+        {receipt.receipt === access.request_id ? "Verified receipt" : "Local request"} · {receipt.request_export ? "View and export" : "View only"}
+        <code>{receipt.receipt}</code><small>{receipt.at}</small>
+      </p>}
+      {error && <p role="alert">{error}</p>}
+      <div className="tf-tools">
+        {!access.export && <>
+          {!access.inspect && <label><input type="checkbox" checked={includeExport}
+            onChange={e => setIncludeExport(e.target.checked)} /> Request export too</label>}
+          <button disabled={pending || !!alreadyRequested} onClick={send}>
+            {pending ? "Recording…" : alreadyRequested ? "Request recorded" :
+              access.inspect ? "Request export review" : "Request local review"}
+          </button>
+        </>}
+        <button onClick={() => window.location.reload()}>Recheck permissions</button>
+      </div>
+    </div>
+  </>;
 }
 
-function describe(value: unknown, index: number) {
+function describe(value: unknown, index: number, member: boolean) {
   const x = (value ?? {}) as Row;
   const user = (x.user ?? {}) as Row;
   const pid = x.post_id ?? x.id_str ?? x.id ?? x.tweet_id ?? x.source_post_id;
   return {
-    index, value, pid: String(pid ?? ""),
+    index, value, pid: String(member ? "" : pid ?? ""),
+    memberId: String(x.id_str ?? x.id ?? x.account_id ?? "—"),
+    handle: String(x.username ?? x.screen_name ?? "—"),
+    display: String(x.displayname ?? x.display_name ?? x.name ?? "—"),
+    bio: String(x.rawDescription ?? x.description ?? x.bio ?? "—"),
+    location: String(x.location ?? "—"),
+    created: String(x.created ?? x.created_at ?? ""),
     id: String(x.interaction_id ?? pid ?? x.account_id ?? x.evidence_id ?? index + 1),
     author: String(x.author_username ?? user.username ?? x.username ?? x.source_entity ?? x.endpoint ?? "—"),
     text: String(x.rawContent ?? x.text ?? x.displayname ?? x.display_name ?? x.reason ?? x.target_entity ?? x.type ?? x.source_url ?? ""),
@@ -142,14 +203,20 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
   const requestedRow = Number(params.get("row") ?? 0);
   const [selected, setSelected] = useState(Array.isArray(payload) && Number.isInteger(requestedRow)
     && requestedRow >= 0 && requestedRow < payload.length ? requestedRow : 0);
-  const [sort, setSort] = useState<"index" | "author" | "id" | "date" | "kind" | "text">("index");
+  const member = !!section.access && section.key.startsWith("data.");
+  const columns = member ? ["index", "handle", "display", "memberId", "bio", "location", "created"] as const :
+    ["index", "author", "text", "id", "kind", "date"] as const;
+  const headings = member ? ["#", "Username", "Name", "Account ID", "Biography", "Location", "Created"] :
+    ["#", "Account / source", "Content", "Identifier", "Category", "Date"];
+  const [sort, setSort] = useState<(typeof columns)[number]>("index");
   const [ascending, setAscending] = useState(true);
   const [page, setPage] = useState(Math.floor(Math.max(0,selected)/12) || 0);
   const [notice, setNotice] = useState("");
   const [view, setView] = useState("Fields");
   const multi = Array.isArray(payload);
   const canExport = !section.access || section.access.export;
-  const rows = useMemo(() => (Array.isArray(payload) ? payload : [payload]).map(describe), [payload]);
+  const rows = useMemo(() => (Array.isArray(payload) ? payload : [payload]).map((item, index) =>
+    describe(item, index, member)), [payload, member]);
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const order = new Intl.Collator(undefined, {numeric:true});
@@ -162,13 +229,12 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
   const memberships = current && menu.memberships[current.pid];
   const options = [...new Set(rows.map(row => row.kind).filter(Boolean))].sort();
   const reset = () => { setPage(0); setSelected(-1); setNotice(""); };
-  const columns = ["index","author","text","id","kind","date"] as const;
   const isPost = section.key.startsWith("data.") && !!memberships;
   return <>
     <div className="tf-tools">
       {record && <Link to={"?section=" + section.key}>Show all records ×</Link>}
       {multi && <>
-        <input type="search" aria-label="Search all fields" placeholder="Search all fields…" value={query}
+        <input type="search" aria-label="Search all fields" placeholder={member ? "Search username, ID, name or bio…" : "Search all fields…"} value={query}
           onChange={e => {setQuery(e.target.value); reset();}} />
         {!!options.length && <select aria-label="Filter category" value={kind} onChange={e => {setKind(e.target.value); reset();}}>
           <option value="">All categories</option>
@@ -178,16 +244,18 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
       </>}
       {canExport && <a className="tf-action" download href={api.sourceUrl(id, section.key, true)}>Download dataset JSON ↓</a>}
     </div>
-    {multi && !!visible.length && <div className="tf-scroll">
+    {multi && !!visible.length && <div className={member ? "tf-scroll tf-members" : "tf-scroll"}>
       <table><thead><tr>{columns.map((key,i) =>
-        <th key={key}><button onClick={() => {setSort(key); setAscending(sort === key ? !ascending : true); reset();}}>
-          {["#","Account / source","Content","Identifier","Category","Date"][i]}{sort === key ? ascending ? " ↑" : " ↓" : ""}
+        <th key={key} aria-sort={sort === key ? (ascending ? "ascending" : "descending") : "none"}><button onClick={() => {setSort(key); setAscending(sort === key ? !ascending : true); reset();}}>
+          {headings[i]}{sort === key ? ascending ? " ↑" : " ↓" : ""}
         </button></th>)}</tr></thead>
         <tbody>{visible.map(row => <tr key={row.index} aria-selected={row.index === current?.index}
           onClick={() => {setSelected(row.index);setNotice("");}}>
           <td><button aria-label={"Open record " + (row.index+1)}>{row.index+1}</button></td>
-          <td>{row.author}</td><td dir="auto">{row.text || "—"}</td><td className="font-mono">{row.id}</td>
-          <td>{row.kind}</td><td>{row.date.slice(0,10)}</td>
+          {columns.slice(1).map(key => <td key={key} dir="auto" title={String(row[key])}
+            className={key === "memberId" || key === "id" ? "font-mono" : undefined}>
+            {key === "date" || key === "created" ? row[key].slice(0,10) || "—" : row[key] || "—"}
+          </td>)}
         </tr>)}</tbody>
       </table>
     </div>}
@@ -199,7 +267,7 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
     {!current ? <p className="p-5">{!rows.length ? "Empty section · no records returned." : "No matching records."}</p> :
       <article className="tf-record" key={current.index}>
         <div className="tf-tools">
-          <h3>{multi ? "Record " + (current.index+1) : title(section.key)}</h3>
+          <h3>{member ? current.handle + " · " + current.memberId : multi ? "Record " + (current.index+1) : title(section.key)}</h3>
           {["Fields", "JSON"].map(tab => <button key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}>{tab}</button>)}
           {canExport && <button onClick={async () => {
             try {
@@ -213,7 +281,11 @@ function Records({ payload, section, menu, id }: { payload: unknown; section: Se
           }}>Copy record JSON</button>}
           <small role="status">{notice}</small>
         </div>
-        {current.text && <p dir="auto" className="whitespace-pre-wrap py-2">{current.text}</p>}
+        {member && <div className="tf-member-detail">
+          <strong dir="auto">{current.display}</strong>
+          <p dir="auto">{current.bio}</p><small>{current.location} · Created {current.created || "—"}</small>
+        </div>}
+        {!member && current.text && <p dir="auto" className="whitespace-pre-wrap py-2">{current.text}</p>}
         {memberships && <div className="tf-links">
           <small>Source appearances · {memberships.length}</small>
           {memberships.map(([name, n]) => <Link key={name+n} to={"?section=data."+name+"&row="+n}>{name} [{n}]</Link>)}
@@ -241,7 +313,25 @@ function Content({ id, section, menu }: {id: string; section: Section; menu: Cat
         const value = parseSource(await response.text());
         if (!abort.signal.aborted) setData(value);
       }).catch(e => { if (!abort.signal.aborted) setError(e.message); });
-    return () => { abort.abort(); clearTimeout(timer); };
+    async function recheck() {
+      try {
+        const next = (await api.catalog(id)).sections.find(s => s.key === section.key);
+        if (next?.access?.inspect && next.access.decision_id === section.access?.decision_id) return;
+      } catch { /* Remove stale member details if the server cannot verify access. */ }
+      if (!abort.signal.aborted) {
+        abort.abort();
+        setData(undefined);
+        setError("Access changed. Recheck permissions before opening this list again.");
+      }
+    }
+    const interval = section.access?.inspect ? window.setInterval(recheck, 15000) : undefined;
+    if (section.access?.inspect) window.addEventListener("focus", recheck);
+    return () => {
+      abort.abort();
+      clearTimeout(timer);
+      clearInterval(interval);
+      window.removeEventListener("focus", recheck);
+    };
   }, [id,section,closed]);
   const original = !section.key.startsWith("normalized.");
   return <div className="tf-content">

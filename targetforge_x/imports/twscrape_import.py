@@ -26,9 +26,14 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Optional
 
+from .network_permissions import (
+    NETWORK_DATASETS,
+    TwscrapeImportError,
+    load_network_authorization as load_network_authorization,
+    network_authorized,
+)
 from ..evidence.hashing import canonical_json_bytes, sha256_bytes
 from ..models import Account, Media, Mention, Post, PostReference, utc_now
 from ..providers.base import (
@@ -44,7 +49,6 @@ IMPORT_SCHEMA_VERSION = "targetforge.twscrape_import.v1"
 SERIALIZATION_LABEL = "canonical-json"
 PARSER_LABEL = "twscrape-aggregate-import-v1"
 
-NETWORK_DATASETS = ("followers", "following", "verified_followers")
 
 POST_SECTIONS = (
     "tweets",
@@ -85,10 +89,6 @@ DATASET_NAMES = (
 )
 
 
-class TwscrapeImportError(ValueError):
-    """The artifact is malformed or its identity/provenance cannot be trusted."""
-
-
 def _parse_ts(value: Any) -> Optional[datetime]:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -106,54 +106,6 @@ def _decimal_id(value: Any) -> Optional[str]:
     if isinstance(value, str) and value.strip() and value.strip().isdigit():
         return value.strip()
     return None
-
-
-# ---------------------------------------------------------------------------
-# Network authorization (offline, scoped, explicit)
-# ---------------------------------------------------------------------------
-def load_network_authorization(path: str | Path | None) -> dict[str, dict[str, bool]]:
-    """Load a scoped network authorization document (no network, no secrets).
-
-    Expected shape: ``{"black1hp": {"followers": true, ...}}``.
-    """
-
-    if not path:
-        return {}
-    source = Path(path).expanduser().resolve()
-    try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise TwscrapeImportError(
-            f"Network authorization file could not be read: {exc}"
-        ) from exc
-    if not isinstance(payload, dict):
-        raise TwscrapeImportError("Network authorization must be a JSON object")
-    normalized: dict[str, dict[str, bool]] = {}
-    for username, scopes in payload.items():
-        if not isinstance(username, str) or not username.strip():
-            continue
-        if not isinstance(scopes, dict):
-            raise TwscrapeImportError("Network authorization scopes must be objects")
-        clean: dict[str, bool] = {}
-        for dataset, allowed in scopes.items():
-            if dataset not in NETWORK_DATASETS:
-                continue
-            if not isinstance(allowed, bool):
-                raise TwscrapeImportError(
-                    f"Network authorization for {dataset} must be a boolean"
-                )
-            clean[dataset] = allowed
-        normalized[username.casefold()] = clean
-    return normalized
-
-
-def network_authorized(
-    authorization: dict[str, dict[str, bool]] | None,
-    username: str,
-    dataset: str,
-) -> bool:
-    scopes = (authorization or {}).get((username or "").casefold(), {})
-    return scopes.get(dataset) is True
 
 
 # ---------------------------------------------------------------------------

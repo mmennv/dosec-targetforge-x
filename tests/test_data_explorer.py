@@ -60,8 +60,11 @@ def test_decisions_bind_to_source_and_do_not_inherit_collection_rights(
     app = make_app(tmp_path)
     client, url = setup(app)
     path = url + "/data.followers"
+    from targetforge_x.imports.dataset_review import confirm_document
+
     request = client.post(
-        url + "/review/followers", json={"inspect": True, "export": True}
+        url + "/review/followers?request_export=true",
+        json={"inspect": True, "export": True},
     )
     assert request.status_code == 202
     event = request.json()
@@ -84,18 +87,35 @@ def test_decisions_bind_to_source_and_do_not_inherit_collection_rights(
     assert client.get(path).status_code == 403
     scopes.write_text(json.dumps({"smoketest": {"followers": True, "following": True}}))
     monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(scopes))
+    assert client.get(path).status_code == 403
+    confirm_document(
+        app.settings.data_dir,
+        event["receipt"],
+        prompt=lambda _: "VERIFY " + event["receipt"],
+    )
     assert client.get(path).json()[0]["username"] == "follower1"
     assert client.get(url + "/raw.followers").status_code == 200
     assert client.get(path + "?download=1").status_code == 403
     assert client.get(url + "/data.following").status_code == 403
     assert "follower1" not in client.get(url + "/original?download=true").text
     decisions.write_text(json.dumps([dict(grant, export=True)]))
+    assert client.get(path + "?download=true").status_code == 403
+    confirm_document(
+        app.settings.data_dir,
+        event["receipt"],
+        prompt=lambda _: "VERIFY " + event["receipt"],
+    )
     assert client.get(path + "?download=true").json()[0]["username"] == "follower1"
     events = [
         json.loads(p.read_bytes())
         for p in (app.settings.data_dir / "dataset-review").glob("*.json")
     ]
-    assert {e["action"] for e in events} == {"inspect", "export", "review_requested"}
+    assert {e["action"] for e in events} == {
+        "inspect",
+        "export",
+        "review_requested",
+        "operator_verified",
+    }
     assert "follower1" not in json.dumps(events)
     for override in (
         {"source_sha256": "0" * 64},

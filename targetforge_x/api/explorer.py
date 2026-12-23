@@ -4,122 +4,34 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import uuid
-from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from ..config import PROJECT_ROOT
+from ..imports.dataset_review import request_access, review, root_for, write_event
 from ..evidence.manager import EvidenceIntegrityError
 from ..imports.twscrape_import import (
     NETWORK_DATASETS,
     POST_SECTIONS,
-    load_network_authorization,
-    network_authorized,
 )
 from ..imports.privacy import clean, private_section
-from ..offline import offline_mode
 
 router = APIRouter(prefix="/api/v1/investigations/{investigation_id}/explorer")
 HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 
 
-def stamp():
-    return datetime.now(timezone.utc)
-
-
-def review(scope):
-    """Two server-controlled checks. Neither a client nor the source can grant rights."""
-    missing = []
+def audit(app, access, action, section):
     try:
-        grants = load_network_authorization(
-            os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+        write_event(
+            root_for(app.settings.data_dir),
+            access["scope"],
+            action,
+            decision_id=access["decision_id"],
+            request_id=access["request_id"],
+            section=section,
         )
-    except (OSError, ValueError):
-        grants = {}
-    if not network_authorized(grants, scope["target"], scope["dataset"]):
-        missing.append(
-            "TARGETFORGE_NETWORK_AUTHORIZATION must cover this account and direction."
-        )
-    approved = None
-    try:
-        path = Path(os.environ["TARGETFORGE_DATASET_REVIEWS"]).expanduser()
-        if not path.is_file() or path.is_symlink():
-            raise ValueError
-        rows = json.loads(path.read_bytes())
-        if not isinstance(rows, list):
-            raise ValueError
-        matches = [
-            r
-            for r in rows
-            if isinstance(r, dict) and all(r.get(k) == v for k, v in scope.items())
-        ]
-        if len(matches) == 1:
-            grant = matches[0]
-            start, end = (
-                datetime.fromisoformat(grant[k]) for k in ("approved_at", "expires_at")
-            )
-            if (
-                grant.get("inspect") is True
-                and start <= stamp() < end
-                and all(
-                    isinstance(grant.get(k), str) and grant[k].strip()
-                    for k in ("reviewer", "document_ref")
-                )
-            ):
-                approved = grant
-    except (OSError, KeyError, ValueError, TypeError):
-        pass
-    if not approved:
-        missing.append(
-            "A current documented inspection decision in TARGETFORGE_DATASET_REVIEWS "
-            "must match this investigation, target, source SHA-256 and dataset."
-        )
-    inspect = not missing
-    export = inspect and approved.get("export") is True
-    if not export:
-        missing.append("Copy and download require separate export approval.")
-    return {
-        "inspect": inspect,
-        "export": export,
-        "missing": missing,
-        "scope": scope,
-        "expires_at": approved["expires_at"] if inspect else None,
-        "decision_id": hashlib.sha256(
-            json.dumps(approved, sort_keys=True).encode()
-        ).hexdigest()
-        if inspect
-        else None,
-    }
-
-
-def audit(app, access, action):
-    """One exclusive-create receipt per request or grant use. No payloads or secrets."""
-    root = app.settings.data_dir / "dataset-review"
-    if (
-        not offline_mode()
-        or root.resolve().is_relative_to(PROJECT_ROOT)
-        or root.is_symlink()
-    ):
-        raise HTTPException(403, "Review actions require isolated offline storage.")
-    receipt = uuid.uuid4().hex
-    event = dict(
-        access["scope"],
-        action=action,
-        receipt=receipt,
-        at=stamp().isoformat(),
-        decision_id=access["decision_id"],
-    )
-    try:
-        root.mkdir(mode=0o700, exist_ok=True)
-        with (root / (receipt + ".json")).open("x") as file:
-            json.dump(event, file)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise HTTPException(503, "Cannot record a local review receipt.") from exc
-    return event
 
 
 def get_snapshot(request, iid):
@@ -191,6 +103,13 @@ def catalog(app, report, doc, source):
     iid = report["investigation"]["investigation_id"]
     data = doc["data"] if doc else {}
     sections, values, memberships = [], {}, {}
+    decisions = {}
+    if doc:
+        decisions = {
+            key: review(app.settings.data_dir, scope_for(iid, report, source, key))
+            for key in NETWORK_DATASETS
+            if key in data or key in doc.get("raw", {})
+        }
     for section in POST_SECTIONS:
         for index, row in enumerate(data.get(section) or []):
             if isinstance(row, dict) and (pid := row.get("id_str") or row.get("id")):
@@ -199,9 +118,21 @@ def catalog(app, report, doc, source):
     def add(key, value, group, direction=None, unit=None):
         if direction is None and private_section(key.split(".", 1)[-1]):
             return
-        access = (
-            review(scope_for(iid, report, source, direction)) if direction else None
-        )
+        access = decisions.get(direction)
+        reported_total = None
+        if direction:
+            totals = doc.get("reported_totals") or {}
+            entry = totals.get(direction) if isinstance(totals, dict) else None
+            if isinstance(entry, dict):
+                reported_total = entry.get("reported_profile_count")
+            if type(reported_total) is not int or reported_total < 0:
+                metric = {
+                    "followers": "followers_count",
+                    "following": "following_count",
+                }.get(direction)
+                reported_total = (
+                    (report.get("primary_account") or {}).get("metrics", {}).get(metric)
+                )
         state = (
             "unavailable"
             if value is None
@@ -223,6 +154,10 @@ def catalog(app, report, doc, source):
                 count=count,
                 status=state,
                 access=access,
+                reported_total=reported_total,
+                sample_size=len(data[direction])
+                if isinstance(data.get(direction), list)
+                else None,
                 unit=unit or ("records" if count is not None else "object"),
             )
         )
@@ -288,14 +223,23 @@ def index(investigation_id: str, request: Request, response: Response):
 
 @router.post("/review/{direction}", status_code=202)
 def request_review(
-    investigation_id: str, direction: str, request: Request, response: Response
+    investigation_id: str,
+    direction: str,
+    request: Request,
+    response: Response,
+    request_export: bool = False,
 ):
     response.headers.update(HEADERS)
     app, report, doc, source = get_snapshot(request, investigation_id)
     if not doc or direction not in NETWORK_DATASETS or direction not in doc["data"]:
         raise HTTPException(404, "No such network dataset")
     scope = scope_for(investigation_id, report, source, direction)
-    return audit(app, review(scope), "review_requested")
+    try:
+        return request_access(app.settings.data_dir, scope, request_export)
+    except ValueError as exc:
+        raise HTTPException(403, "Review requires isolated offline storage.") from exc
+    except OSError as exc:
+        raise HTTPException(503, "Cannot record a local review request.") from exc
 
 
 @router.get("/{section}")
@@ -311,7 +255,7 @@ def dataset(
     if access:
         if not access["export" if download else "inspect"]:
             raise HTTPException(403, "Documented dataset permission required")
-        audit(app, access, "export" if download else "inspect")
+        audit(app, access, "export" if download else "inspect", section)
     value = values[section]
     # Composite views never include member lists. Each direction has its own reviewed route.
     if section in ("original", "raw"):

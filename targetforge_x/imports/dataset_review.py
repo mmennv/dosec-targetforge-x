@@ -1,0 +1,283 @@
+"""Offline decisions for stored membership samples. No provider or platform permission."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import uuid
+
+from ..config import PROJECT_ROOT
+from ..offline import offline_mode
+from .network_permissions import (
+    NETWORK_DATASETS,
+    load_network_authorization,
+    network_authorized,
+)
+
+SCOPE = ("investigation_id", "target", "source_sha256", "dataset")
+RECEIPT = re.compile(r"[a-f0-9]{32}")
+REQUIRED = (
+    *SCOPE,
+    "receipt",
+    "reviewer",
+    "document_ref",
+    "approved_at",
+    "expires_at",
+    "inspect",
+    "export",
+)
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def root_for(data_dir: Path) -> Path:
+    root = data_dir / "dataset-review"
+    if (
+        not offline_mode()
+        or root.is_symlink()
+        or root.resolve().is_relative_to(PROJECT_ROOT)
+    ):
+        raise ValueError("Review actions require isolated offline storage.")
+    return root
+
+
+def write_event(root, scope, action, *, decision_id=None, request_id=None, **details):
+    root.mkdir(mode=0o700, exist_ok=True)
+    receipt = uuid.uuid4().hex
+    entry = dict(
+        scope,
+        action=action,
+        receipt=receipt,
+        at=now().isoformat(),
+        decision_id=decision_id,
+        request_id=request_id,
+        **details,
+    )
+    filename = f"verified-{decision_id}" if action == "operator_verified" else receipt
+    with (root / (filename + ".json")).open("x") as stream:
+        json.dump(entry, stream)
+    return entry
+
+
+def read_json(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Missing local document")
+    return json.loads(path.read_bytes())
+
+
+def read_request(root, receipt):
+    if not isinstance(receipt, str) or not RECEIPT.fullmatch(receipt):
+        raise ValueError("Invalid receipt")
+    event = read_json(root / (receipt + ".json"))
+    if (
+        not isinstance(event, dict)
+        or event.get("action") != "review_requested"
+        or event.get("receipt") != receipt
+        or event.get("dataset") not in NETWORK_DATASETS
+    ):
+        raise ValueError("Not a membership review request")
+    return event
+
+
+def latest_request(root, scope):
+    if not root.exists():
+        return None
+    latest = None
+    for path in root.glob("?" * 32 + ".json"):
+        try:
+            event = read_request(root, path.stem)
+            if all(event.get(k) == v for k, v in scope.items()) and (
+                not latest or event["at"] > latest["at"]
+            ):
+                latest = event
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if latest:
+        return {
+            "receipt": latest["receipt"],
+            "at": latest["at"],
+            "request_export": latest.get("request_export") is True,
+        }
+    return None
+
+
+def request_access(data_dir, scope, request_export):
+    root = root_for(data_dir)
+    return write_event(
+        root,
+        scope,
+        "review_requested",
+        request_export=request_export,
+        required_fields=REQUIRED,
+    )
+
+
+def check_documents(root, scope):
+    missing = []
+    try:
+        grants = load_network_authorization(
+            os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+        )
+    except (OSError, ValueError):
+        grants = {}
+    if not network_authorized(grants, scope["target"], scope["dataset"]):
+        missing.append(
+            "TARGETFORGE_NETWORK_AUTHORIZATION must cover this target and direction."
+        )
+    try:
+        decisions = read_json(
+            Path(os.environ["TARGETFORGE_DATASET_REVIEWS"]).expanduser()
+        )
+        if not isinstance(decisions, list):
+            raise ValueError
+    except (OSError, KeyError, ValueError):
+        decisions = []
+    matches = [
+        row
+        for row in decisions
+        if isinstance(row, dict) and all(row.get(k) == v for k, v in scope.items())
+    ]
+    if len(matches) != 1:
+        missing.append(
+            "TARGETFORGE_DATASET_REVIEWS needs exactly one matching documented decision."
+        )
+        return None, missing
+    grant = matches[0]
+    for name in ("reviewer", "document_ref"):
+        if not isinstance(grant.get(name), str) or not grant[name].strip():
+            missing.append(f"Missing {name}.")
+    if grant.get("inspect") is not True:
+        missing.append("Explicit inspect approval is missing.")
+    if not isinstance(grant.get("export"), bool):
+        missing.append("A separate boolean export decision is required.")
+    try:
+        start = datetime.fromisoformat(grant["approved_at"])
+        end = datetime.fromisoformat(grant["expires_at"])
+        if not start <= now() < end:
+            missing.append("Approval is expired or not yet active.")
+    except (TypeError, KeyError, ValueError):
+        missing.append("Provide approved_at and expires_at with explicit time zones.")
+    try:
+        event = read_request(root, grant.get("receipt"))
+        if any(event.get(k) != v for k, v in scope.items()):
+            raise ValueError
+        if grant.get("export") is True and event.get("request_export") is not True:
+            missing.append(
+                "This receipt covers viewing only. Request export separately."
+            )
+    except (OSError, ValueError):
+        missing.append("A matching local request receipt is required.")
+    return (None if missing else grant), missing
+
+
+def fingerprint(grant):
+    return hashlib.sha256(json.dumps(grant, sort_keys=True).encode()).hexdigest()
+
+
+def review(data_dir, scope):
+    pending = None
+    decision_id = None
+    grant = None
+    try:
+        root = root_for(data_dir)
+        pending = latest_request(root, scope)
+        grant, missing = check_documents(root, scope)
+    except (ValueError, OSError):
+        missing = ["An isolated offline review directory is required."]
+    if grant:
+        digest = fingerprint(grant)
+        try:
+            confirmation = read_json(root / f"verified-{digest}.json")
+            if (
+                not isinstance(confirmation, dict)
+                or confirmation.get("action") != "operator_verified"
+                or confirmation.get("decision_id") != digest
+                or confirmation.get("request_id") != grant["receipt"]
+                or any(confirmation.get(k) != v for k, v in scope.items())
+            ):
+                raise ValueError
+            decision_id = digest
+        except (OSError, ValueError):
+            missing.append(
+                "A trusted operator must verify the document for this receipt."
+            )
+    inspect = decision_id is not None
+    export = inspect and grant["export"] is True
+    if not export:
+        missing.append("Copy and download require separate export permission.")
+    return {
+        "inspect": inspect,
+        "export": export,
+        "scope": scope,
+        "missing": missing,
+        "request": pending,
+        "required_fields": REQUIRED,
+        "expires_at": grant["expires_at"] if inspect else None,
+        "request_id": grant["receipt"] if inspect else None,
+        "decision_id": decision_id,
+    }
+
+
+def confirm_document(data_dir, receipt, *, prompt=input):
+    """Trusted terminal only. No API route can create a confirmation or grant."""
+    root = root_for(data_dir)
+    event = read_request(root, receipt)
+    scope = {key: event[key] for key in SCOPE}
+    grant, missing = check_documents(root, scope)
+    if missing or grant["receipt"] != receipt:
+        raise ValueError(" ".join(missing) or "Receipt does not match this decision.")
+    digest = fingerprint(grant)
+    print(
+        json.dumps({key: grant[key] for key in REQUIRED}, indent=2, ensure_ascii=True)
+    )
+    if (
+        prompt(
+            "After independently verifying the referenced approval, type VERIFY and the receipt ID: "
+        )
+        != "VERIFY " + receipt
+    ):
+        raise ValueError("Confirmation cancelled.")
+    current, missing = check_documents(root, scope)
+    if missing or fingerprint(current) != digest:
+        raise ValueError("Decision changed during verification.")
+    return write_event(
+        root,
+        scope,
+        "operator_verified",
+        decision_id=digest,
+        request_id=receipt,
+        operator_uid=os.getuid() if hasattr(os, "getuid") else None,
+        inspect=True,
+        export=grant["export"],
+        expires_at=grant["expires_at"],
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Confirm an existing documented decision for one stored dataset."
+    )
+    parser.add_argument("receipt")
+    args = parser.parse_args()
+    try:
+        outcome = confirm_document(
+            Path(os.environ["TARGETFORGE_DATA_DIR"]).expanduser(), args.receipt
+        )
+    except (OSError, KeyError, ValueError, EOFError) as exc:
+        parser.error(
+            str(exc)
+            if isinstance(exc, ValueError)
+            else "Check offline storage, existing confirmation and receipt."
+        )
+    print("Local verification recorded", outcome["receipt"])
+
+
+if __name__ == "__main__":
+    main()
