@@ -129,3 +129,58 @@ def test_receipt_replay_and_ambiguity_denied(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="changed"):
         confirm_document(app.settings.data_dir, receipt, prompt=change)
     assert client.get(url + "/data.followers").status_code == 403
+
+
+def test_local_inspection_requires_consistent_confirmation_until_expiry(
+    tmp_path, monkeypatch
+):
+    from targetforge_x.imports import dataset_review
+
+    app, client, url, receipt, decisions, grant = case(
+        tmp_path, monkeypatch, "following"
+    )
+    root = app.settings.data_dir / "dataset-review"
+    event = confirm_document(
+        app.settings.data_dir, receipt, prompt=lambda _: "VERIFY " + receipt
+    )
+    path = url + "/data.following"
+    proof = root / ("verified-" + event["decision_id"] + ".json")
+    # The reviewer reference is local. No platform-specific certificate or live permission.
+    assert client.get(path).status_code == 200
+    assert client.get(path + "?download=true").status_code == 403
+    for change in (
+        {"inspect": False},
+        {"export": True},
+        {"expires_at": grant["approved_at"]},
+        {"at": grant["expires_at"]},
+        {"at": None},
+    ):
+        proof.write_text(json.dumps({**event, **change}))
+        assert client.get(path).status_code == 403
+    proof.write_text(json.dumps(event))
+    end = datetime.fromisoformat(grant["expires_at"])
+    monkeypatch.setattr(dataset_review, "now", lambda: end - timedelta(microseconds=1))
+    assert client.get(path).status_code == 200
+    monkeypatch.setattr(dataset_review, "now", lambda: end)
+    for route in (
+        path,
+        path + "?previews=true",
+        url + "/raw.following",
+        path + "?download=true",
+    ):
+        assert client.get(route).status_code == 403
+    entry = next(
+        s for s in client.get(url).json()["sections"] if s["key"] == "data.following"
+    )
+    assert not entry["access"]["inspect"]
+    assert any("expired" in msg for msg in entry["access"]["missing"])
+    events = [json.loads(f.read_bytes()) for f in root.glob("*.json")]
+    inspections = [r for r in events if r["action"] == "inspect"]
+    assert len(inspections) == 2
+    for logged in inspections:
+        assert logged["request_id"] == receipt
+        assert logged["decision_id"] == event["decision_id"]
+        assert logged["section"] == "data.following"
+        assert logged["source_sha256"] == grant["source_sha256"]
+    assert not any(row["action"] == "export" for row in events)
+    assert "sample0" not in json.dumps(events)

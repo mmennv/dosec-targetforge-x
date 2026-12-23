@@ -22,6 +22,7 @@ for (const direction of ["followers","following","verified_followers"]) {
     const receipt = "a".repeat(32);
     const access = {
       request: {receipt, request_export:false}, missing:[], required_fields:[],
+      basis_requirement:"Local viewing basis for this sample",
       stage:"documents", inspect:false, export:false, scope:{target:"local",dataset:direction},
     };
     const section = {key:"data."+direction, sample_size:13, access};
@@ -37,6 +38,7 @@ for (const direction of ["followers","following","verified_followers"]) {
     assert.match(render(Review),/Awaiting documents/);
     assert.equal(render(Records),"");
     assert.match(render(Review),/Document viewing rights/);
+    assert.match(render(Review),/Local viewing basis for this sample/);
     assert.doesNotMatch(render(Review),/Load public previews|Test member|<img /);
     access.inspect=true;
     access.stage="verified";

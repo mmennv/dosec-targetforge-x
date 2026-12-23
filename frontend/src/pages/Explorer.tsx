@@ -22,6 +22,7 @@ export interface Section {
     decision_id?: string | null;
     stage: "request" | "documents" | "operator_verification" | "verified";
     required_fields: string[];
+    basis_requirement?: string;
     inspect: boolean;
     export: boolean;
     expires_at?: string;
@@ -130,6 +131,7 @@ export function Review({ section, id }: { section: Section; id: string }) {
         ? "A trusted operator must independently check the documented decision before you can view members."
         : receipt ? "Send the request file to the responsible reviewer. It contains the scope and receipt only. No member details are included."
         : "Request a review of this stored sample. No member records will be shared."}</p>}
+      {!access.inspect && access.basis_requirement && <p>{access.basis_requirement}</p>}
       <ul>{access.missing.filter(reason => !(receipt && reason.startsWith("Request local review")))
         .map(reason => <li key={reason}>{reason}</li>)}</ul>
       {receipt && <div className="tf-receipt">

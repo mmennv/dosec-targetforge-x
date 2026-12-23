@@ -19,6 +19,12 @@ from .network_permissions import (
     network_authorized,
 )
 
+LOCAL_BASIS = (
+    "A reviewer must cite a documented right to inspect this stored sample and its "
+    "filtered raw section locally. This review accepts a relevant policy, licence or "
+    "permission covering the use. It does not require a particular issuer."
+)
+
 SCOPE = ("investigation_id", "target", "source_sha256", "dataset")
 RECEIPT = re.compile(r"[a-f0-9]{32}")
 REQUIRED = (
@@ -124,7 +130,8 @@ def check_documents(root, scope):
     direction_file = os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
     if not direction_file:
         missing.append(
-            "TARGETFORGE_NETWORK_AUTHORIZATION is not configured on the backend."
+            "TARGETFORGE_NETWORK_AUTHORIZATION is not configured on the backend. "
+            f"Missing project scope for @{scope['target']} / {scope['dataset']}."
         )
     else:
         try:
@@ -140,7 +147,12 @@ def check_documents(root, scope):
                 )
     decision_file = os.getenv("TARGETFORGE_DATASET_REVIEWS")
     if not decision_file:
-        missing.append("TARGETFORGE_DATASET_REVIEWS is not configured on the backend.")
+        missing.append(
+            "TARGETFORGE_DATASET_REVIEWS is not configured on the backend. "
+            "No local inspection decision can be checked for this receipt. "
+            "Provide reviewer, document_ref, approval and expiry times, and separate "
+            "inspect and export decisions."
+        )
         return None, missing
     try:
         decisions = read_json(Path(decision_file).expanduser())
@@ -172,8 +184,11 @@ def check_documents(root, scope):
     try:
         start = datetime.fromisoformat(grant["approved_at"])
         end = datetime.fromisoformat(grant["expires_at"])
-        if not start <= now() < end:
-            missing.append("Approval is expired or not yet active.")
+        instant = now()
+        if instant >= end:
+            missing.append("Approval is expired. Request a new review.")
+        elif instant < start:
+            missing.append("Approval is not yet active.")
     except (TypeError, KeyError, ValueError):
         missing.append("Provide approved_at and expires_at with explicit time zones.")
     try:
@@ -205,7 +220,9 @@ def review_packet(data_dir, scope, receipt):
         "purpose": "Local inspection of a retained sample and its filtered raw section. No live collection.",
         "decision_fields": REQUIRED,
         "reviewer_instructions": [
+            LOCAL_BASIS,
             "Verify the documented rights for this target, direction, investigation and source digest.",
+            "The source hash identifies the sample. A collection permit alone does not establish viewing rights.",
             "Record reviewer, document_ref and timezone-aware approved_at and expires_at.",
             "Decide inspect and export separately. View-only requests cannot authorize export.",
             "A trusted local operator must independently check the decision. This request grants no access.",
@@ -233,15 +250,27 @@ def review(data_dir, scope):
             confirmation = read_json(root / f"verified-{digest}.json")
             if (
                 not isinstance(confirmation, dict)
+                or confirmation.get("inspect") is not True
+                or confirmation.get("export") is not grant["export"]
+                or confirmation.get("expires_at") != grant["expires_at"]
                 or confirmation.get("action") != "operator_verified"
                 or confirmation.get("decision_id") != digest
                 or confirmation.get("request_id") != grant["receipt"]
                 or any(confirmation.get(k) != v for k, v in scope.items())
             ):
                 raise ValueError
+            verified_at = datetime.fromisoformat(confirmation["at"])
+            if not (
+                datetime.fromisoformat(grant["approved_at"])
+                <= verified_at
+                <= now()
+                < datetime.fromisoformat(grant["expires_at"])
+            ):
+                raise ValueError
             decision_id = digest
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError, TypeError):
             missing.append(
+                "No valid operator confirmation matches the decision, permissions and validity interval. "
                 "A trusted operator must verify the document for this receipt."
             )
     if pending is None:
@@ -260,6 +289,7 @@ def review(data_dir, scope):
             if pending
             else "request"
         ),
+        "basis_requirement": LOCAL_BASIS,
         "inspect": inspect,
         "export": export,
         "scope": scope,

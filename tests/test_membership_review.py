@@ -35,11 +35,16 @@ def test_receipt_and_review_scope(tmp_path, monkeypatch, direction, capsys):
     req = client.post(request_url).json()
     receipt = req["receipt"]
     assert access()["stage"] == "documents"
-    assert any("not configured" in x for x in access()["missing"])
+    pending = access()
+    assert any("not configured" in x for x in pending["missing"])
+    assert any(f"@smoketest / {direction}" in x for x in pending["missing"])
+    assert any("document_ref" in x for x in pending["missing"])
     packet = client.get(request_url + "/" + receipt)
     assert packet.status_code == 200
     assert packet.json()["scope"] == access()["scope"]
     assert packet.json()["requested_access"] == ["inspect"]
+    assert pending["basis_requirement"] in packet.json()["reviewer_instructions"]
+    assert "inspect this stored sample" in pending["basis_requirement"]
     assert "no-store" in packet.headers["cache-control"]
     assert "attachment" in packet.headers["content-disposition"]
     assert "TEST MEMBER ONLY" not in packet.text
