@@ -16,6 +16,7 @@ interface EvidenceRow {
   verification_status?: string;
   missing_fields?: string[];
   notes?: string[];
+  request_metadata?: Record<string, unknown>;
 }
 
 export function Evidence() {
@@ -121,7 +122,8 @@ export function Evidence() {
                 <th className="py-1.5 pr-2 font-semibold">Retrieved</th>
                 <th className="py-1.5 pr-2 font-semibold">Size</th>
                 <th className="py-1.5 pr-2 font-semibold">SHA-256</th>
-                <th className="py-1.5 font-semibold">Source</th>
+                <th className="py-1.5 pr-2 font-semibold">Source</th>
+                <th className="py-1.5 font-semibold">File</th>
               </tr>
             </thead>
             <tbody>
@@ -132,6 +134,11 @@ export function Evidence() {
                     <div className="text-[11px]" style={{ color: "var(--color-subtle)" }}>
                       {record.endpoint} · HTTP {record.http_status ?? "—"}
                     </div>
+                    {record.request_metadata?.restricted ? (
+                      <div className="mt-0.5 text-[11px] font-semibold" style={{ color: "var(--color-warn-ink)" }}>
+                        Restricted · {String(record.request_metadata.dataset ?? "follow-direction details")}
+                      </div>
+                    ) : null}
                   </td>
                   <td className="py-1.5 pr-2 font-mono text-xs">{record.provider}</td>
                   <td className="py-1.5 pr-2 text-xs"><Timestamp value={record.retrieved_at} /></td>
@@ -141,8 +148,23 @@ export function Evidence() {
                       {(record.content_sha256 ?? "—").slice(0, 16)}…
                     </span>
                   </td>
-                  <td className="py-1.5">
+                  <td className="py-1.5 pr-2">
                     <SourceLinks urls={[record.source_url].filter(Boolean)} limit={1} />
+                  </td>
+                  <td className="py-1.5">
+                    {record.request_metadata?.restricted ? (
+                      <span className="text-xs" style={{ color: "var(--color-muted)" }}>
+                        Authorization required
+                      </span>
+                    ) : (
+                      <a
+                        className="underline"
+                        href={api.evidenceFileUrl(investigationId ?? "", record.evidence_id)}
+                        download
+                      >
+                        Download
+                      </a>
+                    )}
                   </td>
                 </tr>
               ))}

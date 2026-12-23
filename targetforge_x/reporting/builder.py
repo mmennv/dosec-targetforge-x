@@ -431,7 +431,11 @@ def build_report(
         post.post_id for post in posts if post.evidence_id in latest_ids
         and latest_account and matches_profile_author(latest_account, post)
     }
-    unconfirmed = latest_posts - target_posts
+    related_posts = set()
+    if investigation.status == InvestigationStatus.IMPORTED and latest_account:
+        related_posts = {post.post_id for post in posts if post.post_id in latest_posts
+                         and post.author_account_id and post.author_account_id != latest_account.account_id}
+    unconfirmed = latest_posts - target_posts - related_posts
     source_limits = _unique([
         "Parsed serialization retained without original network bytes."
         if r.representation == "parsed_serialization" else
@@ -472,6 +476,8 @@ def build_report(
 
     if invalid_refs or (evidence and not all_valid):
         report_status = "EVIDENCE_INTEGRITY_FAILED"
+    elif investigation.status == InvestigationStatus.IMPORTED:
+        report_status = "IMPORTED"
     elif not accounts and not posts:
         blocked_run = latest_run is not None and latest_run.status.value == "BLOCKED"
         if investigation.status == InvestigationStatus.BLOCKED or blocked_run:
@@ -486,7 +492,9 @@ def build_report(
         report_status = "PARTIAL_LIVE_SUCCESS" if (has_live_profile or has_live_posts) else "FAILED"
 
     limitations: list[str] = list(source_limits)
-    if unconfirmed and all_valid:
+    if report_status == "IMPORTED":
+        limitations.append("Counts cover distinct posts by all observed authors. See own_tweets for the target subset.")
+    elif unconfirmed and all_valid:
         limitations.append(
             f"Outer-author identity could not be confirmed for {len(unconfirmed)} latest-run posts. "
             "Content summaries include all retained posts, including context from the timeline."
@@ -596,6 +604,7 @@ def build_report(
         "report_status": report_status,
         "is_complete": is_complete,
         "completion_note": (
+            "Offline import of an existing sample. No new collection." if report_status == "IMPORTED" else
             "FULL_LIVE_SUCCESS: permitted live profile and posts were collected, with evidence integrity verified."
             if is_complete
             else "NOT COMPLETE: see report_status, collection runs and limitations; no missing data is fabricated."
@@ -611,6 +620,8 @@ def build_report(
         },
         "source_attribution": {
             "data_policy": (
+                "Offline aggregate import. Collection and import timestamps are separate."
+                if investigation.status == InvestigationStatus.IMPORTED else
                 "Isolated software test. No live acquisition." if test_only else
                 "Only genuinely live, permitted sources may produce investigation records. "
                 "No paid API, paid scraping, fixture data, synthetic accounts, or historical archive is used in this report."
@@ -651,13 +662,14 @@ def build_report(
             ),
             "available_distinct_posts": len(latest_posts),
             "latest_target_authored_posts": len(target_posts) if not invalid_refs else None,
+            "latest_related_posts": len(related_posts) if not invalid_refs else None,
             "latest_unconfirmed_author_posts": len(unconfirmed) if not invalid_refs else None,
             "post_occurrences": sum(len(p.post_ids) for p in latest_pages),
             "pages_with_normalized_hashes": sum("normalized_sha256_v1" in r.request_metadata
                                                 for r in latest_records),
             "pagination_stop": latest_pages[-1].stop_reason if latest_pages else None,
             "latest_error": latest_run.error_code if latest_run else None,
-            "partial": report_status == "PARTIAL_LIVE_SUCCESS",
+            "partial": report_status in {"PARTIAL_LIVE_SUCCESS", "IMPORTED"},
             "latest_run_status": latest_run.status.value if latest_run else None,
             "missing_source_fields": sorted({field for r in latest_records for field in r.missing_fields}),
             "evidence_integrity": integrity_status,
@@ -677,7 +689,7 @@ def build_report(
                 ],
                 **(
                     {"post_classification": classify_post(post)}
-                    if corrections_active else {}
+                    if corrections_active or report_status == "IMPORTED" else {}
                 ),
             } for post in posts
         ],

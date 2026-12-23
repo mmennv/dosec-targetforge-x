@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import type { InvestigationOutcome, Preflight } from "../api/types";
+import type { InvestigationOutcome, Preflight, TwscrapeImportResult } from "../api/types";
 import { Card, ErrorBox, PrimaryButton, SecondaryButton, SectionTitle } from "../components/ui";
 
 export function NewInvestigation() {
@@ -15,6 +15,11 @@ export function NewInvestigation() {
   const [pending, setPending] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const [result, setResult] = useState<InvestigationOutcome | null>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importSha, setImportSha] = useState("");
+  const [importPending, setImportPending] = useState(false);
+  const [importResult, setImportResult] = useState<TwscrapeImportResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const provider = fallback ? "xfetch-api-v1" : "twscrape";
   const limit = 10;
   const target = username.trim();
@@ -86,6 +91,21 @@ export function NewInvestigation() {
       setError((e as Error).message);
     }
   }
+  async function runImport() {
+    if (!importFile) return;
+    setImportPending(true);
+    setImportError(null);
+    setImportResult(null);
+    try {
+      const outcome = await api.importTwscrape(importFile, importSha.trim() || undefined);
+      setImportResult(outcome);
+    } catch (e) {
+      setImportError((e as Error).message);
+    } finally {
+      setImportPending(false);
+    }
+  }
+
   return (
     <div className="flex max-w-3xl flex-col gap-5 text-sm">
       <header>
@@ -142,6 +162,79 @@ export function NewInvestigation() {
           </Link>
         ))}
       </>}
+
+      <Card
+        title="Import twscrape aggregate JSON"
+        subtitle="Offline import into a new investigation. Never contacts a provider and never spends credits. Follow-direction details stay restricted without a scoped network review authorization."
+      >
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs"
+              style={{ borderColor: "var(--color-line)", background: "var(--color-card-alt)" }}>
+              <input
+                aria-label="twscrape aggregate JSON artifact"
+                type="file"
+                accept=".json,application/json"
+                className="min-w-0 flex-1"
+                onChange={(event) => {
+                  setImportFile(event.target.files?.[0] ?? null);
+                  setImportResult(null);
+                  setImportError(null);
+                }}
+              />
+            </label>
+            <PrimaryButton disabled={!importFile || importPending} onClick={runImport}>
+              {importPending ? "Importing…" : "Import artifact"}
+            </PrimaryButton>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-xs" style={{ color: "var(--color-muted)" }}>
+              <span className="shrink-0">Expected SHA-256</span>
+              <input
+                aria-label="Expected SHA-256"
+                placeholder="optional · verified before import"
+                value={importSha}
+                onChange={(event) => setImportSha(event.target.value.trim())}
+                className="w-72 rounded-md border px-2 py-1 font-mono text-xs"
+                style={{ borderColor: "var(--color-line)", background: "var(--color-card-alt)" }}
+              />
+            </label>
+          </div>
+          {importError && <ErrorBox error={importError} />}
+          {importResult && (
+            <div className="rounded-md border px-3 py-2 text-xs"
+              style={{ borderColor: "var(--color-line)", background: "var(--color-card-alt)" }}>
+              <p>
+                {importResult.idempotent_replay ? "Existing import replay:" : "Imported:"}{" "}
+                <span className="font-mono">{importResult.investigation_id}</span> · {importResult.status}
+              </p>
+              {importResult.counts && (
+                <p className="mt-1">
+                  accounts {importResult.counts.accounts} · posts {importResult.counts.posts} ·
+                  interactions {importResult.counts.interactions} · evidence {importResult.counts.evidence}
+                </p>
+              )}
+              {!!importResult.restricted?.length && (
+                <p className="mt-1" style={{ color: "var(--color-warn-ink)" }}>
+                  Restricted datasets: {importResult.restricted.join(", ")}
+                </p>
+              )}
+              {importResult.warnings?.map((warning) => (
+                <p key={warning} className="mt-1" style={{ color: "var(--color-warn-ink)" }}>{warning}</p>
+              ))}
+              <Link className="mt-2 inline-block underline"
+                to={"/investigations/" + importResult.investigation_id + "/detail"}>
+                Open imported investigation
+              </Link>
+            </div>
+          )}
+          <p className="text-xs" style={{ color: "var(--color-muted)" }}>
+            The source file stays untouched. Posts are deduplicated by X post ID, raw payload
+            sections are retained as evidence with provenance SHA-256 checks, and an import
+            manifest records every count, restriction and verification result.
+          </p>
+        </div>
+      </Card>
     </div>
   );
 }

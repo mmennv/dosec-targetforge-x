@@ -349,6 +349,8 @@ def write_zip(report: dict[str, Any], evidence_manager: EvidenceManager, out_zip
             raise EvidenceIntegrityError(
                 f"Refusing to bundle evidence {record.evidence_id}: {verification.reason}"
             )
+        if record.request_metadata.get("restricted"):
+            raise EvidenceIntegrityError("Restricted source material cannot be bundled")
         raw = evidence_manager.read_bytes(record)
         suffix = Path(record.stored_path).suffix or ".bin"
         zip_path = f"evidence/{record.evidence_id}{suffix}"

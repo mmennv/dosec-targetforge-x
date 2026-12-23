@@ -66,6 +66,8 @@ def test_transport_blocks_direct_unbounded_calls(monkeypatch):
         pytest.fail("No HTTP allowed")
 
     monkeypatch.setattr(httpx.Client, "get", forbidden)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     provider = XFetchProvider(api_key="offline-only")
     provider._profile_ids["jack"] = "12"
     for method in (provider.get_posts, provider.get_replies):
@@ -98,6 +100,8 @@ def test_http_boundary_uses_no_undocumented_limits_or_cursor(monkeypatch):
         return responses.pop(0)
 
     monkeypatch.setattr(httpx.Client, "get", offline_get)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     result = provider.collect_username("tweets", limit=1)
     assert [p.post_id for p in result.posts] == ["31"]
     assert calls == [
@@ -231,6 +235,8 @@ def test_compatible_timeline_server_limit_receipt_and_evidence(tmp_path, monkeyp
     plan = client.get("/api/v1/preflight", params={"provider_id": "xfetch-api-v1", "username": "jack"}).json()
     assert plan["live_start_possible"] and not calls
     monkeypatch.setattr(httpx.Client, "get", offline_get)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     assert plan["collection_plan"]["max_credits_at_published_rates"] == 12
     assert plan["collection_plan"]["max_requests"] == 2
     outcome = client.post("/api/v1/investigations", json={"provider_id": "xfetch-api-v1", "approved_credits": 12, "username": "jack"}).json()
@@ -283,6 +289,8 @@ def test_compatible_one_attempt_no_fallback(monkeypatch, status, expected):
                               headers={"x-credits-charged": "6", "x-credits-remaining": "40"})
 
     monkeypatch.setattr(httpx.Client, "get", offline_get)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     outcome = provider.collect_username("jack", limit=5)
     assert len(calls) == 2 and calls[-1].endswith("/2/users/12/tweets?max_results=5")
     assert not outcome.posts and outcome.error_code == expected
@@ -304,6 +312,8 @@ def test_compatible_verified_id_only_one_request_no_profile_or_cursor(monkeypatc
         )
 
     monkeypatch.setattr(httpx.Client, "get", offline_get)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     pages = []
     budget = Budget(provider, requests=1, credits=11)
     posts, reason = _timeline(budget, account, "tweets", 10, pages, {key: [] for key in NAMES})

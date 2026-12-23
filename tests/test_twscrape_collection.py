@@ -279,6 +279,7 @@ def test_pinned_sdk_stops_at_empty_cursor(tmp_path,monkeypatch):
             data={"data":{"entries":[{"entryId":"cursor-bottom","cursorType":"Bottom","value":"another"}]}}
             return SimpleNamespace(content=json.dumps(data).encode(),json=lambda:data,status_code=200,headers={})
     monkeypatch.setattr(sdk,"QueueClient",NoNetwork)
+    monkeypatch.setattr(TwscrapeProvider,"_twscrape_module",lambda self:sys.modules["twscrape"])
     provider=TwscrapeProvider(_approval(tmp_path))
     sample=provider._fetch_page("user_tweets_raw",42,3,"https://x.com/actor")
     assert sample.http_status==200 and len(calls)==1 and calls[0]["count"]==3

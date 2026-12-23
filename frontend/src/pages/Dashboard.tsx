@@ -172,7 +172,7 @@ export function Dashboard() {
         </div>
 
         <div className="flex flex-col gap-1">
-          <SectionTitle label="Live Intelligence" sub="collected data" />
+          <SectionTitle label="Stored records" sub="investigation totals" />
           <Card>
             <div className="flex flex-col gap-2">
               {[

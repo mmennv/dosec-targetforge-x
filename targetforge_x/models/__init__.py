@@ -25,6 +25,7 @@ from .entities import (
     ProviderHealth,
     ProviderStatus,
     VerificationStatus,
+    new_id,
     utc_now,
 )
 
@@ -53,5 +54,6 @@ __all__ = [
     "ProviderHealth",
     "ProviderStatus",
     "VerificationStatus",
+    "new_id",
     "utc_now",
 ]

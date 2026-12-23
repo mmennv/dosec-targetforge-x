@@ -60,6 +60,7 @@ from ..models import (
 )
 from .base import (
     NormalizedBundle,
+    PaginationPolicy,
     PostFetch,
     PostsFetch,
     ProfileFetch,
@@ -670,6 +671,8 @@ class TwscrapeProvider(XProvider):
 
     def __init__(self, approval: Optional[TwscrapeApproval] = None) -> None:
         self._approval = approval
+        policy = os.getenv("TARGETFORGE_TWSCRAPE_POLICY")
+        self.policy = PaginationPolicy.model_validate_json(policy) if policy else None
         self._uid_cache: dict[str, str] = {}
         self._observed_post_ids: set[str] = set()
         self._collection_lock = Lock()
@@ -802,6 +805,8 @@ class TwscrapeProvider(XProvider):
                 "operation_cap": 18,
             },
         }
+        if self.policy is not None:
+            context["limits"]["pagination"] = self.policy.model_dump(mode="json")
         fingerprint = hashlib.sha256(canonical_json_bytes(context)).hexdigest()
         return context, fingerprint
 
@@ -846,14 +851,14 @@ class TwscrapeProvider(XProvider):
         return self._pool_problem()
 
     def collect_username(self, username, limit=10, *, max_requests=None, dataset_limits=None,
-                         request_key=None, checkpoint=None):
+                         request_key=None, checkpoint=None, policy=None):
         from .twscrape_collection import collect
         if not self._collection_lock.acquire(blocking=False):
             raise ProviderAccessBlocked("A twscrape collection is already running")
         try:
             self._cancel.clear()
             self._active_request = request_key
-            return collect(self, username, limit, max_requests, checkpoint=checkpoint)
+            return collect(self, username, limit, max_requests, checkpoint=checkpoint, policy=self.policy if policy is None else policy)
         finally:
             self._active_request = None
             self._collection_lock.release()
@@ -1131,7 +1136,7 @@ class TwscrapeProvider(XProvider):
             raise ProviderUpstreamDown("Unexpected status or oversized response")
         return rep
 
-    def _fetch_page(self, operation, argument, limit, source_url):
+    def _fetch_page(self, operation, argument, limit, source_url, *, cursor=None):
         self._require_open(operation)
 
         async def first(api, tw):
@@ -1139,6 +1144,8 @@ class TwscrapeProvider(XProvider):
             if operation in {"user_about_raw", "tweet_details_raw"}:
                 return await method(argument)
             options = {"count": limit}
+            if cursor:
+                options["cursor"] = cursor
             if operation.startswith("user_tweets"):
                 options["includePromotedContent"] = False
             async with aclosing(method(argument, limit=limit, kv=options)) as stream:

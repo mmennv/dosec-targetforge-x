@@ -505,6 +505,8 @@ def test_transport_uses_exact_documented_params_and_stops_on_429(tmp_path, monke
         )
 
     monkeypatch.setattr(httpx.Client, "get", get)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     result = app.investigate("jack", limit=2, provider_id="xfetch-api-v1", dataset_limits=FULL_LIMITS)
     assert len(calls) == 2
     assert calls[1].params.multi_items() == [

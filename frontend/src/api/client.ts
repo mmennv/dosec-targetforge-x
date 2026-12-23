@@ -152,6 +152,36 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+
+  importTwscrape: async (file: File, sha256?: string) => {
+    const body = await file.arrayBuffer();
+    return request<import("./types").TwscrapeImportResult>(
+      "/api/v1/imports/twscrape",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Filename": file.name,
+          ...(sha256 ? { "X-Sha256": sha256 } : {}),
+        },
+        body,
+      },
+    );
+  },
+
+  importManifest: (id: string) =>
+    request<import("./types").ImportManifest>(
+      `/api/v1/investigations/${id}/import-manifest`,
+    ),
+
+  datasetExports: (id: string) =>
+    request<{
+      datasets: import("./types").DatasetExportRow[];
+      restricted: string[];
+    }>(`/api/v1/investigations/${id}/dataset-exports`),
+
+  datasetExportUrl: (id: string, name: string) =>
+    `${BASE}/api/v1/investigations/${id}/dataset-exports/${encodeURIComponent(name)}`,
 };
 
 export function formatUtc(value: string | null | undefined): string {

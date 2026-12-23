@@ -82,7 +82,7 @@ export function NetworkIntelligence() {
           Network Intelligence
         </h1>
         <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-          Content, conversations, follow snapshots and verified recent observations are shown separately.
+          Content, conversations, follow snapshots and verified samples are shown separately.
         </p>
       </header>
 
@@ -92,7 +92,7 @@ export function NetworkIntelligence() {
             ["content", "Content Graph"],
             ["conversation", "Conversation Graph"],
             ["follow", "Follow Network"],
-            ...(network?.sample_graph ? [["sample", "Recent observations"]] : []),
+            ...(network?.sample_graph ? [["sample", "Sample observations"]] : []),
           ] as [Tab, string][]
         ).map(([key, label]) => (
           <Chip key={key} label={label} active={tab === key} onClick={() => setTab(key)} />
@@ -204,7 +204,7 @@ export function NetworkIntelligence() {
           ) : (
             <EmptyState
               title="No separate follow snapshots"
-              note="Verified member samples appear in Recent observations when available. Profile totals cannot identify members."
+              note="Verified member samples appear in Sample observations when available. Profile totals cannot identify members."
             />
           )}
         </>

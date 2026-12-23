@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+
+from starlette.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from typing import Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -111,6 +114,60 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         data = outcome.model_dump(mode="json")
         data["report_url"] = f"/api/v1/investigations/{outcome.investigation.investigation_id}"
         return data
+
+    @app.post("/api/v1/imports/twscrape")
+    async def import_aggregate(request: Request):
+        # An upload cannot supply provider permissions or a filesystem path.
+        source = bytearray()
+        async for chunk in request.stream():
+            if len(source) + len(chunk) > 32 * 1024 * 1024:
+                raise HTTPException(413, "Import exceeds 32 MiB")
+            source.extend(chunk)
+        from ..imports.twscrape_import import TwscrapeImportError
+        try:
+            result = await run_in_threadpool(
+                _app(request).import_twscrape_aggregate, bytes(source),
+                filename=request.headers.get("X-Filename", "aggregate.json"),
+                expected_sha256=request.headers.get("X-Sha256"),
+            )
+        except TwscrapeImportError as exc:
+            raise HTTPException(422, "Import refused. Check file, checksum, offline mode and isolation.") from exc
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as exc:
+            raise HTTPException(422, "Invalid aggregate schema") from exc
+        result.pop("manifest_path", None)
+        return JSONResponse(result, status_code=200 if result["idempotent_replay"] else 201)
+
+    @app.get("/api/v1/investigations/{investigation_id}/import-manifest")
+    def import_manifest(investigation_id: str, request: Request):
+        _require_investigation(request, investigation_id)
+        manifest = _app(request).import_manifest(investigation_id)
+        if manifest is None:
+            raise HTTPException(404, "No aggregate manifest")
+        return manifest
+
+    @app.get("/api/v1/investigations/{investigation_id}/dataset-exports")
+    def list_dataset_exports(investigation_id: str, request: Request):
+        _require_investigation(request, investigation_id)
+        exports = _app(request).dataset_documents(investigation_id)
+        return {
+            "datasets": [
+                {"name": name, "file_name": name + ".json", "relative_path": name + ".json",
+                 "byte_size": len(JSONResponse(body).body)}
+                for name, body in exports.items()
+            ],
+            "restricted": exports.get("full_investigation", {}).get("restricted", []),
+        }
+
+    @app.get("/api/v1/investigations/{investigation_id}/dataset-exports/{name}")
+    def download_dataset(investigation_id: str, name: str, request: Request):
+        _require_investigation(request, investigation_id)
+        export = _app(request).dataset_documents(investigation_id).get(name)
+        if export is None:
+            raise HTTPException(404, "No verified dataset export")
+        return JSONResponse(export, headers={
+            "Content-Disposition": f'attachment; filename="{name}.json"',
+            "Cache-Control": "no-store",
+        })
 
     @app.post("/api/v1/collection/cancel")
     def cancel_collection(request: Request, payload: CollectRequest):
@@ -249,6 +306,9 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
             raise HTTPException(status_code=404, detail="Evidence record not found")
         if not application.evidence.verify(record).valid:
             raise HTTPException(status_code=409, detail="Evidence integrity check failed")
+        allowed, reason = application.evidence_download_allowed(investigation_id, evidence_id)
+        if not allowed:
+            raise HTTPException(403, {"code": "restricted_evidence", "message": reason})
         path = application.evidence.resolve_path(record)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Evidence file is missing from disk")

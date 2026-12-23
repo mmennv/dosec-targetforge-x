@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { DatasetSummary, Report } from "../api/types";
+import type { DatasetExportRow, DatasetSummary, ImportManifest, Report } from "../api/types";
 import { Card, EmptyState, ErrorBox, KV, Loading, MetricCard, PrimaryButton, SecondaryButton, SectionTitle, StatusPill, Timestamp } from "../components/ui";
 
 interface RunRow {
@@ -20,15 +20,23 @@ export function InvestigationDetail() {
   const [actionCancelled, setActionCancelled] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [manifest, setManifest] = useState<ImportManifest | null>(null);
+  const [exports, setExports] = useState<DatasetExportRow[]>([]);
+  const [restricted, setRestricted] = useState<string[]>([]);
 
   useEffect(() => {
     if (!investigationId) return;
     let cancelled = false;
     setLoading(true);
+    setError(null);
+    setReport(null);
     setActionPending("");
     setActionCancelled(false);
     setActionNotice(null);
     setActionError(null);
+    setManifest(null);
+    setExports([]);
+    setRestricted([]);
     api
       .report(investigationId)
       .then((body) => {
@@ -39,6 +47,23 @@ export function InvestigationDetail() {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    api.importManifest(investigationId)
+      .then((body) => {
+        if (!cancelled) setManifest(body);
+      })
+      .catch(() => {
+        if (!cancelled) setManifest(null);
+      });
+    api.datasetExports(investigationId)
+      .then((body) => {
+        if (!cancelled) {
+          setExports(body.datasets);
+          setRestricted(body.restricted);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setExports([]);
       });
     return () => {
       cancelled = true;
@@ -62,6 +87,8 @@ export function InvestigationDetail() {
     (investigation.dataset_limits as Record<string, number> | undefined) ?? {};
   const target = String(investigation.target_username ?? "—");
   const status = report.report_status;
+  const rawCounts = (manifest?.counts?.raw_datasets ?? {}) as Record<string, number>;
+  const unique = (manifest?.counts?.unique_normalized ?? {}) as Record<string, number>;
   const datasetLimitText = Object.keys(datasetLimits).length > 0
     ? Object.entries(datasetLimits).map(([name, value]) => `${name} ${value}`).join(" · ")
     : "Legacy profile + posts only";
@@ -74,7 +101,7 @@ export function InvestigationDetail() {
     ...(attribution.provider_health ?? []),
     ...(attribution.providers ?? []),
   ].find((item) => item.provider_id === "twscrape" && item.status)?.status;
-  const canResume = providerId === "twscrape" && status !== "FULL_LIVE_SUCCESS";
+  const canResume = providerId === "twscrape" && !["IMPORTED", "FULL_LIVE_SUCCESS"].includes(status);
   const twscrapeUnavailable =
     canResume && twscrapeStatus !== undefined && !["AVAILABLE", "PARTIAL"].includes(twscrapeStatus);
 
@@ -120,14 +147,14 @@ export function InvestigationDetail() {
   const phases = [
     { label: "Scope stored", done: true, note: `@${target} · limit ${String(investigation.requested_limit ?? "—")}` },
     {
-      label: "Collection",
+      label: status === "IMPORTED" ? "Offline import" : "Collection",
       done: status !== "BLOCKED",
       note: `provider ${String(investigation.provider ?? "—")} · ${status}`,
       running: status === "RUNNING",
     },
     { label: "Evidence integrity", done: integrity.status === "VERIFIED", note: integrity.status },
-    { label: "Analysis", done: status === "FULL_LIVE_SUCCESS", note: "content, corrections, conversations" },
-    { label: "Relationship graph", done: status === "FULL_LIVE_SUCCESS", note: `${report.graph.metadata.edge_count} edges recorded` },
+    { label: "Analysis", done: status === "FULL_LIVE_SUCCESS" || status === "IMPORTED", note: "content, corrections, conversations" },
+    { label: "Relationship graph", done: status === "FULL_LIVE_SUCCESS" || status === "IMPORTED", note: `${report.graph.metadata.edge_count} edges recorded` },
     { label: "Findings", done: true, note: "classifications require analyst review" },
     { label: "Generated reports", done: true, note: "listed read-only on the Reports screen" },
   ];
@@ -217,6 +244,23 @@ export function InvestigationDetail() {
             <MetricCard label="Evidence records" value={records.evidence ?? 0} />
           </div>
 
+          {manifest && (
+            <Card>
+              <SectionTitle label="Imported sample" sub="Original section sizes overlap. Profile totals describe the account at collection time." />
+              <p className="mb-2 text-sm">
+                {unique.posts} distinct posts · {unique.target_authored_posts} target-authored · {unique.posts - unique.target_authored_posts} other or unattributed
+              </p>
+              <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
+                {Object.entries(rawCounts).map(([name, count]) => (
+                  <div key={name} className="flex justify-between gap-2">
+                    <dt>{name.replaceAll("_", " ")}</dt>
+                    <dd>{count}{restricted.includes(name) && " · members restricted"}</dd>
+                  </div>
+                ))}
+              </dl>
+            </Card>
+          )}
+
           <div>
             <SectionTitle label="Collected Datasets" sub="Latest run · memberships overlap and cannot be added as unique records" />
             <Card>
@@ -248,7 +292,9 @@ export function InvestigationDetail() {
                           <StatusPill status={dataset.status} />
                           <span className="ml-auto font-mono text-xs"
                             style={{ color: "var(--color-ink)" }}>
-                            {dataset.collected_count ?? 0} collected / {requested} requested
+                            {status === "IMPORTED" ? (dataset.status === "restricted"
+                              ? "Member details withheld" : (dataset.collected_count ?? 0) + " in imported sample")
+                              : (dataset.collected_count ?? 0) + " collected / " + requested + " requested"}
                           </span>
                         </div>
                         {Boolean(dataset.items?.length) && (
@@ -354,7 +400,7 @@ export function InvestigationDetail() {
 
         <div className="flex flex-col gap-5">
           <div>
-            <SectionTitle label="Live Intelligence" sub="collected data" />
+            <SectionTitle label="Stored records" sub="investigation totals" />
             <Card>
               <div className="flex flex-col gap-2">
                 {[
@@ -399,6 +445,59 @@ export function InvestigationDetail() {
                   {report.graph.metadata.every_edge_has_evidence ? "Yes" : "No"}
                 </KV>
               </dl>
+            </Card>
+          </div>
+          {manifest && (
+            <div>
+              <SectionTitle label="Imported Source" sub="offline twscrape aggregate import" />
+              <Card>
+                <dl>
+                  <KV label="File">{manifest.source.filename}</KV>
+                  <KV label="SHA-256">
+                    <span className="font-mono text-[11px]" title={manifest.source.sha256}>
+                      {manifest.source.sha256.slice(0, 16)}…
+                    </span>
+                  </KV>
+                  <KV label="Imported"><Timestamp value={manifest.imported_at} /></KV>
+                  <KV label="Collected"><Timestamp value={manifest.collection?.collected_at_utc ?? ""} /></KV>
+                  <KV label="Provenance verified">
+                    {manifest.verification?.provenance?.every((item) => item.verified) ? "Yes" : "Some mismatch"}
+                  </KV>
+                  <KV label="Evidence valid">
+                    {manifest.verification?.evidence_all_valid ? "Yes" : "No"}
+                  </KV>
+                  <KV label="Warnings">{manifest.warnings?.length ?? 0}</KV>
+                </dl>
+              </Card>
+            </div>
+          )}
+          <div>
+            <SectionTitle label="Dataset Exports" sub="JSON · provenance and coverage included" />
+            <Card>
+              {exports.length === 0 ? (
+                <p className="text-sm" style={{ color: "var(--color-muted)" }}>
+                  No dataset exports available.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-1 text-sm">
+                  {exports.map((item) => (
+                    <li key={item.name}>
+                      <a className="underline" href={api.datasetExportUrl(investigationId ?? "", item.name)} download>
+                        {item.name.replaceAll("_", " ")}.json
+                      </a>
+                      <span className="ml-2 text-xs" style={{ color: "var(--color-muted)" }}>
+                        {item.byte_size} B
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {restricted.length > 0 && (
+                <p className="mt-2 text-xs" style={{ color: "var(--color-warn-ink)" }}>
+                  Restricted datasets ({restricted.join(", ")}) export only their restriction
+                  status; the raw artifact stays retained server-side.
+                </p>
+              )}
             </Card>
           </div>
         </div>

@@ -26,6 +26,7 @@ export function Posts() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [onlyTarget, setOnlyTarget] = useState(false);
   const [kind, setKind] = useState("");
 
   useEffect(() => {
@@ -54,9 +55,21 @@ export function Posts() {
       const classification = (post.post_classification as Record<string, string>) ?? {};
       const postKind = String(classification.kind ?? "unclassified");
       const text = String(post.text ?? "").toLowerCase();
-      return (kind === "" || postKind === kind) && (needle === "" || text.includes(needle));
-    });
-  }, [body, search, kind]);
+      return (!onlyTarget || (!!body?.target_account_id && post.author_account_id === body.target_account_id))
+        && (kind === "" || postKind === kind) && (needle === "" || text.includes(needle));
+    }).sort((a, b) => (Date.parse(String(b.created_at)) || 0) - (Date.parse(String(a.created_at)) || 0));
+  }, [body, search, kind, onlyTarget]);
+
+  const timeline = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const post of posts) {
+      const time = Date.parse(String(post.created_at));
+      if (!Number.isFinite(time)) continue;
+      const month = new Date(time).toISOString().slice(0, 7);
+      counts.set(month, (counts.get(month) ?? 0) + 1);
+    }
+    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+  }, [posts]);
 
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} />;
@@ -85,6 +98,9 @@ export function Posts() {
       <DatasetRows datasets={body?.datasets} names={["replies", "mentions", "media", "context_tweets", "referenced_tweets", "unavailable_references"]} />
 
       <div className="flex flex-wrap items-center gap-2">
+        {Boolean(body?.target_account_id) && (
+          <Chip label="Target-authored only" active={onlyTarget} onClick={() => setOnlyTarget(!onlyTarget)} />
+        )}
         {kinds.map((key) => (
           <Chip
             key={key}
@@ -106,6 +122,19 @@ export function Posts() {
         />
       </div>
 
+      {timeline.length > 0 && (
+        <details className="rounded-lg p-3 text-xs" style={{ background: "var(--color-card)" }}>
+          <summary className="cursor-pointer">Timeline · filtered posts by publication month (UTC)</summary>
+          <p className="my-2">Only observed dates are shown. Missing months have unknown coverage.</p>
+          {timeline.map(([month, count]) => (
+            <div className="flex items-center gap-3 py-0.5" key={month}>
+              <span>{month}</span>
+              <meter className="w-1/2" min={0} max={posts.length} value={count} aria-label={month} />
+              <span>{count}</span>
+            </div>
+          ))}
+        </details>
+      )}
       {posts.length === 0 ? (
         <EmptyState
           title="No posts match"

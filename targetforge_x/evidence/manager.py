@@ -159,6 +159,8 @@ class EvidenceManager:
                     "request_id", "attempts", "credits_charged", "credits_remaining",
                     "prerequisite_lookup", "aggregate_fallback", "dataset",
                     "follower_mode", "search_query", "search_sort_order",
+                    # Offline aggregate-import provenance and restriction gating:
+                    "restricted", "import_source", "import_source_sha256", "section",
                 }
             },
             notes=notes or [],

@@ -118,6 +118,8 @@ def test_offline_provider_errors_and_timeout(status, error, monkeypatch, caplog)
         return httpx.Response(status, json={"message": "temporarily unavailable"})
 
     monkeypatch.setattr(httpx.Client, "get", unavailable)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     with pytest.raises(error) as exc:
         XFetchProvider(api_key=secret).get_profile("fixture_actor")
     assert secret not in str(exc.value) + caplog.text

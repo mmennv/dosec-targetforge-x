@@ -13,7 +13,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, ClassVar, Literal, Optional
+from typing import Annotated, Any, ClassVar, Literal, Optional
 
 from httpx import TransportError
 from pydantic import Field
@@ -270,6 +270,81 @@ class Pagination:
             return "page_limit"
         self.cursors.add(cursor)
         return None
+
+
+class PaginationPolicy(TFModel):
+    """Configurable bounded-pagination policy (planning and live collection).
+
+    Every bound is optional and safe: when a bound is absent the provider's
+    own default applies. Cursors are only ever recorded when the source really
+    returned one; nothing here synthesizes tokens, bypasses rate limits or
+    rotates accounts/proxies.
+    """
+
+    per_dataset_limits: dict[str, Annotated[int, Field(strict=True, ge=1, le=100)]] = Field(default_factory=dict)
+    pages_per_source: int = Field(default=1, ge=1, le=5)
+    overall_item_limit: Optional[int] = Field(default=None, ge=1, le=10000)
+    max_pages: int = Field(default=20, ge=1, le=100)
+    max_requests: Optional[int] = Field(default=None, ge=1, le=100)
+    max_runtime_seconds: Optional[int] = Field(default=None, ge=1, le=3600)
+    max_retries: int = Field(default=0, ge=0, le=5)
+    retry_backoff_seconds: int = Field(default=5, ge=0, le=3600)
+    deferral_on_429: bool = True
+    deferral_seconds: int = Field(default=60, ge=1, le=86400)
+    safe_cursors_only: bool = True
+    incremental_checkpoints: bool = True
+
+
+def evaluate_pagination_policy(
+    policy: PaginationPolicy,
+    *,
+    requests_used: int,
+    pages_fetched: int,
+    elapsed_seconds: float,
+    distinct_items: int,
+) -> dict[str, Any]:
+    """Evaluate a policy against observed progress (pure, offline, no network)."""
+
+    stop_reason: Optional[str] = None
+    notes: list[str] = []
+    if policy.max_requests is not None and requests_used >= policy.max_requests:
+        stop_reason = "request_budget_exhausted"
+    if pages_fetched >= policy.max_pages:
+        stop_reason = stop_reason or "page_limit"
+    if (policy.max_runtime_seconds is not None
+            and elapsed_seconds >= policy.max_runtime_seconds):
+        stop_reason = stop_reason or "runtime_exceeded"
+    if (policy.overall_item_limit is not None
+            and distinct_items >= policy.overall_item_limit):
+        stop_reason = stop_reason or "item_limit"
+    if policy.safe_cursors_only:
+        notes.append("Cursors are only recorded when the source actually returned one.")
+    if policy.incremental_checkpoints:
+        notes.append("Checkpoint rows are persisted incrementally per operation.")
+    if policy.deferral_on_429:
+        notes.append(
+            f"HTTP 429 responses are never hammered; collection defers for "
+            f"{policy.deferral_seconds}s before any further request."
+        )
+    return {
+        "allowed": stop_reason is None,
+        "stop_reason": stop_reason,
+        "requests_used": requests_used,
+        "requests_remaining": (
+            None if policy.max_requests is None else max(0, policy.max_requests - requests_used)
+        ),
+        "pages_remaining": max(0, policy.max_pages - pages_fetched),
+        "runtime_remaining_seconds": (
+            None if policy.max_runtime_seconds is None
+            else max(0.0, policy.max_runtime_seconds - elapsed_seconds)
+        ),
+        "items_remaining": (
+            None if policy.overall_item_limit is None
+            else max(0, policy.overall_item_limit - distinct_items)
+        ),
+        "dataset_caps": dict(sorted(policy.per_dataset_limits.items())),
+        "notes": notes,
+    }
 
 
 class XProvider(ABC):

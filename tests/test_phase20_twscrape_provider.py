@@ -302,6 +302,7 @@ def _install_fake_twscrape(monkeypatch) -> None:
 
     fake = type("twscrape", (), {"API": FakeAPI, "NoAccountError": NoAccountError})()
     monkeypatch.setitem(sys.modules, "twscrape", fake)
+    monkeypatch.setattr(TwscrapeProvider, "_twscrape_module", lambda self: fake)
 
 
 # ---------------------------------------------------------------------------
@@ -545,6 +546,7 @@ def test_target_outside_approval_scope_is_blocked(tmp_path, monkeypatch):
 def test_health_unavailable_when_twscrape_not_installed(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_ENABLE, "1")
     monkeypatch.setitem(sys.modules, "twscrape", None)  # force ImportError
+    monkeypatch.setattr("targetforge_x.providers.twscrape_provider.offline_block_reason", lambda _: None)
     provider = TwscrapeProvider(_approval(tmp_path))
     health = provider.health()
     assert health.status == ProviderStatus.UNAVAILABLE
@@ -624,6 +626,7 @@ def test_no_active_account_is_mapped_to_access_blocked(tmp_path, monkeypatch):
 
     fake = type("twscrape", (), {"API": FakeAPI})()
     monkeypatch.setitem(sys.modules, "twscrape", fake)
+    monkeypatch.setattr(TwscrapeProvider, "_twscrape_module", lambda self: fake)
     provider = TwscrapeProvider(_approval(tmp_path))
     with pytest.raises(ProviderAccessBlocked, match="no active account"):
         provider.get_profile("black1hp")

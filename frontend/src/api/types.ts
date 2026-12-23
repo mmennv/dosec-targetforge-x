@@ -219,3 +219,66 @@ export interface CreditsLedger {
   providers?: string[];
   [key: string]: unknown;
 }
+
+export interface TwscrapeImportResult {
+  investigation_id: string;
+  run_id?: string;
+  status: string;
+  target_username: string;
+  idempotent_replay: boolean;
+  source_sha256: string;
+  manifest_path?: string;
+  counts?: {
+    accounts: number;
+    posts: number;
+    interactions: number;
+    evidence: number;
+  };
+  restricted?: string[];
+  warnings?: string[];
+  [key: string]: unknown;
+}
+
+export interface ImportManifest {
+  schema_version: string;
+  source: {
+    filename: string;
+    sha256: string;
+    byte_size: number;
+    original_path?: string | null;
+    preserved: boolean;
+  };
+  imported_at: string;
+  collection?: {
+    tool?: string;
+    tool_version?: string;
+    collected_at_utc?: string;
+    collection_completed_utc?: string;
+    limits?: Record<string, unknown>;
+    collection_status?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  investigation?: {
+    investigation_id: string;
+    run_id: string;
+    target_username: string;
+    [key: string]: unknown;
+  };
+  verification?: {
+    provenance?: { section: string; verified: boolean }[];
+    evidence?: { evidence_id: string; verified: boolean }[];
+    evidence_all_valid?: boolean;
+    [key: string]: unknown;
+  };
+  counts?: Record<string, unknown>;
+  warnings?: string[];
+  errors?: string[];
+  [key: string]: unknown;
+}
+
+export interface DatasetExportRow {
+  name: string;
+  file_name: string;
+  byte_size: number;
+  relative_path: string;
+}

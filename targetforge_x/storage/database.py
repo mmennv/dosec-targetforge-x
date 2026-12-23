@@ -435,7 +435,12 @@ class Repository:
         notes: Optional[list[str]] = None,
         conn: Optional[sqlite3.Connection] = None,
     ) -> None:
-        inv = self.get_investigation(investigation_id)
+        if conn is None:
+            inv = self.get_investigation(investigation_id)
+        else:
+            row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?",
+                               (investigation_id,)).fetchone()
+            inv = self._investigation(row) if row else None
         if inv is None:
             raise KeyError(investigation_id)
         new_status = status or inv.status

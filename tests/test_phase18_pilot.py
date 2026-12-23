@@ -105,6 +105,8 @@ def transport(monkeypatch, body=None, status=200):
         return httpx.MockTransport(handle)
 
     monkeypatch.setattr(httpx, "HTTPTransport", install)
+    # Exercise the parser against the injected HTTP stub. conftest still denies sockets.
+    monkeypatch.setattr("targetforge_x.providers.xfetch_provider.offline_block_reason", lambda _: None)
     return calls
 
 

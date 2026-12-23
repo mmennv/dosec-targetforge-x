@@ -4,16 +4,16 @@ Each successful operation (profile, timeline/search, about, network sample or
 referenced tweet lookup) is journaled together with its exact raw bytes before
 the next network request is attempted. A resumed collection replays completed
 operations offline from verified checkpoint bytes and never re-requests them.
-Pagination tokens are never invented: twscrape's bounded adapter performs one
-page per operation and records cursor hashes only if a real cursor is present.
+Content sources default to one page. Optional subsequent pages require
+an explicit, unambiguous bottom cursor and their own checkpoint.
 """
 import json
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..models import CapabilityName as Cap
-from .base import (DatasetPage, DatasetSummary, PostsFetch, ProfileFetch,
+from .base import (PaginationPolicy, DatasetPage, DatasetSummary, PostsFetch, ProfileFetch,
                    ProviderAccessBlocked, ProviderCollection, ProviderError,
                    ProviderMalformedResponse, ProviderUpstreamDown)
 from .twscrape_provider import _index_raw_objects, _account_from_raw_user
@@ -152,17 +152,55 @@ def _cursor_hashes(page):
     return cursor_hash(request_cursor), cursor_hash(token)
 
 
-def collect(provider, username, limit, max_requests, checkpoint=None):
-    """Each source gets at most one yielded page. Related records never become target posts."""
+def _bottom_cursor(payload):
+    """Ignore embedded records, conflicting cursors and anything except an explicit bottom cursor."""
+    found = set()
+    def walk(obj):
+        if isinstance(obj, list):
+            for child in obj:
+                walk(child)
+        elif isinstance(obj, dict):
+            if obj.get("__typename") in ("Tweet", "TweetWithVisibilityResults"):
+                return
+            if obj.get("cursorType") == "Bottom":
+                value = obj.get("value")
+                if isinstance(value, str) and 0 < len(value) <= 4096:
+                    found.add(value)
+                return
+            for child in obj.values():
+                walk(child)
+    walk(payload.get("data"))
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def collect(provider, username, limit, max_requests, checkpoint=None, policy=None):
+    """Bounded sampling. Only content sources support opt-in extra pages."""
+    if policy is not None and not isinstance(policy, PaginationPolicy):
+        raise ValueError("Invalid pagination policy")
+    configured = policy is not None
+    policy = policy or PaginationPolicy()
+    if set(policy.per_dataset_limits) - set(DATASETS) - {"received", "from_target"}:
+        raise ValueError("Invalid pagination policy dataset")
+    if not policy.safe_cursors_only or not policy.incremental_checkpoints or not policy.deferral_on_429 or policy.max_retries:
+        raise ValueError("Unsafe pagination policy or automatic retries requested")
+    caps_by_name = policy.per_dataset_limits
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid post limit")
     if max_requests is not None and (type(max_requests) is not int or max_requests < 1):
         raise ValueError("Invalid request budget")
-    budget = min(max_requests or MAX_OPERATIONS, MAX_OPERATIONS)
+    budget = min(max_requests or MAX_OPERATIONS, policy.max_requests or MAX_OPERATIONS, MAX_OPERATIONS)
     journal = checkpoint
     remaining = budget - (journal.state.requests_used if journal is not None else 0)
     remaining = max(0, remaining)
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + min(120, policy.max_runtime_seconds or 120)
+    pages_used = sum(op.status == "completed" for op in journal.operations) if journal else 0
+    distinct = set()
+
+    def reset_time():
+        reset = _reset_from_provider(provider)
+        if not reset and configured:
+            reset = (datetime.now(timezone.utc) + timedelta(seconds=policy.deferral_seconds)).isoformat()
+        return reset
     provider._require_open("collect_username")
     approval = provider._approval
     caps = approval.capabilities
@@ -196,9 +234,10 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
         remaining -= 1
         try:
             profile = provider.get_profile(username)
+            pages_used += 1
         except ProviderError as exc:
             if journal is not None:
-                reset = _reset_from_provider(provider) if exc.code == "rate_limited" else None
+                reset = reset_time() if exc.code == "rate_limited" else None
                 journal.record_stop(
                     exc.code,
                     error_code=exc.code,
@@ -238,7 +277,18 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
             "rate_limit_reset": reset_at,
         }
 
+    def retain(kind, key):
+        identity = (kind, key)
+        if identity not in distinct and policy.overall_item_limit and len(distinct) >= policy.overall_item_limit:
+            issues[kind] = "item_limit"
+            return False
+        distinct.add(identity)
+        return True
+
     def add(name, key, row, raw):
+        if key not in groups[name] and len(groups[name]) >= caps_by_name.get(name, 10000):
+            issues[name] = "sample_limit"
+            return
         entry = groups[name].setdefault(key, {**row, "captures": []})
         if raw.capture_id not in entry["captures"]:
             entry["captures"].append(raw.capture_id)
@@ -269,6 +319,9 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
         own = author == target
         if post.author_username and (post.author_username.casefold() == username.casefold()) != own:
             issues[origin] = "unconfirmed_author"
+            return
+        if not retain("posts", pid):
+            issues[origin] = "item_limit"
             return
         row = post_row(post)
         row["source"] = origin
@@ -307,13 +360,19 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
                     dict(post_id=pid, media_key=media.media_key, type=media.media_type,
                          url=media.url, width=media.width, height=media.height), raw)
 
-    def read(name, method, arg, cap=n, key=None):
-        nonlocal remaining, stop, reset_at
+    def read(name, method, arg, cap=n, key=None, cursor=None):
+        nonlocal remaining, stop, reset_at, pages_used
         key = key or f"operation:{name}"
         if provider._cancel.is_set():
             stop = "cancelled"
-        if not remaining or time.monotonic() >= deadline:
+        if not remaining:
             stop = stop or "request_budget_exhausted"
+        elif pages_used >= policy.max_pages:
+            stop = stop or "page_limit"
+        elif policy.overall_item_limit and len(distinct) >= policy.overall_item_limit:
+            stop = stop or "item_limit"
+        elif time.monotonic() >= deadline:
+            stop = stop or "runtime_exceeded"
         if stop:
             issues[name] = stop
             if journal is not None:
@@ -329,10 +388,11 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
         remaining -= 1
         try:
             url = f"https://x.com/i/web/status/{arg}" if method == "tweet_details_raw" else source
-            raw = provider._fetch_page(method, arg, cap, url)
+            raw = provider._fetch_page(method, arg, cap, url, **({"cursor": cursor} if cursor else {}))
+            pages_used += 1
             if raw.request_metadata.get("x-rate-limit-remaining") == "0":
                 stop = "rate_limited"
-                reset_at = _reset_from_raw(raw) or _reset_from_provider(provider)
+                reset_at = _reset_from_raw(raw) or reset_time()
             payload = _decode_payload(raw)
             if payload.get("errors"):
                 issues[name] = "incomplete_page"
@@ -342,7 +402,7 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
             if exc.code not in {"not_found", "malformed_response"}:
                 stop = exc.code
                 if exc.code == "rate_limited":
-                    reset_at = _reset_from_provider(provider)
+                    reset_at = reset_time()
                 if journal is not None:
                     journal.record_stop(
                         stop,
@@ -371,7 +431,7 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
                 )
             return None
 
-    def process_operation(name, response):
+    def process_operation(name, response, cap, seen_ids):
         raw, payload = response
         if payload.get("errors"):
             issues[name] = "incomplete_page"
@@ -382,7 +442,8 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
             extras.append(DatasetPage(dataset="search", raw=raw, partial=True))
             return
         selected = []
-        for post in batch[:n]:
+        for post in batch[:cap]:
+            seen_ids.add(post.post_id)
             if name in ("mentions", "received") and post.author_account_id == target:
                 continue
             if name == "from_target" and post.author_account_id != target:
@@ -391,16 +452,18 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
             observe(post, raw, name)
             if posts.get(post.post_id) is post:
                 selected.append(post)
-        if len(batch) > n:
+        if len(batch) > cap:
             issues.setdefault(name, "sample_limit")
-        returned[name] = len(batch)
-        raw.entity_refs = [f"post:x:{p.post_id}" for p in batch[:n]]
+        returned[name] = returned.get(name, 0) + len(batch)
+        raw.entity_refs = [f"post:x:{p.post_id}" for p in batch[:cap]]
         if name in ("posts", "replies", "from_target"):
-            pages.append(PostsFetch(dataset=name, raw=raw, posts=selected,
-                                    available_count=len(batch), partial=name in issues))
+            page = PostsFetch(dataset=name, raw=raw, posts=selected,
+                              available_count=len(batch), partial=name in issues)
+            pages.append(page)
         else:
-            extras.append(DatasetPage(dataset=name, raw=raw, available_count=len(batch),
-                                      partial=name in issues))
+            page = DatasetPage(dataset=name, raw=raw, available_count=len(batch), partial=name in issues)
+            extras.append(page)
+        return page
 
     def replay_completed(key):
         raw = journal.load_raw(key)
@@ -423,41 +486,46 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
                     progress=progress(),
                 )
             continue
-        stored = journal.get_operation(key) if journal is not None else None
-        if stored is not None:
-            if stored.status == "completed":
-                process_operation(name, replay_completed(key))
-            elif stored.status == "terminal":
+        seen_tokens, seen_ids = set(), set()
+        cursor = None
+        maximum = min(limit, caps_by_name.get(name, limit))
+        for number in range(policy.pages_per_source):
+            cap = min(n, maximum - len(seen_ids))
+            if cap <= 0:
+                break
+            page_key = key if not number else f"{key}:{number + 1}"
+            stored = journal.get_operation(page_key) if journal is not None else None
+            if stored and stored.status != "completed":
                 issues[name] = stored.error_code or "malformed_response"
-            else:
-                issues[name] = stored.error_code or "review_required"
-            continue
-        response = read(name, method, arg, key=key)
-        if not response:
-            continue
-        raw, payload = response
-        process_operation(name, response)
-        if journal is not None:
-            page = pages[-1] if name in ("posts", "replies", "from_target") and pages else (
-                extras[-1] if extras else None
+                break
+            response = replay_completed(page_key) if stored else read(
+                name, method, arg, cap, key=page_key, cursor=cursor
             )
-            cursor_in, cursor_out = _cursor_hashes(page)
-            journal.record_operation(
-                key,
-                status="completed",
-                dataset=name,
-                raw=raw,
-                error_code=(
-                    issues.get(name)
-                    if issues.get(name) in {"malformed_response", "incomplete_page", "unconfirmed_author"}
-                    else None
-                ),
-                progress=progress(),
-                item_count=len(groups.get(name, {})),
-                returned_count=returned.get(name),
-                cursor_in_sha256=cursor_in,
-                cursor_out_sha256=cursor_out,
-            )
+            if not response:
+                break
+            raw, payload = response
+            page = process_operation(name, response, cap, seen_ids)
+            token = _bottom_cursor(payload) if page and policy.pages_per_source > 1 else None
+            if token and token in seen_tokens:
+                issues[name] = "cursor_cycle"
+                token = None
+            if page is not None:
+                page.request_cursor, page.next_cursor = cursor, token
+            if journal is not None and not stored:
+                cursor_in, cursor_out = _cursor_hashes(page)
+                journal.record_operation(
+                    page_key, status="completed", dataset=name, raw=raw,
+                    error_code=issues.get(name), progress=progress(),
+                    item_count=len(groups.get(name, {})), returned_count=returned.get(name),
+                    cursor_in_sha256=cursor_in, cursor_out_sha256=cursor_out,
+                )
+            if not token or issues.get(name) or not page.available_count:
+                break
+            if len(seen_ids) >= maximum or number + 1 == policy.pages_per_source:
+                issues[name] = "sample_limit"
+                break
+            seen_tokens.add(token)
+            cursor = token
 
     about_key = "about"
     if not approval.about:
@@ -521,7 +589,7 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
                     progress=progress(),
                 )
             continue
-        cap = min(n, approval.network_limit)
+        cap = min(n, approval.network_limit, caps_by_name.get(name, n))
         stored = journal.get_operation(key) if journal is not None else None
         if stored is not None:
             if stored.status == "completed":
@@ -546,7 +614,8 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
         if count > cap:
             issues[name] = "sample_limit"
         for row in rows:
-            groups[name][row["id"]] = row
+            if retain("account", row["id"]):
+                groups[name][row["id"]] = row
         extras.append(DatasetPage(dataset=name, raw=raw, items=rows, available_count=count))
         if journal is not None and stored is None:
             page = extras[-1]
@@ -577,7 +646,7 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
     else:
         if len(references) > MAX_REFERENCES:
             issues[name] = "sample_limit"
-        for pid in list(references)[:MAX_REFERENCES]:
+        for pid in list(references)[:min(MAX_REFERENCES, caps_by_name.get(name, MAX_REFERENCES))]:
             key = f"reference:{pid}"
             stored = journal.get_operation(key) if journal is not None else None
             if stored is not None:
@@ -600,7 +669,7 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
                 detail = next((p for p in provider.normalize(raw).posts if p.post_id == pid), None)
             except (ValueError, KeyError, TypeError, AttributeError, ProviderError):
                 detail = None
-            if detail and detail.author_account_id:
+            if detail and detail.author_account_id and retain("posts", pid):
                 add(name, pid, dict(post_row(detail), referenced_by=list(dict.fromkeys(references[pid]))), raw)
                 raw.entity_refs = [f"post:x:{pid}"]
             else:
@@ -637,19 +706,20 @@ def collect(provider, username, limit, max_requests, checkpoint=None):
         if name == "unavailable_references" and not rows:
             issue = issues.get("referenced_tweets")
         size = (1 if name in ("profile", "about") else min(n, approval.network_limit or n) if name in NETWORK
-                else MAX_REFERENCES if "reference" in name else n)
+                else MAX_REFERENCES if "reference" in name else limit if configured else n)
+        size = min(size, caps_by_name.get(name, size))
         if len(rows) > size:
             issue = issue or "sample_limit"
         rows = rows[:size]
         status = "completed" if rows else "empty"
         if issue:
             status = "partial" if rows else "rate_limited" if issue == "rate_limited" else (
-                "unavailable" if issue in ("review_required", "cancelled", "request_budget_exhausted",
+                "unavailable" if issue in ("review_required", "cancelled", "request_budget_exhausted", "runtime_exceeded", "page_limit", "item_limit",
                                            "access_blocked", "not_found") else "partial" if issue == "sample_limit" else "failed"
             )
         datasets.append(DatasetSummary(dataset=name, requested_limit=size, items=rows,
                         status=status, collected_count=len(rows), returned_count=max(len(rows), returned.get(name, 0)),
-                        mode="one page per operation", stop_reason=issue or "sample_only",
+                        mode="bounded pages" if policy.pages_per_source > 1 else "one page per operation", stop_reason=issue or "sample_only",
                         error_code=None if issue == "sample_limit" else issue))
     for page in extras:
         page.stop_reason = issues.get(page.dataset, "sample_only")

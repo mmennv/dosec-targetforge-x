@@ -16,7 +16,7 @@ export function DatasetRows({ datasets, names }: { datasets: unknown; names?: st
       {groups.map(group => (
         <details key={group.dataset} className="py-1.5 text-sm">
           <summary className="cursor-pointer capitalize">
-            {group.dataset.replaceAll("_", " ")} · {group.items.length}{" "}
+            {group.dataset.replaceAll("_", " ")} · {group.status === "restricted" ? "Member details withheld" : group.items.length}{" "}
             <StatusPill status={group.status} /> <span className="text-xs">{group.stop_reason}</span>
           </summary>
           {group.items.map((item, index) => (

@@ -44,6 +44,7 @@ class ProviderStatus(str, Enum):
 class InvestigationStatus(str, Enum):
     CREATED = "CREATED"
     RUNNING = "RUNNING"
+    IMPORTED = "IMPORTED"
     FULL_LIVE_SUCCESS = "FULL_LIVE_SUCCESS"
     PARTIAL_LIVE_SUCCESS = "PARTIAL_LIVE_SUCCESS"
     BLOCKED = "BLOCKED"
@@ -51,6 +52,7 @@ class InvestigationStatus(str, Enum):
 
 
 class CollectionStatus(str, Enum):
+    IMPORTED = "IMPORTED"
     FULL_LIVE_SUCCESS = "FULL_LIVE_SUCCESS"
     PARTIAL_LIVE_SUCCESS = "PARTIAL_LIVE_SUCCESS"
     BLOCKED = "BLOCKED"

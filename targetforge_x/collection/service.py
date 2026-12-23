@@ -156,6 +156,27 @@ class CollectionService:
             investigation, provider_id=provider_id, max_requests=max_requests, request_key=action_key
         )
 
+    def import_collection(self, investigation, provider, collection):
+        """Persist one immutable offline snapshot using the same evidence transaction."""
+        iid = investigation.investigation_id
+        run = CollectionRun(investigation_id=iid, provider=provider.provider_id,
+                            requested_limit=investigation.requested_limit, started_at=investigation.created_at)
+        with ExitStack() as cleanup:
+            with self.repo.transaction() as conn:
+                self.repo.create_investigation(investigation, conn=conn)
+                self.repo.save_collection_run(run, conn=conn)
+                counts = self._persist_collection(
+                    investigation, provider, collection, run.run_id, conn, cleanup,
+                    importing=True,
+                )
+                investigation, run = self._finalize_run(
+                    investigation, provider, collection, run, counts, conn, importing=True,
+                )
+            cleanup.pop_all()
+        return InvestigationOutcome(investigation=investigation, run=run,
+                                    counts=self.repo.counts(iid),
+                                    capability_matrix=self.router.capability_matrix())
+
     def recollect(
         self,
         investigation_id: str,
@@ -169,6 +190,8 @@ class CollectionService:
         investigation = self.repo.get_investigation(investigation_id)
         if investigation is None:
             raise KeyError(investigation_id)
+        if investigation.status == InvestigationStatus.IMPORTED:
+            raise LiveGuardError("immutable_import", "Start a separate investigation for new data")
         pending_checkpoint = self.repo.latest_resumable_checkpoint(
             investigation.investigation_id
         )
@@ -435,6 +458,10 @@ class CollectionService:
         stop = collection.error_code or collection.stop_reason
         if stop in {"rate_limited", "cancelled", "access_blocked"}:
             return "resumable"
+        if stop in {"item_limit", "page_limit"}:
+            return "exhausted"
+        if stop == "runtime_exceeded":
+            return "resumable"
         if stop == "request_budget_exhausted":
             # The collector also reports a wall-clock deadline stop with this
             # code. Resume remains safe only when unused request budget exists;
@@ -492,6 +519,8 @@ class CollectionService:
                 "no provider request was made.",
             ) from exc
         budget = self._twscrape_expected_budget()
+        if provider.policy and provider.policy.max_requests:
+            budget = min(budget, provider.policy.max_requests)
         try:
             context, fingerprint = provider.checkpoint_context(
                 target,
@@ -635,6 +664,8 @@ class CollectionService:
                         journal.begin_attempt(run.run_id)
                     else:
                         budget = self._twscrape_budget(max_requests)
+                        if provider.policy and provider.policy.max_requests:
+                            budget = min(budget, provider.policy.max_requests)
                         context, fingerprint = provider.checkpoint_context(
                             investigation.target_username,
                             investigation.requested_limit,
@@ -784,7 +815,9 @@ class CollectionService:
         seen_by_dataset: dict[str, set[str]] = {}
         records = []
         for offset, page in enumerate(pages):
-            if page.dataset not in DATASET_PAGES or page.dataset == "posts":
+            import_section = (page.dataset in {"tweets", "replies_authored", "source_artifact"}
+                              and page.raw.request_metadata.get("import_source_sha256"))
+            if not import_section and (page.dataset not in DATASET_PAGES or page.dataset == "posts"):
                 raise ProviderMalformedResponse("Invalid dataset response label")
             raw = page.raw
             if not isinstance(raw, RawResponse) or not (raw.source_url or raw.endpoint):
@@ -857,7 +890,7 @@ class CollectionService:
 
     def _finalize_run(
         self, investigation: Investigation, provider: XProvider, collection: ProviderCollection,
-        run: CollectionRun, counts: dict[str, int], conn: sqlite3.Connection,
+        run: CollectionRun, counts: dict[str, int], conn: sqlite3.Connection, *, importing=False,
     ) -> tuple[Investigation, CollectionRun]:
         has_account = counts.get("accounts", 0) > 0
         has_posts = counts.get("posts", 0) > 0
@@ -874,14 +907,18 @@ class CollectionService:
             )
             if requested_datasets else True
         )
-        if collection.partial and collection.stop_reason:
+        if collection.partial and collection.stop_reason and not importing:
             collection.limitations.append(f"Collection stopped at {collection.stop_reason}.")
         for item in missing_datasets:
             detail = item.error_code or item.status
             collection.limitations.append(
                 f"Requested dataset {item.dataset} was not fully collected: {item.status} ({detail})."
             )
-        if (has_account and counts["posts"] >= 2 and counts["post_edges"]
+        if importing:
+            status = CollectionStatus.IMPORTED
+            investigation_status = InvestigationStatus.IMPORTED
+            error_code = error_message = None
+        elif (has_account and counts["posts"] >= 2 and counts["post_edges"]
                 and not collection.partial and datasets_complete):
             status = CollectionStatus.FULL_LIVE_SUCCESS
             investigation_status = InvestigationStatus.FULL_LIVE_SUCCESS
@@ -919,7 +956,7 @@ class CollectionService:
             [
                 error_message,
                 *collection.limitations,
-                *provider.capabilities().limitations,
+                *([] if importing else provider.capabilities().limitations),
             ]
         )
         run = run.model_copy(
@@ -959,7 +996,7 @@ class CollectionService:
 
     def _persist_collection(
         self, investigation: Investigation, provider: XProvider, collection: ProviderCollection,
-        run_id: str, conn: sqlite3.Connection, rollback: ExitStack,
+        run_id: str, conn: sqlite3.Connection, rollback: ExitStack, *, importing=False,
     ) -> dict[str, int]:
         inv_id = investigation.investigation_id
         self._complete_dataset_summaries(investigation, collection)
@@ -1045,10 +1082,19 @@ class CollectionService:
         observations = [[]]
         expected = None
         seen = set()
+        independent_last = {}
         for index, page in enumerate(pages, 1):
             independent = provider.provider_id == "twscrape" and page.dataset in {"replies", "from_target"}
             if independent:
-                if page.request_cursor or page.next_cursor or any(t.dataset == page.dataset for t in traces):
+                previous = independent_last.get(page.dataset)
+                if previous is None:
+                    expected = None
+                    seen = set()
+                else:
+                    if not expected:
+                        raise ProviderMalformedResponse("Missing next cursor")
+                    previous.stop_reason = None
+                if page.request_cursor != expected:
                     raise ProviderMalformedResponse("Invalid independent timeline sample")
             elif page.request_cursor != expected or (index > 1 and not expected):
                 raise ProviderMalformedResponse("Discontinuous response sequence")
@@ -1069,6 +1115,7 @@ class CollectionService:
             )
             if independent:
                 trace.dataset = page.dataset
+                independent_last[page.dataset] = trace
                 trace.stop_reason = "sample_only"
             traces.append(trace)
             observed = []
@@ -1110,7 +1157,7 @@ class CollectionService:
         posts = list(distinct.values())
         # Preserve the captured page and each actual author. A timeline can also
         # contain context from other accounts, which cannot prove target activity.
-        if any(not matches_profile_author(account, post) for post in posts):
+        if not importing and any(not matches_profile_author(account, post) for post in posts):
             collection.partial = True
             collection.error_code = collection.error_code or "post_author_unconfirmed"
             collection.limitations.append(

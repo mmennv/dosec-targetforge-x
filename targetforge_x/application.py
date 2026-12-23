@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+from threading import Lock
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +27,8 @@ from .providers.registry import build_default_router
 from .providers.routing import ProviderRouter
 from .reporting import build_report, export_formats
 from .storage.database import Repository
+
+_IMPORT_LOCK = Lock()
 
 _REPORT_ID_RE = re.compile(r"(rep_[0-9a-f]{6,})", re.IGNORECASE)
 
@@ -103,6 +109,71 @@ class Application:
             idempotency_key=idempotency_key,
             dataset_limits=dataset_limits, approved_credits=approved_credits,
         )
+
+    def import_twscrape_aggregate(self, source, **options):
+        from .config import PROJECT_ROOT
+        from .imports.twscrape_import import TwscrapeImportError, import_twscrape_aggregate
+        from .offline import offline_mode
+
+        paths = (self.settings.db_path, self.settings.data_dir, self.settings.reports_dir)
+        if not offline_mode() or any(
+            path.resolve().is_relative_to(PROJECT_ROOT / folder)
+            for path in paths for folder in ("data", "reports")
+        ):
+            raise TwscrapeImportError("Offline import requires isolated storage and TARGETFORGE_OFFLINE=1")
+        with _IMPORT_LOCK:
+            return import_twscrape_aggregate(self, source, **options)
+
+    def import_manifest(self, iid):
+        path = self._report_directory(iid) / "import_manifest.json"
+        if not path.is_file() or path.is_symlink():
+            return None
+        manifest = json.loads(path.read_bytes())
+        if manifest["investigation"]["investigation_id"] != iid:
+            raise ValueError("Manifest investigation mismatch")
+        source = manifest["source"]
+        record = self.repository.get_evidence(iid, source["evidence_id"])
+        if (not record or record.request_metadata.get("dataset") != "source_artifact"
+                or source["sha256"] != record.content_sha256 or not self.evidence.verify(record).valid):
+            raise ValueError("Manifest source verification failed")
+        return manifest
+
+    def dataset_exports(self, iid):
+        """Write versioned JSON only on an explicit local export request."""
+        from tempfile import mkdtemp
+        from .reporting.dataset_exports import write_dataset_exports
+        from .evidence.manager import EvidenceIntegrityError
+
+        report = self.report(iid)
+        if report["evidence_integrity"]["status"] != "VERIFIED":
+            raise EvidenceIntegrityError("Dataset export requires verified observations")
+        root = self._report_directory(iid)
+        root.mkdir(parents=True, exist_ok=True)
+        destination = mkdtemp(prefix="datasets-", dir=root)
+        return write_dataset_exports(report, destination, import_manifest=self.import_manifest(iid))
+
+    def dataset_documents(self, iid):
+        from .reporting.dataset_exports import build_dataset_exports
+        report = self.report(iid)
+        if report["evidence_integrity"]["status"] != "VERIFIED":
+            return {}
+        return build_dataset_exports(report, import_manifest=self.import_manifest(iid))
+
+    def evidence_download_allowed(self, iid, eid):
+        from .imports.twscrape_import import load_network_authorization, network_authorized
+        record = self.repository.get_evidence(iid, eid)
+        if not record or not self.evidence.verify(record).valid:
+            return False, "Evidence verification failed"
+        meta = record.request_metadata
+        if not meta.get("restricted"):
+            return True, ""
+        direction = meta.get("dataset")
+        if direction != "source_artifact":
+            review = load_network_authorization(os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION"))
+            subject = self.repository.get_investigation(iid)
+            if network_authorized(review, subject.target_username, direction):
+                return True, ""
+        return False, "Restricted source material"
 
     @property
     def imports(self):
@@ -265,6 +336,7 @@ class Application:
         selected_id = selected_cap.provider_id if selected_cap else provider_id
         from .providers.twscrape_collection import DATASETS, MAX_OPERATIONS
         primary = selected_id == "twscrape"
+        policy = self.router.get(selected_id).policy if primary else None
         reason = self.router.get(selected_id).target_blocker(normalized) if primary else None
         eligible = bool(selected_id and selected_id in candidate_ids and not reason)
         estimate = estimate_collection_cost(
@@ -385,7 +457,8 @@ class Application:
             "collection_plan": {
                 "default_datasets": list(DATASETS) if primary else ["profile", "posts", "replies", "followers", "following", "mentions", "media"],
                 "per_dataset_limit": min(10, limit),
-                "max_requests": min(MAX_OPERATIONS if primary else 2 if compatible else 6 if timeline else 7, limits["effective_max_requests"]),
+                "max_requests": min(policy.max_requests if policy and policy.max_requests else MAX_OPERATIONS,
+                                    MAX_OPERATIONS if primary else 2 if compatible else 6 if timeline else 7, limits["effective_max_requests"]),
                 "max_credits_at_published_rates": estimate["maximum_credits"] if timeline or primary else min(
                     9 + 4 * min(limit, 10), self.settings.live_credit_budget or 49
                 ),
@@ -395,7 +468,8 @@ class Application:
                 "search_mode": "scoped" if primary else "disabled" if timeline else "recent_only",
                 "historical_search_enabled": False,
                 "note": (
-                    "One page per approved operation, up to ten rows each and eight referenced posts."
+                    f"Up to {policy.pages_per_source} pages per content source within server limits. Network samples require scoped review."
+                    if policy else "One page per approved operation, up to ten rows each and eight referenced posts."
                     if primary else
                     "One profile and one bounded /2 user timeline. No media, dedicated replies or audience reads."
                     if compatible else
@@ -449,7 +523,11 @@ class Application:
             "posts": report["posts"],
             "datasets": report["collection"]["datasets"],
             "media": report["media"],
-            "classification_summary": corrections.get("classification_summary"),
+            "target_account_id": (report.get("primary_account") or {}).get("account_id"),
+            "classification_summary": (
+                dict(Counter(p["post_classification"]["kind"] for p in report["posts"]))
+                if report["report_status"] == "IMPORTED" else corrections.get("classification_summary")
+            ),
             "post_classifications": corrections.get("post_classifications"),
             "activity_summary": report["analysis"]["content"]["activity_summary"],
             "evidence_integrity": report["evidence_integrity"],
