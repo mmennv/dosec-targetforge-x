@@ -53,7 +53,12 @@ def test_import_gallery_graph_export_and_preservation(tmp_path):
         "PRIVATE" not in export.text and "no-store" in export.headers["cache-control"]
     )
     assert "attachment" in export.headers["content-disposition"]
-    assert export.json() == gallery
+    downloaded = export.json()
+    # Each request performs its own checks, so only the verification time can differ.
+    for response_body in (downloaded, gallery):
+        for record in response_body["evidence"].values():
+            assert record["current_verification"].pop("checked_at")
+    assert downloaded == gallery
     for direction in ("followers", "following", "verified_followers"):
         assert client.get(explorer + "/data." + direction).status_code == 403
     assert before["evidence"] == app.report(iid)["evidence"]
@@ -204,5 +209,6 @@ def test_nested_observations_are_scoped_and_redacted():
     assert items["100"]["status"] == "metadata_only"
     assert items["23"]["status"] == "restricted"
     assert items["25"]["status"] == "withheld"
-    assert items["99"]["evidence_ids"] == ["ev"]
+    # A section name without a corresponding verified section digest is insufficient.
+    assert items["99"]["evidence_ids"] == ["src"]
     assert not result["relationships"]

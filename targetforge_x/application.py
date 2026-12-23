@@ -621,12 +621,23 @@ class Application:
         }
 
     def evidence_bundle(self, investigation_id: str) -> dict[str, Any]:
+        from .evidence.manager import EvidenceIntegrityError
+        from .evidence.status import evidence_rows, retained_source
+
         report = self.report(investigation_id)
+        try:
+            doc, source = retained_source(self, self.repository.get_investigation(investigation_id))
+        except EvidenceIntegrityError:
+            # Keep failed checks visible in Evidence Center. Explorer remains fail-closed.
+            doc, source = None, None
+        rows = evidence_rows(report, doc, source)
         return {
             "investigation_id": investigation_id,
             "report_status": report["report_status"],
-            "evidence": report["evidence"],
-            "integrity": report["evidence_integrity"],
+            "evidence": rows,
+            "integrity": {**report["evidence_integrity"], "records": {
+                item["evidence_id"]: item["current_verification"] for item in rows
+            }},
             "coverage": report["coverage"],
         }
 

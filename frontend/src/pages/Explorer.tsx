@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { MemberAvatar, MemberSummary, useMemberPreviews } from "./MemberDetails";
-import { PostMedia } from "../components/Media";
+import { EvidenceStatus } from "../components/EvidenceStatus";
+import { EvidenceOrigin, PostMedia } from "../components/Media";
 import { parseSource, exact } from "../api/json";
 import { api } from "../api/client";
 import { ErrorBox, Loading } from "../components/ui";
@@ -295,6 +296,10 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
           }}>Copy record JSON</button>}
           <small role="status">{notice}</small>
         </div>
+        {section.key === "normalized.evidence" && <>
+          <EvidenceStatus record={current.value as Row}/>
+          {params.get("media") && <EvidenceOrigin mediaKey={params.get("media")!} eid={current.id}/>}
+        </>}
         {member && <>
           <MemberSummary key={previews.urls?.[current.index] ?? "offline"} row={current.value as Row} src={previews.urls?.[current.index]} />
           <p className="tf-caption">Stored record {current.index+1} · {view === "JSON" ? "Original JSON" : "Source fields"} · Sensitive fields and nested lists are withheld.</p>
@@ -390,7 +395,7 @@ function Workspace({id}: {id: string}) {
   const active = menu.sections.find(item => item.key === (params.get("section") || "normalized.posts"));
   return <div className="tf-explorer">
     <div className="tf-heading">
-      <div><small>@{menu.target} · {menu.integrity}</small><h1>All Collected Data</h1></div>
+      <div><small>@{menu.target} · Investigation integrity · {menu.integrity}</small><h1>All Collected Data</h1></div>
       <div className="tf-links">
         {menu.source && <Link to="?section=original">{menu.appearances} appearances</Link>}
         <Link to="?section=normalized.posts">{menu.source ? menu.unique + " unique IDs · " : ""}{menu.normalized} normalized</Link>

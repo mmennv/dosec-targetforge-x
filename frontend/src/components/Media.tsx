@@ -1,18 +1,24 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { EvidenceStatus, type CheckedRecord } from "./EvidenceStatus";
 import { api } from "../api/client";
 import { exact, parseSource } from "../api/json";
 import "./media.css";
 
 type Post = {id: string; stored: boolean; created_at: string | null; author: string | null; text: string | null};
+interface Observation {
+  path: string; post_id: string | null; evidence_id: string; relationship: string;
+  context_post_id?: string; account_id?: string; username?: string;
+}
 export interface Asset {
   key: string; media_id: string | null; kind: string; status: string; stored: boolean;
   original_url: string | null; thumbnail_url: string | null; preview: string | null;
   playback: string[]; posts: Post[]; evidence_ids: string[];
-  metadata: unknown[]; observations: {path: string; post_id: string | null}[];
+  metadata: unknown[]; observations: Observation[];
 }
 interface Gallery {
   investigation_id: string; integrity: string; source_sha256: string | null;
+  evidence: Record<string, CheckedRecord>; source_evidence_id?: string;
   counts: Record<string, number>; relationships: number; items: Asset[];
 }
 type Result = "Loaded" | "Unavailable";
@@ -24,6 +30,7 @@ interface MediaState {
 export const MediaContext = createContext<MediaState | null>(null);
 
 export function MediaProvider({ id, children }: {id: string; children: ReactNode}) {
+  const {pathname} = useLocation();
   const [requested, request] = useState(false);
   const [gallery, setGallery] = useState<Gallery>();
   const [error, setError] = useState("");
@@ -31,6 +38,8 @@ export function MediaProvider({ id, children }: {id: string; children: ReactNode
   const [results, setResults] = useState<Record<string, Result>>({});
   useEffect(() => {
     if (!requested) return;
+    setError("");
+    setGallery(undefined);
     const controller = new AbortController();
     async function load() {
       const response = await fetch(api.mediaUrl(id), {cache:"no-store", signal:controller.signal});
@@ -42,7 +51,7 @@ export function MediaProvider({ id, children }: {id: string; children: ReactNode
     }
     load().catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
-  }, [requested, id]);
+  }, [requested, id, pathname]);
 
   return <MediaContext.Provider value={{id, gallery, error, online, request, results,
     enable: on => { setOnline(on); setResults({}); },
@@ -129,6 +138,46 @@ function sourceLink(item: Asset, pid: string, base: string) {
   </Link>;
 }
 
+function SourceMatch({row}: {row: Observation}) {
+  return <>
+    <p>{row.username && "@"+row.username+" · "}{row.account_id && "Account "+row.account_id+" · "}
+      {row.context_post_id && "In post "+row.context_post_id+" · "}
+      {row.post_id && "Post "+row.post_id+" · "}
+      {row.relationship === "normalized_post_reference" ? "Derived record path" : "Source JSON path"}</p>
+    <code>{row.path}</code>
+  </>;
+}
+
+function SourceMatches({item,eid}: {item:Asset; eid:string}) {
+  const rows = item.observations.filter(row => row.evidence_id===eid);
+  if (!rows.length) return <p>No matching source path recorded.</p>;
+  const first = rows[0];
+  return <>
+    <p>{first.relationship==="normalized_post_reference" ?
+      "The stored post references this media. The evidence supports the post record." :
+      first.relationship==="import_field" ? "The imported JSON contains this media field." :
+      "This retained response section contains the media field at the path below."}</p>
+    <SourceMatch row={first}/>
+    {rows.length>1 && <details><summary>All {rows.length} matching source paths</summary>
+      <ol>{rows.map((row,n)=><li key={n}><SourceMatch row={row}/></li>)}</ol></details>}
+  </>;
+}
+
+export function EvidenceOrigin({mediaKey,eid}: {mediaKey:string; eid:string}) {
+  const {gallery,error,id}=useMedia();
+  const item=gallery?.items.find(x=>x.key===mediaKey && x.evidence_ids.includes(eid));
+  if (!item) return <p>{error || (gallery ? "This media item has no matching link to this evidence." : "Checking media source…")}</p>;
+  return <aside className="tf-support">
+    <Link to={"/investigations/"+id+"/media?item="+encodeURIComponent(item.key)}>
+      ← Back to {kinds[item.kind]} · {item.media_id || item.key}
+    </Link>
+    <SourceMatches item={item} eid={eid}/>
+    <p>Retained metadata only. The remote file itself was not hashed.</p>
+    {item.original_url && <p>Media URL · <code>{item.original_url}</code></p>}
+    {gallery?.source_evidence_id && <small>Import anchor · {gallery.source_evidence_id} · {gallery.source_sha256}</small>}
+  </aside>;
+}
+
 export function MediaDialog({item, close}: {item?: Asset; close: () => void}) {
   const ref = useRef<HTMLDialogElement>(null);
   const {id,gallery,error,online} = useMedia();
@@ -160,8 +209,13 @@ export function MediaDialog({item, close}: {item?: Asset; close: () => void}) {
           {post.author && " · @"+post.author} · {post.created_at ?? "No publication time"}
           {post.text && <p dir="auto">{post.text}</p>}
         </article>)}
-        <section><b>Evidence · {gallery?.integrity}</b>
-          {item.evidence_ids.map(eid => <Link key={eid} className="block" to={base+"/explorer?section=normalized.evidence&record="+encodeURIComponent(eid)}>{eid} ↗</Link>)}
+        <section><b>Supporting evidence · {item.evidence_ids.length} records</b>
+          <p>Checks cover retained records. Remote media files have not been hashed.</p>
+          {item.evidence_ids.map(eid => <div key={eid} className="tf-support">
+            <EvidenceStatus compact record={gallery?.evidence?.[eid] ?? {}}/>
+            <SourceMatches item={item} eid={eid}/>
+            <Link className="block mt-2" to={base+"/explorer?section=normalized.evidence&record="+encodeURIComponent(eid)+"&media="+encodeURIComponent(item.key)}>Inspect {eid} ↗</Link>
+          </div>)}
           {gallery?.source_sha256 && <p>Source SHA-256 · {gallery.source_sha256}</p>}
         </section>
         <details><summary>Source paths ({item.observations.length})</summary><pre>{exact(item.observations)}</pre></details>

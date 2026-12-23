@@ -14,7 +14,8 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { MediaGallery } = await vite.ssrLoadModule("/src/pages/MediaGallery.tsx");
-const { MediaContext, GraphMedia, PostMedia } = await vite.ssrLoadModule("/src/components/Media.tsx");
+const { EvidenceStatus } = await vite.ssrLoadModule("/src/components/EvidenceStatus.tsx");
+const { MediaContext, GraphMedia, PostMedia, MediaDialog, EvidenceOrigin } = await vite.ssrLoadModule("/src/components/Media.tsx");
 const { parseSource, exact } = await vite.ssrLoadModule("/src/api/json.ts");
 const id = "9007199254740993123";
 const photo = {
@@ -59,4 +60,37 @@ test("video and GIF sources require explicit enablement and never autoplay", () 
   assert.doesNotMatch(view(false),/<video/);
   assert.match(view(true),/<video .*preload="none"/);
   assert.doesNotMatch(view(true),/autoplay/i);
+});
+
+test("a media link carries the exact record and item, with independent status labels", () => {
+  const row = {
+    endpoint:"SearchTimeline",provider:"synthetic",http_status:200,
+    verification_status:"UNVERIFIED",representation:"parsed_serialization",
+    current_verification:{integrity:"VERIFIED",file_integrity:"VERIFIED",metadata_integrity:"VERIFIED",
+      normalized_integrity:"NOT_CHECKED",provenance:"INCOMPLETE",stored_status:"UNVERIFIED",
+      checked_at:"2026-01-02T03:04:05Z",retrieval:"REPORTED_2XX"},
+  };
+  const avatar = {...photo,kind:"avatar",key:"avatar:sample",media_id:null,posts:[],
+    observations:[{path:"raw.search.test.avatar.image_url",evidence_id:"ev_test",relationship:"response_field",
+      account_id:"99",username:"sample"}]};
+  const gallery={items:[avatar],evidence:{ev_test:row},integrity:"VERIFIED"};
+  function screen(component) {
+    return renderToStaticMarkup(h(MemoryRouter,null,h(MediaContext.Provider,
+      {value:{id:"local",gallery,online:false,results:{}}},component)));
+  }
+  const html=screen(h(MediaDialog,{item:avatar}));
+  for (const text of ["Record integrity · VERIFIED","Stored status · UNVERIFIED","Local provenance · INCOMPLETE",
+    "Recorded HTTP 200","Original HTTP bytes are unavailable","2026-01-02T03:04:05Z",
+    "record=ev_test&amp;media=avatar%3Asample","raw.search.test.avatar.image_url","@sample","Account 99"]) {
+    assert.ok(html.includes(text),text);
+  }
+  assert.doesNotMatch(html,/Evidence · VERIFIED/);
+  const origin=screen(h(EvidenceOrigin,{mediaKey:avatar.key,eid:"ev_test"}));
+  assert.match(origin,/media\?item=avatar%3Asample/);
+  assert.match(origin,/raw.search.test.avatar.image_url/);
+  assert.doesNotMatch(screen(h(EvidenceOrigin,{mediaKey:avatar.key,eid:"ev_other"})),/raw.search/);
+  const evidence=screen(h(EvidenceStatus,{record:row}));
+  assert.match(evidence,/Normalized records<\/dt><dd>NOT_CHECKED/);
+  assert.match(evidence,/Stored status · UNVERIFIED/);
+  assert.doesNotMatch(screen(h(EvidenceStatus,{record:{http_status:200}})),/VERIFIED/);
 });

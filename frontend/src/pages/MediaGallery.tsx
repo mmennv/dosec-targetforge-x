@@ -29,7 +29,7 @@ export function MediaGallery() {
   return <section className="mg">
     <header><div>
       <h1 className="text-2xl font-semibold text-ink">Media Gallery</h1>
-      <p>{g.integrity} · {g.items.length} unique items · {g.relationships} graph relationships</p>
+      <p>Investigation integrity · {g.integrity} · {g.items.length} unique items · {g.relationships} graph relationships</p>
     </div><a href={api.mediaUrl(id,true)} download>Export safe metadata JSON ↓</a></header>
     <div className="mg-summary">
       <div><strong>{attachments.length}</strong>Post attachments</div>

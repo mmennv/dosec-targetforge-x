@@ -198,19 +198,60 @@ def published(value):
             return None
 
 
+def account_reference(obj):
+    core = obj.get("core")
+    core = core if isinstance(core, dict) else {}
+    uid = obj.get("rest_id") or obj.get("id_str") or obj.get("id")
+    handle = obj.get("username") or obj.get("screen_name") or core.get("screen_name")
+    return {
+        "account_id": str(uid)
+        if uid and re.fullmatch("[0-9]{1,32}", str(uid))
+        else None,
+        "username": handle
+        if isinstance(handle, str) and re.fullmatch("[A-Za-z0-9_]{1,15}", handle)
+        else None,
+    }
+
+
 def build_gallery(report, doc, source):
     source_id = source["evidence_id"] if source else None
     posts = {p["post_id"]: p for p in report["posts"]}
-    evidence = {e["evidence_id"]: e for e in report["evidence"]}
+    iid = report["investigation"]["investigation_id"]
+    evidence = {
+        e["evidence_id"]: e
+        for e in report["evidence"]
+        if e.get("investigation_id", iid) == iid
+    }
+    # An operation name alone does not establish that its body contains this subtree.
+    # Missing or ambiguous matches fall back to the original import artifact.
+    candidates = {}
+    for eid, e in evidence.items():
+        meta = e["request_metadata"]
+        if (
+            not meta.get("restricted")
+            and e.get("current_verification", {}).get("section_matches") is True
+        ):
+            candidates.setdefault(meta.get("section"), []).append(eid)
     sections = {
-        e["request_metadata"].get("section"): eid
-        for eid, e in evidence.items()
-        if not e["request_metadata"].get("restricted")
+        key: matches[0] for key, matches in candidates.items() if len(matches) == 1
     }
     items = {}
     urls = {}
 
-    def add(row, kind, location, eid, pid=None, date=None, stored=False, text=None):
+    def add(
+        row,
+        kind,
+        location,
+        eid,
+        pid=None,
+        date=None,
+        stored=False,
+        text=None,
+        *,
+        pointer=None,
+        account=None,
+        context=None,
+    ):
         if (
             not isinstance(row, dict)
             or not eid
@@ -283,8 +324,18 @@ def build_gallery(report, doc, source):
         item["observations"].append(
             {
                 "path": location,
+                "source_pointer": pointer,
+                "relationship": (
+                    "normalized_post_reference"
+                    if stored
+                    else "import_field"
+                    if eid == source_id
+                    else "response_field"
+                ),
                 "evidence_id": eid,
                 "post_id": pid,
+                "context_post_id": context,
+                **(account or {}),
                 "metadata_index": item["metadata"].index(metadata),
             }
         )
@@ -305,10 +356,19 @@ def build_gallery(report, doc, source):
                 stored=True,
             )
 
-    def visit(obj, path, eid, parent="", pid=None, date=None, text=None):
+    def visit(obj, path, eid, pointer, parent="", pid=None, date=None, text=None):
         if isinstance(obj, list):
             for i, x in enumerate(obj):
-                visit(x, f"{path}[{i}]", eid, parent, pid, date, text=text)
+                visit(
+                    x,
+                    f"{path}[{i}]",
+                    eid,
+                    f"{pointer}/{i}",
+                    parent,
+                    pid,
+                    date,
+                    text=text,
+                )
             return
         if not isinstance(obj, dict):
             return
@@ -340,13 +400,22 @@ def build_gallery(report, doc, source):
         if not isinstance(text, str):
             text = None
         if parent in KINDS and ".media." in path:
-            add(obj, KINDS[parent], path, eid, pid, date, text=text)
+            add(obj, KINDS[parent], path, eid, pid, date, text=text, pointer=pointer)
         if parent == "media" and (
             "media_url_https" in obj or "type" in obj and "id_str" in obj
         ):
-            add(obj, obj.get("type", "unknown"), path, eid, pid, date, text=text)
+            add(
+                obj,
+                obj.get("type", "unknown"),
+                path,
+                eid,
+                pid,
+                date,
+                text=text,
+                pointer=pointer,
+            )
         if parent == "image_value" and obj.get("url"):
-            add(obj, "card", path, eid, pid, date, text=text)
+            add(obj, "card", path, eid, pid, date, text=text, pointer=pointer)
         for key, kind in (
             ("profileImageUrl", "avatar"),
             ("profileBannerUrl", "banner"),
@@ -354,9 +423,31 @@ def build_gallery(report, doc, source):
             ("profile_banner_url", "banner"),
         ):
             if obj.get(key):
-                add({"url": obj[key]}, kind, path + "." + key, eid)
-        if parent in ("avatar", "banner") and obj.get("image_url"):
-            add({"url": obj["image_url"]}, parent, path + ".image_url", eid)
+                add(
+                    {"url": obj[key]},
+                    kind,
+                    path + "." + key,
+                    eid,
+                    pointer=pointer + "/" + key,
+                    account=account_reference(obj),
+                    context=pid,
+                )
+        for kind in ("avatar", "banner"):
+            image = obj.get(kind)
+            if (
+                isinstance(image, dict)
+                and image.get("image_url")
+                and not image.get("protected")
+            ):
+                add(
+                    {"url": image["image_url"]},
+                    kind,
+                    path + "." + kind + ".image_url",
+                    eid,
+                    pointer=pointer + "/" + kind + "/image_url",
+                    account=account_reference(obj),
+                    context=pid,
+                )
         if (
             parent in KINDS
             or parent == "image_value"
@@ -369,16 +460,31 @@ def build_gallery(report, doc, source):
                 and key not in {"source_user_results", "source_response"}
                 and re.fullmatch(r"[\w@.-]+", key)
             ):
-                visit(v, path + "." + key, eid, key, pid, date, text=text)
+                visit(
+                    v,
+                    path + "." + key,
+                    eid,
+                    pointer + "/" + key,
+                    key,
+                    pid,
+                    date,
+                    text=text,
+                )
 
     if doc and source:
         for section in (*POST_SECTIONS, "profile", "about"):
-            visit(doc["data"].get(section), "data." + section, source["evidence_id"])
+            visit(
+                doc["data"].get(section),
+                "data." + section,
+                source["evidence_id"],
+                "/data/" + section,
+            )
         for section in sorted(RAW_SECTIONS):
             visit(
                 (doc.get("raw") or {}).get(section),
                 "raw." + section,
                 sections.get(section, source["evidence_id"]),
+                "/raw/" + section,
             )
     for item in items.values():
         if item.pop("blocked"):
@@ -396,8 +502,26 @@ def build_gallery(report, doc, source):
             item["status"] = "unchecked"
         else:
             item["status"] = "withheld" if item["withheld"] else "metadata_only"
+    used = {eid for item in items.values() for eid in item["evidence_ids"]}
     return {
-        "investigation_id": report["investigation"]["investigation_id"],
+        "investigation_id": iid,
+        "source_evidence_id": source_id,
+        "evidence": {
+            eid: {
+                k: e.get(k)
+                for k in (
+                    "endpoint",
+                    "provider",
+                    "retrieved_at",
+                    "http_status",
+                    "content_sha256",
+                    "representation",
+                    "current_verification",
+                )
+            }
+            for eid, e in evidence.items()
+            if eid in used
+        },
         "source_sha256": source["sha256"] if source else None,
         "integrity": report["evidence_integrity"]["status"],
         "counts": dict(Counter(x["kind"] for x in items.values())),

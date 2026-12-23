@@ -338,7 +338,7 @@ def create_app(application: Optional[Application] = None, **build_kwargs: Any) -
         application = _app(request)
         _require_investigation(request, investigation_id)
         # Include provenance failures even when each file still hashes correctly.
-        integrity = application.report(investigation_id)["evidence_integrity"]
+        integrity = application.evidence_bundle(investigation_id)["integrity"]
         return {"investigation_id": investigation_id, **integrity}
 
     @app.post("/api/v1/investigations/{investigation_id}/collect")

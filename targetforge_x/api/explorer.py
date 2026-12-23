@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 
@@ -17,6 +16,7 @@ from ..imports.dataset_review import (
     write_event,
 )
 from ..evidence.manager import EvidenceIntegrityError
+from ..evidence.status import evidence_rows, retained_source
 from ..imports.twscrape_import import (
     NETWORK_DATASETS,
     POST_SECTIONS,
@@ -52,49 +52,13 @@ def get_snapshot(request, iid):
         "NOT_APPLICABLE_NO_EVIDENCE",
     }:
         raise HTTPException(409, "Evidence could not be verified.")
-    if inv.status.value != "IMPORTED":
-        return app, report, None, None
     try:
-        manifest = app.import_manifest(iid)
-        source = manifest["source"]
-        rec = app.repository.get_evidence(iid, source["evidence_id"])
-        body = app.evidence.read_bytes(rec)
-        digest = hashlib.sha256(body).hexdigest()
-        if (
-            digest != source["sha256"]
-            or iid != "inv_" + digest[:24]
-            or rec.investigation_id != iid
-            or not rec.request_metadata.get("restricted")
-        ):
-            raise ValueError
-        doc = json.loads(body)
-        if (
-            doc["metadata"]["target_username"].lstrip("@").casefold()
-            != inv.target_username.casefold()
-        ):
-            raise ValueError
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        AttributeError,
-        KeyError,
-        EvidenceIntegrityError,
-    ) as exc:
+        doc, source = retained_source(app, inv)
+    except EvidenceIntegrityError as exc:
         raise HTTPException(
             409, "Retained source or manifest failed verification."
         ) from exc
-    return (
-        app,
-        report,
-        doc,
-        {
-            "sha256": digest,
-            "evidence_id": rec.evidence_id,
-            "collected_at": rec.retrieved_at.isoformat(),
-            "filename": rec.request_metadata["import_source"],
-        },
-    )
+    return app, {**report, "evidence": evidence_rows(report, doc, source)}, doc, source
 
 
 def scope_for(iid, report, source, name):

@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Card, EmptyState, ErrorBox, Loading, MetricCard, PrimaryButton, SectionTitle, SourceLinks, Timestamp } from "../components/ui";
+import { EvidenceStatus, type CheckedRecord } from "../components/EvidenceStatus";
 
-interface EvidenceRow {
+interface EvidenceRow extends CheckedRecord {
   evidence_id: string;
   provider: string;
   source_url: string;
@@ -62,7 +63,7 @@ export function Evidence() {
       const fresh = await api.evidence(investigationId);
       setBody(fresh);
       setVerifyResult(
-        `Re-verification finished: all retained evidence records were re-hashed locally.`,
+        "Local checks finished. Review individual results below.",
       );
     } catch (exc) {
       setVerifyResult(exc instanceof Error ? exc.message : String(exc));
@@ -76,16 +77,14 @@ export function Evidence() {
       <header>
         <h1 className="text-xl font-bold" style={{ color: "var(--color-ink)" }}>Evidence Center</h1>
         <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-          Retained response metadata with SHA-256 integrity checks. Verification is
-          entirely local: it proves the retained bytes still match the hashes recorded at
-          collection time — it never calls a provider.
+          Local checks compare retained files with recorded hashes. Stored capture labels, HTTP results and source provenance are separate.
         </p>
       </header>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <MetricCard label="Integrity" value={integrity.status ?? "—"} />
         <MetricCard label="Evidence records" value={integrity.evidence_count ?? records.length} />
-        <MetricCard label="Verified" value={integrity.verified_count ?? "—"} />
+        <MetricCard label="Passed record checks" value={integrity.verified_count ?? "—"} />
         <MetricCard label="Coverage" value={<span className="text-sm">{coverage.summary ?? "—"}</span>} />
       </div>
 
@@ -112,7 +111,7 @@ export function Evidence() {
         <EmptyState title="No evidence records stored" />
       ) : (
         <>
-          <SectionTitle label="Evidence Records" sub={`${records.length} captured provider response(s)`} />
+          <SectionTitle label="Evidence Records" sub={`${records.length} retained records`} />
           <Card>
           <table className="w-full text-sm">
             <thead>
@@ -134,6 +133,10 @@ export function Evidence() {
                     <div className="text-[11px]" style={{ color: "var(--color-subtle)" }}>
                       {record.endpoint} · HTTP {record.http_status ?? "—"}
                     </div>
+                    <Link className="tf-evidence-link" to={"../explorer?section=normalized.evidence&record="+encodeURIComponent(record.evidence_id)}>Inspect evidence</Link>
+                    <details><summary>Integrity · {record.current_verification?.integrity ?? "NOT_CHECKED"} · Stored · {record.verification_status ?? "Unknown"}</summary>
+                      <EvidenceStatus record={record}/>
+                    </details>
                     {record.request_metadata?.restricted ? (
                       <div className="mt-0.5 text-[11px] font-semibold" style={{ color: "var(--color-warn-ink)" }}>
                         Restricted · {String(record.request_metadata.dataset ?? "follow-direction details")}
