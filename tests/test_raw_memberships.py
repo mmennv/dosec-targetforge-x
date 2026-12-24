@@ -466,8 +466,9 @@ def test_names_only_is_a_separate_local_permission(
 
 
 @pytest.mark.parametrize("direction", index.OPERATIONS)
+@pytest.mark.parametrize("include_import_scope", [False, True])
 def test_pinned_local_names_basis_without_review_artifacts(
-    lab, tmp_path, monkeypatch, direction
+    lab, tmp_path, monkeypatch, direction, include_import_scope
 ):
     from datetime import timedelta
     from targetforge_x.imports import dataset_review as policy
@@ -502,20 +503,21 @@ def test_pinned_local_names_basis_without_review_artifacts(
         expires_at=(now + timedelta(minutes=1)).isoformat(),
     )
 
-    def configure(record, allowed=True):
+    def configure(record, **flags):
         document.write_bytes(json.dumps(record).encode())
         ref = {"path": str(document), "sha256": sha256_bytes(document.read_bytes())}
-        operator.write_text(
-            json.dumps(
-                {scope["target"]: {direction: allowed, "local_names": {direction: ref}}}
-            )
-        )
+        entry = {"local_names": {direction: ref}}
+        if include_import_scope:
+            entry[direction] = True
+        entry.update(flags)
+        operator.write_text(json.dumps({scope["target"]: entry}))
         return ref["sha256"]
 
     operator.write_text(json.dumps({scope["target"]: {direction: True}}))
     assert client.get(path).status_code == 403
-    configure(basis, allowed=False)
-    assert client.get(path).status_code == 403
+    for denial in (False, None, 0, 1, "true"):
+        configure(basis, **{direction: denial})
+        assert client.get(path).status_code == 403
     other = next(k for k in index.OPERATIONS if k != direction)
     for change in (
         {"source_sha256": "0" * 64},
@@ -542,6 +544,18 @@ def test_pinned_local_names_basis_without_review_artifacts(
     with monkeypatch.context() as patch:
         patch.setenv("TARGETFORGE_DATASET_REVIEWS", str(tmp_path / "missing"))
         assert client.get(path).status_code == 403
+    from targetforge_x.imports.network_permissions import (
+        load_network_authorization,
+        network_authorized,
+    )
+
+    # The operator's names-only reference must not authorize a network import.
+    assert (
+        network_authorized(
+            load_network_authorization(operator), scope["target"], direction
+        )
+        is include_import_scope
+    )
     meta = access()
     assert meta["inspect_names"] and not meta["inspect"] and not meta["export"]
     assert meta["request_id"] is None and meta["decision_id"] == digest
@@ -575,7 +589,7 @@ def test_pinned_local_names_basis_without_review_artifacts(
 
     def revoke(*args):
         rows = original(*args)
-        operator.write_text("{}")
+        operator.write_text(json.dumps({scope["target"]: {direction: True}}))
         return rows
 
     monkeypatch.setattr(index, "reviewed_names", revoke)

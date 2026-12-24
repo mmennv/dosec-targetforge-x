@@ -132,7 +132,7 @@ def _direction_error(path, scope):
     if not path:
         return (
             f"Missing operator scope for @{scope['target']} / {scope['dataset']}. "
-            "Local names require an explicit direction allowlist."
+            "No local names reference or reviewed direction scope was supplied."
         )
     try:
         grants = load_network_authorization(path)
@@ -171,10 +171,9 @@ def check_documents(root, scope):
             missing.append(error)
     if decision_file is None:
         missing.append(
-            "TARGETFORGE_DATASET_REVIEWS is not configured on the backend. "
-            "No independently pinned local permission covers this list. "
-            "The decision must identify the reviewer, document_ref, scope, validity "
-            "period and permitted use."
+            "No pinned permission covers names and follow direction for this source. "
+            "The alternative TARGETFORGE_DATASET_REVIEWS path is not configured. "
+            "A collection permit cannot substitute for a document_ref covering local viewing."
         )
         return None, missing, None
     try:
@@ -332,7 +331,12 @@ def _pinned_names(root, scope, operator_path):
         entry = matches[0]
         if "local_names" not in entry:
             return None
-        if direction not in NETWORK_DATASETS or entry.get(direction) is not True:
+        # local_names[direction] is an explicit, narrower operator scope.
+        # Requiring the sibling flag would also grant the importer this list.
+        # An explicit exclusion or malformed flag still blocks local use.
+        if direction not in NETWORK_DATASETS or (
+            direction in entry and entry[direction] is not True
+        ):
             return None, ["Operator scope excludes this target or direction."], None
         refs = entry["local_names"]
         if not isinstance(refs, dict) or direction not in refs:
@@ -441,7 +445,7 @@ def _permits_details(grant):
 
 
 def names_access(data_dir, scope):
-    """Check only the reviewed scope and receipt, independent of pending requests."""
+    """Recheck the pinned names permission or the verified receipt on each read."""
     try:
         grant, decision_id, missing = _verified_decision(root_for(data_dir), scope)
     except (ValueError, OSError):
