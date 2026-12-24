@@ -195,7 +195,26 @@ def _source(conn, paths, iid):
     return validated, source.evidence_id, records, doc.get("reported_totals") or {}
 
 
-def _name_subset(observations, *, reviewed_direction=None):
+def _parsed(doc, direction=None):
+    """Never join by handle or array position. Reject contradictory parsed identities."""
+    sample, denied = {}, set()
+    for dataset in OPERATIONS:
+        for i, item in enumerate(doc["data"].get(dataset) or []):
+            row = item if isinstance(item, dict) else {}
+            ids = {_id(row[k]) for k in ("id", "id_str") if row.get(k) is not None}
+            if (
+                len(ids) != 1
+                or None in ids
+                or row.get("protected") is not False
+                or row.get("placeholder_author")
+            ):
+                denied.update(ids)
+            elif dataset == direction:
+                sample.setdefault(next(iter(ids)), (i, row))
+    return sample, denied
+
+
+def _eligible(observations, denied=()):
     """Index first occurrences, withholding uncertain identities across this snapshot."""
     first = {direction: {} for direction in OPERATIONS}
     protected, unknown = set(), set()
@@ -209,13 +228,14 @@ def _name_subset(observations, *, reviewed_direction=None):
             protected.add(member)
         elif profile.get("protected") is not False:
             unknown.add(member)
-        first[direction].setdefault(member, profile)
+        first[direction].setdefault(member, row)
 
-    counts, names = {}, []
+    counts, eligible = {}, {}
     for direction, members in first.items():
-        candidates = 0
-        for member, profile in members.items():
-            if member in protected or member in unknown:
+        eligible[direction] = []
+        for member, row in members.items():
+            profile = json.loads(row[-1])
+            if member in protected or member in unknown or member in denied:
                 continue
             name, handle = profile["displayname"], profile["username"]
             # Free text may contain contact details even in a display name.
@@ -225,14 +245,21 @@ def _name_subset(observations, *, reviewed_direction=None):
                 or re.search(r"[@＠]|(?:\d[\s.()+-]*){7,}|https?://", name, re.I)
             ):
                 continue
-            candidates += 1
-            if reviewed_direction == direction:
-                names.append({"name": name, "username": handle})
+            eligible[direction].append(row)
         counts[direction] = {
             "protected": len(protected.intersection(members)),
             "unknown_privacy": len((unknown - protected).intersection(members)),
-            "name_candidates": candidates,
+            "name_candidates": len(eligible[direction]),
         }
+    return counts, eligible
+
+
+def _name_subset(observations, *, reviewed_direction=None, denied=()):
+    counts, eligible = _eligible(observations, denied)
+    names = []
+    for row in eligible.get(reviewed_direction, []):
+        profile = json.loads(row[-1])
+        names.append({"name": profile["displayname"], "username": profile["username"]})
     return counts, names
 
 
@@ -276,7 +303,7 @@ def _project(conn, paths, iid):
             "normalized": len(members),
             "coverage": "partial" if members else "empty",
         }
-    counts, _ = _name_subset(observations)
+    counts, _ = _eligible(observations, _parsed(data)[1])
     for direction, dataset_counts in datasets.items():
         dataset_counts.update(counts[direction])
     summary = {
@@ -353,11 +380,7 @@ def restricted_summary(app, iid):
     return projection[3] if projection else None
 
 
-def reviewed_names(app, access):
-    """Project one reviewed direction without carrying identifiers to the client."""
-    if access.get("inspect_names") is not True:
-        return None
-    scope = access["scope"]
+def _reviewed_index(app, scope):
     iid, direction = scope["investigation_id"], scope["dataset"]
     if direction not in OPERATIONS:
         return None
@@ -370,11 +393,32 @@ def reviewed_names(app, access):
             return None
     except (ValueError, OSError, RuntimeError):
         return None
-    projection = _verified_index(app, iid)
+    return _verified_index(app, iid)
+
+
+def reviewed_names(app, access, doc):
+    """Project one reviewed direction without carrying identifiers to the client."""
+    if access.get("inspect_names") is not True:
+        return None
+    projection = _reviewed_index(app, access["scope"])
     if not projection:
         return None
-    _, names = _name_subset(projection[1], reviewed_direction=direction)
+    _, names = _name_subset(
+        projection[1],
+        reviewed_direction=access["scope"]["dataset"],
+        denied=_parsed(doc)[1],
+    )
     return names
+
+
+def reviewed_observations(app, access):
+    """Only for internal projection. Never serialize the observation tuples directly."""
+    if access.get("inspect") is not True:
+        return None
+    projection = _reviewed_index(app, access["scope"])
+    if not projection:
+        return None
+    return _eligible(projection[1])[1][access["scope"]["dataset"]]
 
 
 def reconcile(pilot_root, iid, *, apply=False):

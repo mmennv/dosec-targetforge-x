@@ -182,10 +182,15 @@ def check_documents(root, scope):
             missing.append(f"Missing {name}.")
     # A narrower decision can use an existing view receipt. Never promote
     # this flag to inspection of parsed rows, raw sections or previews.
+    if type(grant.get("inspect_indexed", False)) is not bool:
+        missing.append("Invalid inspect_indexed scope.")
     if grant.get("inspect_names") is True:
         # A document covering names alone need not decide unrelated uses.
         # Check exact booleans. Fingerprint the original unmodified document.
-        if any(grant.get(k, False) is not False for k in ("inspect", "export")):
+        if any(
+            grant.get(k, False) is not False
+            for k in ("inspect", "inspect_indexed", "export")
+        ):
             missing.append(
                 "Names-only review cannot authorize full inspection or export."
             )
@@ -242,6 +247,8 @@ def review_packet(data_dir, scope, receipt):
             "basis for displaying membership with names and handles of non-protected accounts "
             "across the retained pages. If supported, "
             "document only inspect_names=true. Full inspection and export default to denied.",
+            "If full inspection covers profile details and membership across every retained "
+            "page, include inspect_indexed=true with inspect=true. Export covers only the filtered parsed sample.",
             "Verify the documented rights for this target, direction, investigation and source digest.",
             "The source hash identifies the sample. A collection permit alone does not establish viewing rights.",
             "Record reviewer, document_ref and timezone-aware approved_at and expires_at.",
@@ -274,6 +281,8 @@ def review(data_dir, scope):
                 or confirmation.get("inspect") is not grant.get("inspect", False)
                 or confirmation.get("inspect_names", False)
                 is not grant.get("inspect_names", False)
+                or confirmation.get("inspect_indexed", False)
+                is not grant.get("inspect_indexed", False)
                 or confirmation.get("export") is not grant.get("export", False)
                 or confirmation.get("expires_at") != grant["expires_at"]
                 or confirmation.get("action") != "operator_verified"
@@ -320,6 +329,7 @@ def review(data_dir, scope):
         ),
         "basis_requirement": LOCAL_BASIS,
         "inspect": inspect,
+        "inspect_indexed": inspect and grant.get("inspect_indexed") is True,
         "inspect_names": names,
         "export": export,
         "scope": scope,
@@ -347,6 +357,7 @@ def confirm_document(data_dir, receipt, *, prompt=input):
             {
                 **{key: grant[key] for key in DECISION_SCOPE},
                 "inspect": grant.get("inspect", False),
+                "inspect_indexed": grant.get("inspect_indexed", False),
                 "export": grant.get("export", False),
                 "inspect_names": grant.get("inspect_names", False),
             },
@@ -372,6 +383,7 @@ def confirm_document(data_dir, receipt, *, prompt=input):
         request_id=receipt,
         operator_uid=os.getuid() if hasattr(os, "getuid") else None,
         inspect=grant.get("inspect", False),
+        inspect_indexed=grant.get("inspect_indexed", False),
         inspect_names=grant.get("inspect_names", False),
         export=grant.get("export", False),
         expires_at=grant["expires_at"],

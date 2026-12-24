@@ -18,6 +18,12 @@ An approved list opens with initials and its own offline preview setting. Galler
 
 Select a row for account metadata and the filtered source JSON. Statistics in the detail card describe that member. The sample and total above the table describe the investigated account at observation time. Missing totals are unknown. Export requires its own reviewed decision.
 
+## Reviewed account details
+
+The [field inventory](membership-fields.md) lists the observed source paths and the safe projection. Each direction still needs the existing independently verified decision, direction allowlist and exact source scope. For a full decision, an optional boolean `inspect_indexed` records whether the document explicitly covers profile details with membership across all retained pages. It defaults to false. The operator must check this scope against the cited rights before confirming. Changing the scope changes the decision fingerprint. A names-only decision cannot include this extension.
+
+With `inspect` alone the table covers the privacy-filtered parsed sample. With both inspection flags for full details and indexed coverage, the same table shows reviewed indexed profiles on loopback in offline mode. The names-only viewer stays separate. Search and sorting use only released fields. Expand **Account fields and source references** for the reviewed values and provenance. No raw membership payloads are returned. Separately approved downloads cover only the filtered parsed sample. Expanded rows cannot be copied or exported through the app. Sharing and collection remain outside this review.
+
 ## Local names viewer
 
 ### Owner decision effective 2026-12-24
@@ -60,6 +66,7 @@ This pilot runs on loopback for one trusted operator. The host account must prot
 | `reviewer`, `document_ref` | Reviewer identity and reference to the actual approval document |
 | `approved_at`, `expires_at` | Timezone-aware ISO 8601 values with the current time inside the interval |
 | `inspect` | Explicit boolean true for full inspection. Omitted or false for names only |
+| `inspect_indexed` | Optional scope qualifier for full inspection across all retained pages. Requires explicit full inspection and independent verification |
 | `inspect_names` | Explicit boolean true for names only. Omitted or false for full inspection |
 | `export` | Explicit boolean for full inspection. Omitted or false for names only. A view-only request cannot be upgraded by editing the decision |
 

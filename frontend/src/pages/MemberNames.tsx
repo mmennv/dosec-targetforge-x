@@ -108,6 +108,8 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
     </p>
     {!approved && <div className="tf-review">
       <h3>Names restricted</h3>
+      <p>Account details restricted · Full local inspection must cover the profile fields
+        and membership across the retained pages. Names-only access cannot open profiles.</p>
       <p>{candidates == null ? "Cannot verify the public-only filter." :
         "Records passing the local filter · " + candidates + ". Display requires a documented basis for using the names together with their follow direction on this source."}</p>
       <p>{access.stage === "operator_verification"

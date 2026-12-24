@@ -204,9 +204,7 @@ def index(investigation_id: str, request: Request, response: Response):
     return menu
 
 
-@router.get("/names/{direction}")
-def names_only(investigation_id: str, direction: str, request: Request):
-    from ..imports.raw_memberships import reviewed_names
+def local_only(request, *, allow_query=False):
     from ..offline import offline_mode
 
     headers = request.headers
@@ -223,9 +221,16 @@ def names_only(investigation_id: str, direction: str, request: Request):
         or headers.get("sec-fetch-site", "same-origin") != "same-origin"
         or headers.get("origin", str(request.base_url).rstrip("/"))
         != str(request.base_url).rstrip("/")
-        or request.query_params
+        or (not allow_query and request.query_params)
     ):
         raise HTTPException(403, "Local offline inspection only.")
+
+
+@router.get("/names/{direction}")
+def names_only(investigation_id: str, direction: str, request: Request):
+    from ..imports.raw_memberships import reviewed_names
+
+    local_only(request)
     app, report, doc, source = get_snapshot(request, investigation_id)
     if not doc or direction not in NETWORK_DATASETS or direction not in doc["data"]:
         raise HTTPException(404, "Unknown membership list.")
@@ -233,7 +238,7 @@ def names_only(investigation_id: str, direction: str, request: Request):
     access = review(app.settings.data_dir, scope)
     if not access["inspect_names"]:
         raise HTTPException(403, "Documented names-only inspection required.")
-    rows = reviewed_names(app, access)
+    rows = reviewed_names(app, access, doc)
     if rows is None:
         raise HTTPException(409, "Cannot verify the isolated membership index.")
     if review(app.settings.data_dir, scope)["decision_id"] != access["decision_id"]:
@@ -323,18 +328,47 @@ def dataset(
     if entry is None or entry["status"] == "unavailable":
         raise HTTPException(404, "Section not available")
     access = entry["access"]
+    value = values[section]
+    headers = HEADERS.copy()
     if previews and (not access or not section.startswith("data.") or download):
         raise HTTPException(403, "Previews require a reviewed member table.")
     if access:
         if not access["export" if download else "inspect"]:
             raise HTTPException(403, "Documented dataset permission required")
+        from ..imports.member_fields import member_rows
+
+        direction = access["scope"]["dataset"]
+        pages = doc.get("raw", {}).get(direction)
+        expanded = (
+            access["inspect_indexed"]
+            and not download
+            and not section.startswith("raw.")
+        )
+        if isinstance(pages, list) or expanded:
+            local_only(request, allow_query=True)
+        headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        headers["X-Review-Decision"] = access["decision_id"]
+        if section.startswith("raw."):
+            # A nested response can contain other accounts, including excluded members.
+            value = {
+                "pages": len(pages) if isinstance(pages, list) else None,
+                "member_payloads": "withheld",
+            }
+        else:
+            value = member_rows(app, access, doc, expanded=expanded)
+            if value is None:
+                raise HTTPException(409, "Cannot verify the isolated membership index.")
+        current = review(app.settings.data_dir, access["scope"])
+        if current["decision_id"] != access["decision_id"]:
+            raise HTTPException(403, "Inspection permission changed.")
         audit(
             app,
             access,
             "export" if download else "inspect",
-            section + ".previews" if previews else section,
+            section
+            + (".indexed" if expanded else "")
+            + (".previews" if previews else ""),
         )
-    value = values[section]
     if previews:
         # Preserve row positions. No identifiers or preview URLs enter the shared gallery.
         return JSONResponse(
@@ -344,7 +378,7 @@ def dataset(
                 if isinstance(value, list)
                 else [],
             },
-            headers=HEADERS,
+            headers=headers,
         )
     # Composite views never include member lists. Each direction has its own reviewed route.
     if section in ("original", "raw"):
@@ -378,7 +412,6 @@ def dataset(
             summary=section
             in {"provenance", "reported_totals", "collection_status", "metadata"},
         )
-    headers = HEADERS.copy()
     if download:
         name = re.sub("[^a-zA-Z0-9_.-]", "_", section)
         headers["Content-Disposition"] = (

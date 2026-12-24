@@ -76,6 +76,11 @@ export function MemberSummary({row,src}: {row: Member; src?: string | null}) {
     </div>
     <p dir="auto">{String(row.rawDescription || row.description || row.bio || "No biography recorded")}</p>
     <small>{String(row.location || "Location unavailable")} · Created {String(row.created || row.created_at || "—")}</small>
+    <dl className="tf-member-metrics" aria-label="Account details">
+      {([["id_str","Account ID"],["protected","Protected"],["verified","Verified"],["blue","Blue"]]).map(([key,label]) =>
+        <div key={key}><dt>{label}</dt><dd>{String(row[key] ?? "Unknown")}</dd></div>)}
+    </dl>
+    {typeof row.url === "string" && <p className="tf-caption break-all">{row.url}</p>}
     {counts.length > 0 && <dl className="tf-member-metrics" aria-label="Member profile metrics">
       {counts.map(([field,label]) => <div key={field}><dt>{label}</dt><dd>{String(row[field])}</dd></div>)}
     </dl>}

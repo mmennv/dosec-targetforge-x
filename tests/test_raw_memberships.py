@@ -38,7 +38,7 @@ def page(entries):
 
 
 @pytest.fixture
-def lab(tmp_path):
+def lab(tmp_path, request):
     source = make_app(tmp_path / "source")
     env = prepare_pilot_environment(
         root=tmp_path / "pilot",
@@ -78,6 +78,35 @@ def lab(tmp_path):
                         entry(doc["metadata"]["target_user_id"]),
                         {"content": {"entryType": "TimelineTimelineCursor"}},
                         entry("833", __typename="UserUnavailable"),
+                    ]
+                )
+            )
+        if getattr(request, "param", "") == "details":
+            sample = doc["data"][key][0]
+            sample["username"] = "example_user"
+            sample["url"] = "https://x.com/example_user"
+            more = entry(
+                "9007199254740993199",
+                id="opaque_never_copy",
+                core={"screen_name": "raw_only", "name": "ثاني"},
+                verification={"verified": False},
+                is_blue_verified=True,
+                avatar={
+                    "image_url": "https://pbs.twimg.com/profile_images/12/public.jpg"
+                },
+                profile_bio={"description": "@private_sentinel"},
+                pinned_items={"tweet_ids_str": ["9007199254740993198"]},
+                privacy={"protected": False},
+                tipjar_settings={"bitcoin_handle": "secret_payment"},
+            )
+            pages.append(
+                page(
+                    [
+                        more,
+                        more,
+                        entry(
+                            "199", core={"name": "unknown", "screen_name": "not_public"}
+                        ),
                     ]
                 )
             )
@@ -386,4 +415,158 @@ def test_names_filter_fails_closed_across_lists_and_duplicate_appearances():
     assert counts["following"]["protected"] == 1
     _, rows = index._name_subset(observations, reviewed_direction="followers")
     assert rows == [{"name": "First", "username": "test"}]
+    conflict = {"data": {"following": [{"id": 8, "id_str": "8", "protected": True}]}}
+    _, denied = index._parsed(conflict)
+    counts, filtered = index._name_subset(
+        observations, reviewed_direction="followers", denied=denied
+    )
+    assert not filtered and counts["followers"]["name_candidates"] == 0
     assert not index._name_subset(observations, reviewed_direction="following")[1]
+
+
+@pytest.mark.parametrize("lab", ["details"], indirect=True)
+@pytest.mark.parametrize("direction", index.OPERATIONS)
+def test_reviewed_profile_fields_are_local_filtered_and_scoped(
+    lab, direction, tmp_path, monkeypatch
+):
+    from datetime import timedelta
+    from targetforge_x.imports import dataset_review as policy
+
+    env, app, iid, doc = lab
+    index.reconcile(env.root, iid, apply=True)
+    client = TestClient(
+        create_app(app), base_url="http://localhost", client=("127.0.0.1", 1000)
+    )
+    base = f"/api/v1/investigations/{iid}/explorer"
+    path = base + "/data." + direction
+    req = client.post(base + "/review/" + direction + "?request_export=true").json()
+    receipt = req["receipt"]
+    scopes, decisions = tmp_path / "scopes.json", tmp_path / "decisions.json"
+    scopes.write_text(json.dumps({req["target"]: {direction: True}}))
+    monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(scopes))
+    monkeypatch.setenv("TARGETFORGE_DATASET_REVIEWS", str(decisions))
+    now = policy.now()
+    grant = {k: req[k] for k in (*policy.SCOPE, "receipt")}
+    grant.update(
+        reviewer="Test",
+        document_ref="SYNTHETIC TEST",
+        inspect=True,
+        export=True,
+        approved_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=3)).isoformat(),
+    )
+
+    def confirm():
+        policy.confirm_document(
+            app.settings.data_dir, receipt, prompt=lambda _: "VERIFY " + receipt
+        )
+
+    for invalid in (
+        dict(grant, inspect_indexed=1),
+        dict(
+            grant, inspect=False, export=False, inspect_names=True, inspect_indexed=True
+        ),
+    ):
+        decisions.write_text(json.dumps([invalid]))
+        with pytest.raises(ValueError):
+            confirm()
+    decisions.write_text(json.dumps([grant]))
+    confirm()
+    sample = client.get(path).json()
+    assert len(sample) == 1 and sample[0]["username"] == "example_user"
+    decisions.write_text(json.dumps([dict(grant, inspect_indexed=True)]))
+    assert client.get(path).status_code == 403
+    confirm()
+    result = client.get(path)
+    assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
+    assert result.headers["X-Review-Decision"] == policy.fingerprint(
+        dict(grant, inspect_indexed=True)
+    )
+    first, more = result.json()
+    assert first["id"] == first["id_str"] == doc["data"][direction][0]["id_str"]
+    assert (
+        first["url"] == "https://x.com/example_user" and first["displayname"] == "مثال"
+    )
+    assert first["verified"] is None and first["protected"] is False
+    assert more["id"] == more["id_str"] == "9007199254740993199"
+    assert more["pinnedIds"] == ["9007199254740993198"]
+    assert more["url"] is None and more["rawDescription"] is None
+    assert more["verified"] is False and more["blue"] is True
+    proof = more["provenance"]
+    assert proof["dataset"] == direction and proof["parsed_pointer"] is None
+    assert proof["source_pointer"].startswith("/raw/" + direction + "/")
+    from datetime import datetime
+
+    assert datetime.fromisoformat(proof["collected_at"]) == datetime.fromisoformat(
+        doc["metadata"]["collected_at_utc"]
+    )
+    assert app.repository.get_evidence(iid, proof["source_evidence_id"])
+    assert app.repository.get_evidence(iid, proof["section_evidence_id"])
+    previews = client.get(path + "?previews=true")
+    assert previews.json()["avatars"] == [
+        None,
+        "https://pbs.twimg.com/profile_images/12/public.jpg",
+    ]
+    raw = client.get(base + "/raw." + direction)
+    assert raw.json()["member_payloads"] == "withheld"
+    download = client.get(path + "?download=1")
+    assert download.json() == sample
+    for response in (
+        result,
+        previews,
+        raw,
+        download,
+        client.get(base + "/raw." + direction + "?download=1"),
+    ):
+        assert not any(
+            secret in response.text
+            for secret in (
+                "secret_payment",
+                "private_sentinel",
+                EXTRA,
+                "restricted_avatar",
+                "not_public",
+                "opaque_never_copy",
+            )
+        )
+    assert client.get(base + "/names/" + direction).status_code == 403
+    assert client.get(path, headers={"x-forwarded-for": "127.0.0.1"}).status_code == 403
+    assert (
+        client.get(path, headers={"origin": "https://example.org"}).status_code == 403
+    )
+    assert (
+        client.get(
+            base + "/data." + next(k for k in index.OPERATIONS if k != direction)
+        ).status_code
+        == 403
+    )
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
+    for suffix in ("", "?previews=true", "?download=1"):
+        assert client.get(path + suffix).status_code == 409
+    monkeypatch.setattr(policy, "now", lambda: now + timedelta(minutes=3))
+    assert client.get(path).status_code == 403
+
+
+def test_profile_aliases_and_unsafe_fields():
+    from targetforge_x.imports.member_fields import _fields
+
+    item = dict(
+        screen_name="alias",
+        display_name="Name",
+        protected=False,
+        verified=1,
+        favoritesCount=0,
+        profile_image_url_https="https://pbs.twimg.com/profile_images/1/a.jpg?token=hidden",
+        url="https://x.com/other",
+        location={"hidden": "value"},
+        bio="user@example.org",
+    )
+    profile = _fields("123", item, item, {})
+    assert profile["username"] == "alias" and profile["displayname"] == "Name"
+    assert profile["favouritesCount"] == 0 and profile["verified"] is None
+    assert all(
+        profile[k] is None
+        for k in ("url", "location", "rawDescription", "profileImageUrl")
+    )
+    assert _fields("123", dict(item, protected=None), item, {}) is None

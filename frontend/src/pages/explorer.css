@@ -95,3 +95,7 @@
 .tf-explorer .tf-names td {white-space:normal;overflow-wrap:anywhere}
 .tf-explorer .tf-names tbody tr {cursor:default}
 .tf-links[aria-label="Relationship lists"] a[aria-current] {background:var(--color-select);color:var(--color-select-ink)}
+
+.tf-member-fields {margin-top:1rem;border-top:1px solid var(--color-line-strong)}
+.tf-member-fields summary {padding:.75rem 0;cursor:pointer}
+.tf-member-metrics dd {overflow-wrap:anywhere}

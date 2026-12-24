@@ -28,6 +28,7 @@ export interface Section {
     names_only_decision_fields?: string[];
     basis_requirement?: string;
     inspect: boolean;
+    inspect_indexed?: boolean;
     inspect_names?: boolean;
     export: boolean;
     expires_at?: string;
@@ -123,17 +124,18 @@ export function Review({ section, id }: { section: Section; id: string }) {
     </div>
     {section.raw_membership_counts && <p className="tf-caption">
       Raw appearances · {section.raw_membership_counts.appearances} · Original parsed rows · {sample ?? "—"} · Coverage · {section.raw_membership_counts.coverage}.
-      The private index does not expand access to the original table.
+      {access.inspect_indexed ? " Reviewed fields across retained pages." :
+        " Viewing the parsed sample does not grant access to all indexed profiles."}
     </p>}
     <p className="tf-caption">Snapshot only · {direction === "following" ? "@" + access.scope.target + " → member" :
       "member → @" + access.scope.target}. Each list is a sample. Membership may overlap.</p>
-    {isRaw && section.raw_membership_counts && <div className="tf-links">
+    {isRaw && !access.inspect && section.raw_membership_counts && <div className="tf-links">
       <Link to={"?section=data." + direction}>Names only</Link>
       <small>{access.inspect_names ? "Names approved" :
         "A names-only review covers retained membership links for non-protected accounts. Full source access stays separate."}</small>
     </div>}
     {access.inspect && <div className="tf-links">
-      <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction + (isRaw ? "&view=source" : "")}>{isRaw ? "Member table" : "Reviewed raw source"}</Link>
+      <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction}>{isRaw ? "Member table" : "Response page summary"}</Link>
       <small>Access expires {access.expires_at}</small>
     </div>}
     <details key={String(access.inspect)} open={!access.inspect} className={access.inspect ? "tf-approved" : "tf-review"}>
@@ -163,6 +165,9 @@ export function Review({ section, id }: { section: Section; id: string }) {
         {access.names_only_decision_fields && <p>Names only · {access.names_only_decision_fields.join(", ")}.
           Full inspection and export stay denied.</p>}
         <p>Full inspection · {access.required_fields.join(", ")}</p>
+        {section.raw_membership_counts && <p>For all indexed profiles, the decision must also
+          cover membership and account fields across every retained page (inspect_indexed).
+          Downloads remain limited to the separately approved parsed sample.</p>}
         <p>The reviewer must confirm local viewing rights for this exact source and list.
           The decision needs a reviewer, document reference, start and expiry with time zones,
           and a decision for the requested use. Collection permission alone cannot open these records.</p>
@@ -244,6 +249,7 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
   const [notice, setNotice] = useState("");
   const [view, setView] = useState("Fields");
   const multi = Array.isArray(payload);
+  const indexed = member && section.access?.inspect_indexed;
   const canExport = !section.access || section.access.export;
   const rows = useMemo(() => (Array.isArray(payload) ? payload : [payload]).map((item, index) =>
     describe(item, index, member)), [payload, member]);
@@ -262,6 +268,10 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
   const reset = () => { setPage(0); setSelected(-1); setNotice(""); };
   const isPost = section.key.startsWith("data.") && !!memberships;
   return <>
+    {member && <p className="tf-caption" role="status">
+      {indexed ? "Reviewed indexed profiles" : "Reviewed parsed sample"} · {rows.length} visible
+      {section.raw_membership_counts && <> · {section.raw_membership_counts.normalized - rows.length} withheld or outside scope</>}
+    </p>}
     {member && previews.controls}
     <div className="tf-tools">
       {record && <Link to={"?section=" + section.key}>Show all records ×</Link>}
@@ -274,7 +284,7 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
         </select>}
         <small>{filtered.length} of {rows.length} {section.unit}</small>
       </>}
-      {canExport && <a className="tf-action" download href={api.sourceUrl(id, section.key, true)}>Download dataset JSON ↓</a>}
+      {canExport && <a className="tf-action" download href={api.sourceUrl(id, section.key, true)}>{indexed ? "Download reviewed parsed sample ↓" : "Download dataset JSON ↓"}</a>}
     </div>
     {multi && !!visible.length && <div className={member ? "tf-scroll tf-members" : "tf-scroll"}>
       <table><thead><tr>{columns.map((key,i) =>
@@ -304,11 +314,11 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
         <div className="tf-tools">
           <h3>{member ? current.handle + " · " + current.memberId : multi ? "Record " + (current.index+1) : title(section.key)}</h3>
           {["Fields", "JSON"].map(tab => <button key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}>{tab}</button>)}
-          {canExport && <button onClick={async () => {
+          {canExport && !indexed && <button onClick={async () => {
             try {
               if (section.access) {
                 const res = await fetch(api.sourceUrl(id,section.key,true), {cache:"no-store"});
-                if (!res.ok) throw new Error("Permission denied");
+                if (!res.ok || res.headers.get("X-Review-Decision") !== section.access.decision_id) throw new Error("Permission denied");
               }
               await navigator.clipboard.writeText(exact(current.value));
               setNotice("Copied");
@@ -322,7 +332,7 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
         </>}
         {member && <>
           <MemberSummary key={previews.urls?.[current.index] ?? "offline"} row={current.value as Row} src={previews.urls?.[current.index]} />
-          <p className="tf-caption">Stored record {current.index+1} · {view === "JSON" ? "Original JSON" : "Source fields"} · Sensitive fields and nested lists are withheld.</p>
+          <p className="tf-caption">Visible row {current.index+1} · Reviewed fields only · Sensitive fields and nested lists are withheld.</p>
         </>}
         {!member && current.text && <p dir="auto" className="whitespace-pre-wrap py-2">{current.text}</p>}
         {(isPost || section.key === "normalized.posts" || section.key === "normalized.media") &&
@@ -333,7 +343,10 @@ export function Records({ payload, section, menu, id }: { payload: unknown; sect
           {isPost && <Link to={"?section=normalized.posts&record="+current.pid}>Normalized post</Link>}
         </div>}
         {section.key === "normalized.analytics" && <Statistics value={current.value as Row} />}
-        {view === "Fields" ? <Tree value={current.value} /> : <pre>{exact(current.value)}</pre>}
+        {view === "Fields" ? member ?
+          <details className="tf-member-fields"><summary>Account fields and source references</summary>
+            <Tree value={current.value} />
+          </details> : <Tree value={current.value} /> : <pre>{exact(current.value)}</pre>}
       </article>}
   </>;
 }
@@ -351,14 +364,18 @@ function Content({ id, section, menu }: {id: string; section: Section; menu: Cat
       Math.min(2147483647,Math.max(0,Date.parse(expiry)-Date.now()))) : undefined;
     fetch(api.sourceUrl(id,section.key), {cache:"no-store", signal:abort.signal})
       .then(async response => {
-        if (!response.ok) throw new Error("Cannot open section. Recheck evidence and permissions.");
+        if (!response.ok || (section.access && (!section.access.decision_id ||
+            response.headers.get("X-Review-Decision") !== section.access.decision_id))) {
+          throw new Error("Cannot open section. Recheck evidence and permissions.");
+        }
         const value = parseSource(await response.text());
         if (!abort.signal.aborted) setData(value);
       }).catch(e => { if (!abort.signal.aborted) setError(e.message); });
     async function recheck() {
       try {
         const next = (await api.catalog(id)).sections.find(s => s.key === section.key);
-        if (next?.access?.inspect && next.access.decision_id === section.access?.decision_id &&
+        if (next?.access?.inspect && (!next.access.inspect_indexed || next.raw_membership_counts) &&
+            next.access.decision_id === section.access?.decision_id &&
             next.access.export === section.access?.export) return;
       } catch { /* Remove stale member details if the server cannot verify access. */ }
       if (!abort.signal.aborted) {
@@ -414,7 +431,7 @@ function Workspace({id}: {id: string}) {
   if (!menu) return <Loading/>;
   const active = menu.sections.find(item => item.key === (params.get("section") || "normalized.posts"));
   const names = active?.access && active.raw_membership_counts && active.key.startsWith("data.")
-    && !(params.get("view") === "source" && active.access.inspect);
+    && !active.access.inspect;
   return <div className="tf-explorer">
     <div className="tf-heading">
       <div><small>@{menu.target} · Investigation integrity · {menu.integrity}</small><h1>All Collected Data</h1></div>

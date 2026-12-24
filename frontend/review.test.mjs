@@ -122,3 +122,19 @@ test("names projection displays only two text columns and filters both locally",
     assert.doesNotMatch(locked,/<table|<img|<input|Download|Copy|JSON|Request export/);
   }
 });
+
+test("indexed details preserve ID strings, flags, reviewed provenance and sample-only export", () => {
+  const access={inspect:true,inspect_indexed:true,export:true,scope:{dataset:"following"}};
+  const section={key:"data.following",raw_membership_counts:{normalized:4},access};
+  const payload=[{id:"9110000000000000099",id_str:"9110000000000000099",protected:false, verified:false,
+    blue:true,displayname:"تجربة",username:"demo",url:"https://x.com/demo",profileImageUrl:null,
+    provenance:{dataset:"following",source_pointer:"/raw/following/0"}}];
+  const render=()=>renderToStaticMarkup(h(MemoryRouter,null,h(Records,{id:"test",section,payload,menu:{}})));
+  const out=render();
+  for(const text of ["9110000000000000099","Reviewed indexed profiles","1 visible","3 withheld",
+    "Account fields and source references","https://x.com/demo","Download reviewed parsed sample","Verified</dt><dd>false"])
+    assert.ok(out.includes(text),text);
+  assert.doesNotMatch(out,/Copy record JSON|Original JSON|<img /);
+  access.inspect=false;
+  assert.equal(render(),"");
+});
