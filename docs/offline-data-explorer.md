@@ -51,13 +51,20 @@ This pilot runs on loopback for one trusted operator. The host account must prot
 
 1. In **All Collected Data** select **Followers**, **Following** or **Verified followers**. Compare the stored sample with the reported total. A missing total remains unknown. Use **Request local review** for inspection. Select **Request export too** only when also requesting copy and download. The browser creates a local receipt in `$TARGETFORGE_DATA_DIR/dataset-review/`. No records are included and no request is sent externally.
 2. Use **Download review request** beside the receipt and give the file to the responsible reviewer. This file contains the exact request scope and review instructions without any members or approval. Reuse the existing view-only receipt for the same list. The reviewer must establish the actual basis for inspecting that specific stored sample and document a decision. An import, a collection authorization, a receipt alone or an unverified decision cannot release members. Review export separately.
-3. The operator configures **both** external files below. They are trusted server-side records outside the repository and reports. The browser cannot submit grants. Keep the scope closed if the documentation is unavailable.
+3. The operator selects the names-only directory or the existing full inspection configuration below. Keep the trusted scope and rights records outside the repository and reports. The browser cannot submit grants. Keep the scope closed if the documentation is unavailable.
 4. A trusted operator checks the original document, reviewer, target, direction, source SHA-256, validity interval and each permission independently. In the backend environment with the same isolated data directory, run the terminal command below for that receipt. Confirm only after checking the decision against the document. This action records a fingerprint of an existing decision. It cannot create that decision or authorize an X request.
 5. Use **Recheck permissions**. If the backend environment paths change, restart the local backend with the same paths. The contents are checked again on each request. Changing a decision requires another verification. Remove the decision or the target scope to revoke it. A new export request requires an export-capable receipt and its own reviewed decision.
 
 ### Operator files and confirmation
 
-`TARGETFORGE_NETWORK_AUTHORIZATION` points to a JSON object mapping target handles without the leading @ to boolean permissions keyed by direction. Only an explicit true for the requested direction qualifies. `TARGETFORGE_DATASET_REVIEWS` points to a JSON array of documented decisions. The server requires exactly one matching decision for the scope. An invalid or ambiguous decision is refused.
+**Local names only.** Set `TARGETFORGE_DATASET_REVIEWS` to an absolute local directory under the trusted operator's control. For each investigation the backend reads two independent inputs from that directory.
+
+* `<investigation_id>/directions.json` limits the operator to authorized target handles and lists using the existing direction file format. This is a scope limit. It cannot approve use of the source.
+* `<investigation_id>/decisions.json` contains the documented decisions in the existing array format below. Each direction needs exactly one matching decision with `inspect_names`, a reference covering local use of the identities and follow direction, a matching receipt, a validity interval and independent operator confirmation. A single applicable licence or policy can be referenced across the lists it expressly covers. No second source-rights review is required.
+
+The investigation directory supplies the mandatory operator scope without requiring a duplicate global setting. If a global allowlist is configured, both scopes must allow the direction. Missing, invalid or contradictory inputs deny access. The server reads the files on each request. Directory confirmations are distinct from legacy confirmations. Switching modes requires fresh confirmation. This mode cannot approve detailed records, export, sharing, remote access or collection. It never discovers or accepts rights from an imported dataset. Keep lists closed when documented rights cover only part of a list that the existing viewer cannot isolate.
+
+**Existing file configuration.** `TARGETFORGE_NETWORK_AUTHORIZATION` points to a JSON object mapping target handles without the leading @ to boolean permissions keyed by direction. Only an explicit true for the requested direction qualifies. `TARGETFORGE_DATASET_REVIEWS` points to a JSON array of documented decisions. The server requires exactly one matching decision for the scope. An invalid or ambiguous decision is refused.
 
 | Decision field | Required value |
 | --- | --- |
@@ -70,7 +77,7 @@ This pilot runs on loopback for one trusted operator. The host account must prot
 | `inspect_names` | Explicit boolean true for names only. Omitted or false for full inspection |
 | `export` | Explicit boolean for full inspection. Omitted or false for names only. A view-only request cannot be upgraded by editing the decision |
 
-From the repository root in the isolated offline environment with both document paths and `TARGETFORGE_DATA_DIR` configured, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable. The check validates the matching local receipt and decision without contacting the provider or writing a confirmation. It cannot verify that a document is genuine. The browser rechecks evidence and scope on the data request.
+From the repository root in the isolated offline environment with the chosen configuration and `TARGETFORGE_DATA_DIR` set, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable. The check validates the matching local receipt and decision without contacting the provider or writing a confirmation. It cannot verify that a document is genuine. The browser rechecks evidence and scope on the data request.
 
 ```zsh
 # Check first. This command never writes an approval or prints decision contents.

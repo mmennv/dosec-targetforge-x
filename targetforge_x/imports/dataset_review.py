@@ -128,42 +128,62 @@ def request_access(data_dir, scope, request_export):
     )
 
 
-def check_documents(root, scope):
-    missing = []
-    direction_file = os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
-    if not direction_file:
-        missing.append(
-            "TARGETFORGE_NETWORK_AUTHORIZATION is not configured on the backend. "
-            f"Missing project scope for @{scope['target']} / {scope['dataset']}."
+def _direction_error(path, scope):
+    if not path:
+        return (
+            f"Missing operator scope for @{scope['target']} / {scope['dataset']}. "
+            "Local names require an explicit direction allowlist."
         )
-    else:
-        try:
-            grants = load_network_authorization(direction_file)
-        except (OSError, ValueError):
-            missing.append(
-                "TARGETFORGE_NETWORK_AUTHORIZATION is unreadable or invalid."
-            )
-        else:
-            if not network_authorized(grants, scope["target"], scope["dataset"]):
-                missing.append(
-                    "The direction file does not authorize this target and list."
-                )
-    decision_file = os.getenv("TARGETFORGE_DATASET_REVIEWS")
-    if not decision_file:
+    try:
+        grants = load_network_authorization(path)
+    except (OSError, ValueError):
+        return "The direction allowlist is unreadable or invalid."
+    if not network_authorized(grants, scope["target"], scope["dataset"]):
+        return "The direction file does not authorize this target and list."
+    return None
+
+
+def check_documents(root, scope):
+    """Both operator allowlist and independently reviewed rights are mandatory."""
+    missing = []
+    configured = os.getenv("TARGETFORGE_DATASET_REVIEWS")
+    decision_file = Path(configured).expanduser() if configured else None
+    local = decision_file is not None and decision_file.is_dir()
+    direction_file = os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+    if local:
+        iid = scope["investigation_id"]
+        if (
+            not re.fullmatch(r"inv_[0-9a-f]{24}", iid)
+            or not decision_file.is_absolute()
+            or decision_file.is_symlink()
+        ):
+            return None, ["Invalid local investigation scope."], None
+        folder = decision_file / iid
+        directions = folder / "directions.json"
+        if folder.is_symlink() or directions.is_symlink():
+            return None, ["Invalid local direction allowlist."], None
+        if error := _direction_error(directions, scope):
+            missing.append(error)
+        decision_file = folder / "decisions.json"
+    # Never ignore a configured global restriction, including an empty file setting.
+    if not local or direction_file is not None:
+        if error := _direction_error(direction_file, scope):
+            missing.append(error)
+    if decision_file is None:
         missing.append(
             "TARGETFORGE_DATASET_REVIEWS is not configured on the backend. "
             "No local inspection decision can be checked for this receipt. "
             "The decision must identify the reviewer, document_ref, scope, validity "
             "period and permitted use."
         )
-        return None, missing
+        return None, missing, None
     try:
-        decisions = read_json(Path(decision_file).expanduser())
+        decisions = read_json(decision_file)
         if not isinstance(decisions, list):
             raise ValueError
     except (OSError, ValueError):
-        missing.append("TARGETFORGE_DATASET_REVIEWS must be a readable JSON array.")
-        return None, missing
+        missing.append("The stored decisions must be a readable JSON array.")
+        return None, missing, None
     matches = [
         row
         for row in decisions
@@ -175,8 +195,10 @@ def check_documents(root, scope):
             if matches
             else "No documented decision matches this investigation, source, target and list."
         )
-        return None, missing
+        return None, missing, None
     grant = matches[0]
+    if local and grant.get("inspect_names") is not True:
+        missing.append("Local investigation directories cover names only.")
     for name in ("reviewer", "document_ref"):
         if not isinstance(grant.get(name), str) or not grant[name].strip():
             missing.append(f"Missing {name}.")
@@ -222,7 +244,9 @@ def check_documents(root, scope):
             )
     except (OSError, ValueError):
         missing.append("A matching local request receipt is required.")
-    return (None if missing else grant), missing
+    if missing:
+        return None, missing, None
+    return grant, [], fingerprint(grant, local=local)
 
 
 def review_packet(data_dir, scope, receipt):
@@ -258,16 +282,18 @@ def review_packet(data_dir, scope, receipt):
     }
 
 
-def fingerprint(grant):
+def fingerprint(grant, *, local=False):
+    # Bind the confirmation to the configuration used when checking the decision.
+    if local:
+        grant = {"local_names_decision": grant}
     return hashlib.sha256(json.dumps(grant, sort_keys=True).encode()).hexdigest()
 
 
 def _verified_decision(root, scope):
     """Check both the direction allowlist and the exact reviewed receipt on every read."""
     decision_id = None
-    grant, missing = check_documents(root, scope)
+    grant, missing, digest = check_documents(root, scope)
     if grant:
-        digest = fingerprint(grant)
         try:
             confirmation = read_json(root / f"verified-{digest}.json")
             if (
@@ -382,10 +408,9 @@ def confirm_document(data_dir, receipt, *, prompt=input):
     root = root_for(data_dir)
     event = read_request(root, receipt)
     scope = {key: event[key] for key in SCOPE}
-    grant, missing = check_documents(root, scope)
+    grant, missing, digest = check_documents(root, scope)
     if missing or grant["receipt"] != receipt:
         raise ValueError(" ".join(missing) or "Receipt does not match this decision.")
-    digest = fingerprint(grant)
     print(
         json.dumps(
             {
@@ -406,8 +431,8 @@ def confirm_document(data_dir, receipt, *, prompt=input):
         != "VERIFY " + receipt
     ):
         raise ValueError("Confirmation cancelled.")
-    current, missing = check_documents(root, scope)
-    if missing or fingerprint(current) != digest:
+    _, missing, current_digest = check_documents(root, scope)
+    if missing or current_digest != digest:
         raise ValueError("Decision changed during verification.")
     return write_event(
         root,
@@ -441,12 +466,12 @@ def main():
             root = root_for(data_dir)
             event = read_request(root, args.receipt)
             scope = {key: event[key] for key in SCOPE}
-            grant, missing = check_documents(root, scope)
+            grant, missing, digest = check_documents(root, scope)
             if missing or grant["receipt"] != args.receipt:
                 raise ValueError(
                     " ".join(missing) or "Receipt does not match this decision."
                 )
-            verified = review(data_dir, scope)["decision_id"] == fingerprint(grant)
+            verified = review(data_dir, scope)["decision_id"] == digest
             print(
                 "Operator verification recorded."
                 if verified

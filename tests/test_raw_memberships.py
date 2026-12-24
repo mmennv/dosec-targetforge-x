@@ -254,9 +254,11 @@ def test_inconsistent_evidence_and_private_index_are_withheld(lab):
 
 
 @pytest.mark.parametrize("direction", index.OPERATIONS)
-@pytest.mark.parametrize("explicit_denials", [True, False])
+@pytest.mark.parametrize(
+    "explicit_denials,local_directory", [(True, False), (False, False), (False, True)]
+)
 def test_names_only_is_a_separate_local_permission(
-    lab, tmp_path, monkeypatch, direction, explicit_denials
+    lab, tmp_path, monkeypatch, direction, explicit_denials, local_directory
 ):
     from datetime import timedelta
     from targetforge_x.imports import dataset_review as policy
@@ -271,10 +273,17 @@ def test_names_only_is_a_separate_local_permission(
     assert client.get(path).status_code == 403
     req = client.post(base + "/review/" + direction).json()
     receipt = req["receipt"]
-    scopes, decisions = tmp_path / "scope.json", tmp_path / "decision.json"
+    if local_directory:
+        root = tmp_path / "local-policy"
+        folder = root / iid
+        folder.mkdir(parents=True)
+        scopes, decisions = folder / "directions.json", folder / "decisions.json"
+        monkeypatch.setenv("TARGETFORGE_DATASET_REVIEWS", str(root))
+    else:
+        scopes, decisions = tmp_path / "scope.json", tmp_path / "decision.json"
+        monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(scopes))
+        monkeypatch.setenv("TARGETFORGE_DATASET_REVIEWS", str(decisions))
     scopes.write_text(json.dumps({req["target"]: {direction: True}}))
-    monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(scopes))
-    monkeypatch.setenv("TARGETFORGE_DATASET_REVIEWS", str(decisions))
     now = policy.now()
     grant = {k: req[k] for k in (*policy.SCOPE, "receipt")}
     grant.update(
@@ -335,10 +344,35 @@ def test_names_only_is_a_separate_local_permission(
     with monkeypatch.context() as patch:
         patch.setattr(policy, "latest_request", lambda *_: pytest.fail("catalog scan"))
         assert client.get(path).status_code == 200
-    with monkeypatch.context() as patch:
-        patch.delenv("TARGETFORGE_NETWORK_AUTHORIZATION")
-        assert policy.names_access(app.settings.data_dir, access["scope"]) is None
+    if local_directory:
+        # Scope removal blocks access even when the decision remains valid.
+        scopes.rename(folder / "removed.json")
         assert client.get(path).status_code == 403
+        (folder / "removed.json").rename(scopes)
+        assert client.get(path).status_code == 200
+        with monkeypatch.context() as patch:
+            additional = tmp_path / "global.json"
+            additional.write_text(json.dumps({req["target"]: {direction: False}}))
+            patch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(additional))
+            assert client.get(path).status_code == 403
+            patch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(scopes))
+            assert client.get(path).status_code == 200
+            # The same review in another configuration requires fresh confirmation.
+            patch.setenv("TARGETFORGE_DATASET_REVIEWS", str(decisions))
+            assert client.get(path).status_code == 403
+        # A full decision cannot be verified through the names-only directory.
+        full = dict(grant, inspect_names=False, inspect=True, export=False)
+        decisions.write_text(json.dumps([full]))
+        with pytest.raises(ValueError, match="names only"):
+            policy.confirm_document(
+                app.settings.data_dir, receipt, prompt=lambda _: "VERIFY " + receipt
+            )
+        decisions.write_text(json.dumps([grant]))
+    else:
+        with monkeypatch.context() as patch:
+            patch.delenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+            assert policy.names_access(app.settings.data_dir, access["scope"]) is None
+            assert client.get(path).status_code == 403
     with monkeypatch.context() as patch:
         patch.delenv("TARGETFORGE_DATASET_REVIEWS")
         assert client.get(path).status_code == 403

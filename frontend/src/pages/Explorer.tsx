@@ -171,8 +171,10 @@ export function Review({ section, id }: { section: Section; id: string }) {
         <p>The reviewer must confirm local viewing rights for this exact source and list.
           The decision needs a reviewer, document reference, start and expiry with time zones,
           and a decision for the requested use. Collection permission alone cannot open these records.</p>
-        <p>The operator configures TARGETFORGE_NETWORK_AUTHORIZATION and TARGETFORGE_DATASET_REVIEWS on the offline backend.
-          Restart it if the file paths changed. Local review never permits new collection.</p>
+        <p>For names only, the operator can point TARGETFORGE_DATASET_REVIEWS to the local policy directory.
+          Each investigation needs its own directions.json and decisions.json. Any configured global scope still applies.</p>
+        <p>Full inspection uses the separate TARGETFORGE_NETWORK_AUTHORIZATION and TARGETFORGE_DATASET_REVIEWS files.
+          Restart the backend after changing paths. Local review never permits new collection.</p>
         {receipt && <>
           <p>Check these documents from the project directory in the same offline environment.
             This check does not grant access.</p>
