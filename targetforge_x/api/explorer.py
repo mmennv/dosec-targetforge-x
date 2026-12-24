@@ -239,7 +239,20 @@ def names_only(investigation_id: str, direction: str, request: Request):
     access = names_access(app.settings.data_dir, scope)
     if access is None:
         raise HTTPException(403, "Documented names-only inspection required.")
-    rows = reviewed_names(app, access, doc)
+    if access.get("inspect_indexed") is True:
+        from ..imports.member_fields import member_rows
+
+        members = member_rows(app, access, doc, expanded=True)
+        rows = (
+            None
+            if members is None
+            else [
+                {"name": row["displayname"], "username": row["username"]}
+                for row in members
+            ]
+        )
+    else:
+        rows = reviewed_names(app, access, doc)
     if rows is None:
         raise HTTPException(409, "Cannot verify the isolated membership index.")
     if names_access(app.settings.data_dir, scope) != access:

@@ -22,7 +22,7 @@ Select a row for account metadata and the filtered source JSON. Statistics in th
 
 The [field inventory](membership-fields.md) lists the observed source paths and the safe projection. Each direction still needs the existing independently verified decision, direction allowlist and exact source scope. For a full decision, an optional boolean `inspect_indexed` records whether the document explicitly covers profile details with membership across all retained pages. It defaults to false. The operator must check this scope against the cited rights before confirming. Changing the scope changes the decision fingerprint. A names-only decision cannot include this extension.
 
-With `inspect` alone the table covers the privacy-filtered parsed sample. With both inspection flags for full details and indexed coverage, the same table shows reviewed indexed profiles on loopback in offline mode. The names-only viewer stays separate. Search and sorting use only released fields. Expand **Account fields and source references** for the reviewed values and provenance. No raw membership payloads are returned. Separately approved downloads cover only the filtered parsed sample. Expanded rows cannot be copied or exported through the app. Sharing and collection remain outside this review.
+With `inspect` alone the table covers the privacy-filtered parsed sample. With both inspection flags for full details and indexed coverage, the same table shows reviewed indexed profiles on loopback in offline mode. The names route can also project exactly the display names and handles already released by a confirmed `inspect` and `inspect_indexed` decision on the same source, investigation, target and list. This projection uses the indexed table's filters and does not require another decision. Explicit `inspect_names=false` blocks the separate names route. The catalog shows effective access. The original decision and its confirmation keep their recorded flags. Search and sorting use only released fields. Expand **Account fields and source references** for the reviewed values and provenance. No raw membership payloads are returned. Separately approved downloads cover only the filtered parsed sample. Expanded rows cannot be copied or exported through the app. Sharing and collection remain outside this review.
 
 ## Local names viewer
 
@@ -73,7 +73,7 @@ PY
 
 In a second terminal at the repository root, run `cd frontend && npm run dev:pilot`. Open `http://127.0.0.1:5186`. This command sends same-origin API requests to the isolated backend on port 8020. Plain `npm run dev` defaults to port 8000 for API requests and can reach an older backend even when the investigation IDs match.
 
-For a known indexed list, compare the explorer catalog and names route through the dashboard and directly on 8020. If only the dashboard returns 404, check the proxy destination and backend version. A 403 with `Documented names-only inspection required.` means the route exists and the current scope has no verified names decision. Check the catalog's `access.missing` for the specific reason. Leave `targetforge_x/network/pilot.py` unchanged for display issues. It controls new provider requests.
+For a known indexed list, compare the explorer catalog and names route through the dashboard and directly on 8020. If only the dashboard returns 404, check the proxy destination and backend version. A 403 with `Documented names-only inspection required.` means the route exists and the current scope lacks a verified decision covering this projection. Check the catalog's `access.missing` for the specific reason. Leave `targetforge_x/network/pilot.py` unchanged for display issues. It controls new provider requests.
 
 ## Review procedure
 
@@ -104,7 +104,7 @@ The investigation directory supplies the mandatory operator scope without requir
 | `approved_at`, `expires_at` | Timezone-aware ISO 8601 values with the current time inside the interval |
 | `inspect` | Explicit boolean true for full inspection. Omitted or false for names only |
 | `inspect_indexed` | Optional scope qualifier for full inspection across all retained pages. Requires explicit full inspection and independent verification |
-| `inspect_names` | Explicit boolean true for names only. Omitted or false for full inspection |
+| `inspect_names` | True for names only. False denies the names route. Omission permits only the two fields already accessible through verified full indexed inspection. |
 | `export` | Explicit boolean for full inspection. Omitted or false for names only. A view-only request cannot be upgraded by editing the decision |
 
 From the repository root in the isolated offline environment with the chosen configuration and `TARGETFORGE_DATA_DIR` set, the following command reads the existing decision and prompts for manual confirmation. Use the actual receipt ID in the shell variable. The check validates the matching local receipt and decision without contacting the provider or writing a confirmation. It cannot verify that a document is genuine. The browser rechecks evidence and scope on the data request.
@@ -152,7 +152,7 @@ All paths below are relative to `/api/v1/investigations/{investigation_id}/explo
 | --- | --- | --- |
 | GET | base | Section keys, source identity, counts, access status and source row indices |
 | GET | `/{section}` | One permitted JSON section. Use the exact catalog key |
-| GET | `/names/{direction}` | Offline loopback only. Requires confirmed names-only review. Returns only name and username. No query parameters |
+| GET | `/names/{direction}` | Offline loopback only. Requires a verified names decision or the permitted subset of a verified indexed table. Returns only name and username. No query parameters |
 | GET | `/data.{direction}?previews=true` | Inspection-only avatar locations for the current decision. Cannot be combined with download |
 | GET | `/{section}?download=true` | Filtered attachment after an export check |
 | GET | `/review/{direction}/{receipt}` | Download a scoped request without member records or a decision |

@@ -495,8 +495,9 @@ def test_names_filter_fails_closed_across_lists_and_duplicate_appearances():
 
 @pytest.mark.parametrize("lab", ["details"], indirect=True)
 @pytest.mark.parametrize("direction", index.OPERATIONS)
+@pytest.mark.parametrize("allow_export", [False, True])
 def test_reviewed_profile_fields_are_local_filtered_and_scoped(
-    lab, direction, tmp_path, monkeypatch
+    lab, direction, tmp_path, monkeypatch, allow_export
 ):
     from datetime import timedelta
     from targetforge_x.imports import dataset_review as policy
@@ -508,7 +509,10 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
     )
     base = f"/api/v1/investigations/{iid}/explorer"
     path = base + "/data." + direction
-    req = client.post(base + "/review/" + direction + "?request_export=true").json()
+    names_path = base + "/names/" + direction
+    req = client.post(
+        base + "/review/" + direction, params={"request_export": allow_export}
+    ).json()
     receipt = req["receipt"]
     scopes, decisions = tmp_path / "scopes.json", tmp_path / "decisions.json"
     scopes.write_text(json.dumps({req["target"]: {direction: True}}))
@@ -520,7 +524,7 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
         reviewer="Test",
         document_ref="SYNTHETIC TEST",
         inspect=True,
-        export=True,
+        export=allow_export,
         approved_at=now.isoformat(),
         expires_at=(now + timedelta(minutes=3)).isoformat(),
     )
@@ -543,8 +547,15 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
     confirm()
     sample = client.get(path).json()
     assert len(sample) == 1 and sample[0]["username"] == "example_user"
-    decisions.write_text(json.dumps([dict(grant, inspect_indexed=True)]))
+    assert client.get(names_path).status_code == 403  # Parsed sample only.
+    indexed = dict(grant, inspect_indexed=True)
+    decisions.write_text(json.dumps([dict(indexed, inspect_names=False)]))
+    confirm()
+    assert client.get(path).status_code == 200
+    assert client.get(names_path).status_code == 403  # Explicit denial wins.
+    decisions.write_text(json.dumps([indexed]))
     assert client.get(path).status_code == 403
+    assert client.get(names_path).status_code == 403  # Changed fingerprint.
     confirm()
     result = client.get(path)
     assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
@@ -579,7 +590,10 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
     raw = client.get(base + "/raw." + direction)
     assert raw.json()["member_payloads"] == "withheld"
     download = client.get(path + "?download=1")
-    assert download.json() == sample
+    if allow_export:
+        assert download.json() == sample
+    else:
+        assert download.status_code == 403
     for response in (
         result,
         previews,
@@ -598,7 +612,25 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
                 "opaque_never_copy",
             )
         )
-    assert client.get(base + "/names/" + direction).status_code == 403
+    names = client.get(names_path)
+    assert names.status_code == 200
+    assert names.json() == [
+        {"name": row["displayname"], "username": row["username"]}
+        for row in result.json()
+    ]
+    meta = next(
+        s["access"]
+        for s in client.get(base).json()["sections"]
+        if s["key"] == "data." + direction
+    )
+    assert meta["inspect_names"] and meta["inspect_indexed"]
+    assert meta["export"] is allow_export
+    assert not any("Full inspection is restricted" in m for m in meta["missing"])
+    assert client.get(names_path + "?download=true").status_code == 403
+    assert (
+        client.get(names_path, headers={"origin": "https://example.org"}).status_code
+        == 403
+    )
     assert client.get(path, headers={"x-forwarded-for": "127.0.0.1"}).status_code == 403
     assert (
         client.get(path, headers={"origin": "https://example.org"}).status_code == 403
@@ -612,9 +644,12 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
     with app.repository.transaction() as conn:
         conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
     for suffix in ("", "?previews=true", "?download=1"):
-        assert client.get(path + suffix).status_code == 409
+        expected = 403 if suffix == "?download=1" and not allow_export else 409
+        assert client.get(path + suffix).status_code == expected
+    assert client.get(names_path).status_code == 409
     monkeypatch.setattr(policy, "now", lambda: now + timedelta(minutes=3))
     assert client.get(path).status_code == 403
+    assert client.get(names_path).status_code == 403
 
 
 def test_profile_aliases_and_unsafe_fields():

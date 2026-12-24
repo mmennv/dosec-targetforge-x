@@ -328,29 +328,35 @@ def _verified_decision(root, scope):
     return grant, decision_id, missing
 
 
-def names_access(data_dir, scope):
-    """Return only the verified names permission and audit identifiers.
+def _permits_names(grant):
+    """Only a verified names decision or its exact indexed field subset qualifies."""
+    if "inspect_names" in grant:
+        return grant["inspect_names"] is True
+    return grant.get("inspect") is True and grant.get("inspect_indexed") is True
 
-    A separate pending request (including export) cannot supersede a reviewed
-    receipt. Collection, full inspection and export never grant names access.
-    """
+
+def names_access(data_dir, scope):
+    """Bind the permitted projection to the verified decision and its audit receipt."""
     try:
         grant, decision_id, missing = _verified_decision(root_for(data_dir), scope)
     except (ValueError, OSError):
         return None
-    if (
-        missing
-        or not decision_id
-        or not grant
-        or grant.get("inspect_names") is not True
-    ):
+    if missing or not decision_id or not grant or not _permits_names(grant):
         return None
-    return {
+    access = {
         "scope": scope,
-        "inspect_names": grant["inspect_names"],
         "decision_id": decision_id,
         "request_id": grant["receipt"],
     }
+    # Keep the actual verified flags. The API must project from the approved
+    # table when relying on indexed access, including its stricter text filters.
+    if grant.get("inspect_names") is True:
+        access["inspect_names"] = grant["inspect_names"]
+    else:
+        access.update(
+            inspect=grant["inspect"], inspect_indexed=grant["inspect_indexed"]
+        )
+    return access
 
 
 def review(data_dir, scope):
@@ -369,8 +375,8 @@ def review(data_dir, scope):
         missing.append("Request local review for this stored list.")
     verified = decision_id is not None
     inspect = verified and grant.get("inspect") is True
-    names = verified and grant.get("inspect_names") is True
-    if names:
+    names = verified and _permits_names(grant)
+    if names and not inspect:
         missing.append(
             "Only names and handles are approved. Full inspection is restricted."
         )
