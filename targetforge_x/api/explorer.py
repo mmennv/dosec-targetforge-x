@@ -37,6 +37,9 @@ def audit(app, access, action, section):
             decision_id=access["decision_id"],
             request_id=access["request_id"],
             section=section,
+            basis="pinned_local_names"
+            if access["request_id"] is None
+            else "reviewed_receipt",
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(503, "Cannot record a local review receipt.") from exc

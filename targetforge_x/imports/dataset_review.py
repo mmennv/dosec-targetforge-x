@@ -172,7 +172,7 @@ def check_documents(root, scope):
     if decision_file is None:
         missing.append(
             "TARGETFORGE_DATASET_REVIEWS is not configured on the backend. "
-            "No local inspection decision can be checked for this receipt. "
+            "No independently pinned local permission covers this list. "
             "The decision must identify the reviewer, document_ref, scope, validity "
             "period and permitted use."
         )
@@ -290,8 +290,107 @@ def fingerprint(grant, *, local=False):
     return hashlib.sha256(json.dumps(grant, sort_keys=True).encode()).hexdigest()
 
 
+def _unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Ambiguous authorization document")
+    return result
+
+
+def _pinned_names(root, scope, operator_path):
+    """Read a separately issued permission pinned by the trusted operator.
+
+    No importer, request body, receipt or provider flag can supply the pin.
+    Return None when the operator has not selected this alternative.
+    """
+
+    def read_external(path):
+        if (
+            not path.is_absolute()
+            or path.resolve() != path
+            or path.is_relative_to(PROJECT_ROOT)
+            or path.is_relative_to(root.parent.parent)
+            or not path.is_file()
+            or path.stat().st_size > 65536
+        ):
+            raise ValueError("Invalid external basis location")
+        return path.read_bytes()
+
+    failure = (None, ["Cannot verify the pinned local membership permission."], None)
+    try:
+        settings = json.loads(
+            read_external(Path(operator_path).expanduser()),
+            object_pairs_hook=_unique_keys,
+        )
+        if not isinstance(settings, dict):
+            return failure
+        target = scope["target"]
+        direction = scope["dataset"]
+        matches = [v for k, v in settings.items() if k.casefold() == target.casefold()]
+        if len(matches) != 1 or not isinstance(matches[0], dict):
+            return None
+        entry = matches[0]
+        if "local_names" not in entry:
+            return None
+        if direction not in NETWORK_DATASETS or entry.get(direction) is not True:
+            return None, ["Operator scope excludes this target or direction."], None
+        refs = entry["local_names"]
+        if not isinstance(refs, dict) or direction not in refs:
+            return None, ["No pinned identity-level permission covers this list."], None
+        ref = refs[direction]
+        if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+            return failure
+        body = read_external(Path(ref["path"]))
+        digest = hashlib.sha256(body).hexdigest()
+        if digest != ref["sha256"]:
+            return failure
+        basis = json.loads(body, object_pairs_hook=_unique_keys)
+        if (
+            not isinstance(basis, dict)
+            or set(basis)
+            != {
+                *SCOPE,
+                "issuer",
+                "document_ref",
+                "purpose",
+                "coverage",
+                "inspect_names",
+                "approved_at",
+                "expires_at",
+            }
+            or any(basis[k] != scope[k] for k in SCOPE)
+            or basis["purpose"] != "local_research"
+            or basis["coverage"] != "indexed_membership"
+            or basis["inspect_names"] is not True
+            or any(
+                not isinstance(basis[k], str) or not basis[k].strip()
+                for k in ("issuer", "document_ref")
+            )
+        ):
+            return failure
+        if not (
+            datetime.fromisoformat(basis["approved_at"])
+            <= now()
+            < datetime.fromisoformat(basis["expires_at"])
+        ):
+            return (
+                None,
+                ["Local membership permission is outside its validity interval."],
+                None,
+            )
+        return basis, [], digest
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return failure
+
+
 def _verified_decision(root, scope):
-    """Check both the direction allowlist and the exact reviewed receipt on every read."""
+    """Use one source of authority. A configured review always takes precedence."""
+    operator = os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+    if operator and "TARGETFORGE_DATASET_REVIEWS" not in os.environ:
+        direct = _pinned_names(root, scope, operator)
+        if direct is not None:
+            grant, missing, digest = direct
+            return grant, digest, missing
     decision_id = None
     grant, missing, digest = check_documents(root, scope)
     if grant:
@@ -352,7 +451,7 @@ def names_access(data_dir, scope):
     access = {
         "scope": scope,
         "decision_id": decision_id,
-        "request_id": grant["receipt"],
+        "request_id": grant.get("receipt"),
     }
     # Keep the actual verified flags. The API must project from the approved
     # table when relying on indexed access, including its stricter text filters.
@@ -414,7 +513,7 @@ def review(data_dir, scope):
         "required_fields": REQUIRED,
         "names_only_decision_fields": NAMES_REQUIRED,
         "expires_at": grant["expires_at"] if verified else None,
-        "request_id": grant["receipt"] if verified else None,
+        "request_id": grant.get("receipt") if verified else None,
         "decision_id": decision_id,
     }
 

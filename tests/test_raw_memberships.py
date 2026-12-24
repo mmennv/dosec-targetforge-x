@@ -465,6 +465,124 @@ def test_names_only_is_a_separate_local_permission(
     assert client.get(path).status_code == 409
 
 
+@pytest.mark.parametrize("direction", index.OPERATIONS)
+def test_pinned_local_names_basis_without_review_artifacts(
+    lab, tmp_path, monkeypatch, direction
+):
+    from datetime import timedelta
+    from targetforge_x.imports import dataset_review as policy
+
+    env, app, iid, _ = lab
+    index.reconcile(env.root, iid, apply=True)
+    api = create_app(app)
+    client = TestClient(api, base_url="http://localhost", client=("127.0.0.1", 1000))
+    base = f"/api/v1/investigations/{iid}/explorer"
+    path = f"{base}/names/{direction}"
+
+    def access():
+        return next(
+            s["access"]
+            for s in client.get(base).json()["sections"]
+            if s["key"] == "data." + direction
+        )
+
+    scope = access()["scope"]
+    operator = tmp_path / "operator.json"
+    document = tmp_path / "test-only.json"
+    monkeypatch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(operator))
+    now = policy.now()
+    basis = dict(
+        scope,
+        issuer="Test only",
+        document_ref="Synthetic unit test",
+        purpose="local_research",
+        coverage="indexed_membership",
+        inspect_names=True,
+        approved_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=1)).isoformat(),
+    )
+
+    def configure(record, allowed=True):
+        document.write_bytes(json.dumps(record).encode())
+        ref = {"path": str(document), "sha256": sha256_bytes(document.read_bytes())}
+        operator.write_text(
+            json.dumps(
+                {scope["target"]: {direction: allowed, "local_names": {direction: ref}}}
+            )
+        )
+        return ref["sha256"]
+
+    operator.write_text(json.dumps({scope["target"]: {direction: True}}))
+    assert client.get(path).status_code == 403
+    configure(basis, allowed=False)
+    assert client.get(path).status_code == 403
+    other = next(k for k in index.OPERATIONS if k != direction)
+    for change in (
+        {"source_sha256": "0" * 64},
+        {"investigation_id": "inv_other"},
+        {"target": "other"},
+        {"dataset": other},
+        {"inspect_names": 1},
+        {"issuer": ""},
+        {"document_ref": ""},
+        {"coverage": "parsed"},
+        {"purpose": "collection"},
+        {"export": True},
+        {"inspect": True},
+        {"expires_at": now.isoformat()},
+        {"approved_at": "2020-01-01"},
+        {"approved_at": (now + timedelta(seconds=15)).isoformat()},
+    ):
+        configure({**basis, **change})
+        assert client.get(path).status_code == 403
+    digest = configure(basis)
+    document.write_bytes(document.read_bytes() + b" ")
+    assert client.get(path).status_code == 403
+    configure(basis)
+    with monkeypatch.context() as patch:
+        patch.setenv("TARGETFORGE_DATASET_REVIEWS", str(tmp_path / "missing"))
+        assert client.get(path).status_code == 403
+    meta = access()
+    assert meta["inspect_names"] and not meta["inspect"] and not meta["export"]
+    assert meta["request_id"] is None and meta["decision_id"] == digest
+    assert "Synthetic unit test" not in json.dumps(meta)
+    result = client.get(path)
+    assert result.status_code == 200
+    assert result.json() == [{"name": "مثال", "username": "example_user"}]
+    for suffix in (
+        "/names/" + other,
+        "/names/" + direction + "?download=true",
+        "/data." + direction,
+        "/raw." + direction,
+        "/data." + direction + "?download=true",
+    ):
+        assert client.get(base + suffix).status_code == 403
+    remote = TestClient(api, base_url="http://localhost", client=("192.0.2.1", 1000))
+    assert remote.get(path).status_code == 403
+    events = [
+        json.loads(p.read_bytes())
+        for p in (env.data_dir / "dataset-review").glob("*.json")
+    ]
+    assert [e["action"] for e in events] == ["inspect"]
+    assert events[0]["basis"] == "pinned_local_names"
+    assert events[0]["decision_id"] == digest and events[0]["request_id"] is None
+    assert "example_user" not in json.dumps(events)
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, "now", lambda: now + timedelta(minutes=1))
+        assert not access()["inspect_names"]
+        assert client.get(path).status_code == 403
+    original = index.reviewed_names
+
+    def revoke(*args):
+        rows = original(*args)
+        operator.write_text("{}")
+        return rows
+
+    monkeypatch.setattr(index, "reviewed_names", revoke)
+    assert client.get(path).status_code == 403
+    assert not access()["inspect_names"]
+
+
 def test_names_filter_fails_closed_across_lists_and_duplicate_appearances():
     def observation(
         uid, page, flag, direction="followers", name="Test", username="test"
