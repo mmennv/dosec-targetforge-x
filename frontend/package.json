@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:pilot": "TARGETFORGE_OFFLINE=1 VITE_API_BASE= TARGETFORGE_API_PORT=8020 vite --host 127.0.0.1 --port 5186 --strictPort",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview"

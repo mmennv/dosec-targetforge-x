@@ -45,6 +45,36 @@ The local direction allowlist limits the target and list. It is independent of p
 
 Use a single trusted operator, an isolated pilot and `TARGETFORGE_OFFLINE=1`. Bind the dashboard and API to loopback only, use a same-origin local server and disable proxy header trust. Never expose the service through a remote proxy or tunnel. The server checks the peer, host, origin when present, decision, retained evidence and index before releasing the projection. The local audit logs the section and decision without names. Browser access cannot prevent someone manually transcribing visible information.
 
+## Start an existing offline pilot
+
+Use an existing isolated pilot with the current checkout and installed dependencies. In the backend terminal, export `PILOT` as the absolute path to that pilot root. Keep any trusted `TARGETFORGE_DATASET_REVIEWS` and `TARGETFORGE_NETWORK_AUTHORIZATION` settings in that terminal. Older collection handoffs can unset them. Never load review settings from imported data. Starting the server grants no permissions.
+
+From the repository root, start FastAPI on loopback with the pilot's paths.
+
+```zsh
+(
+  set -eu
+  umask 077
+  unset XFETCH_API_KEY TARGETFORGE_TWSCRAPE_ENABLED TARGETFORGE_TWSCRAPE_APPROVAL TARGETFORGE_TWSCRAPE_POLICY
+  export TARGETFORGE_OFFLINE=1 TWS_TELEMETRY=0
+  .venv/bin/python -B - <<'PY'
+import os
+from pathlib import Path
+import uvicorn
+from targetforge_x.api.app import create_app
+from targetforge_x.pilot_env import load_pilot_environment
+
+pilot = load_pilot_environment(Path(os.environ["PILOT"]))
+api = create_app(pilot.open_application())
+uvicorn.run(api, host="127.0.0.1", port=8020, proxy_headers=False, access_log=False)
+PY
+)
+```
+
+In a second terminal at the repository root, run `cd frontend && npm run dev:pilot`. Open `http://127.0.0.1:5186`. This command sends same-origin API requests to the isolated backend on port 8020. Plain `npm run dev` defaults to port 8000 for API requests and can reach an older backend even when the investigation IDs match.
+
+For a known indexed list, compare the explorer catalog and names route through the dashboard and directly on 8020. If only the dashboard returns 404, check the proxy destination and backend version. A 403 with `Documented names-only inspection required.` means the route exists and the current scope has no verified names decision. Check the catalog's `access.missing` for the specific reason. Leave `targetforge_x/network/pilot.py` unchanged for display issues. It controls new provider requests.
+
 ## Review procedure
 
 This pilot runs on loopback for one trusted operator. The host account must protect the approval files, audit directory and server port. Anyone able to access this backend shares its current decisions. Do not publish the backend as a multi-user service.
