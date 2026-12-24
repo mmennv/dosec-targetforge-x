@@ -23,7 +23,9 @@ LOCAL_BASIS = (
     "For full inspection, a reviewer must cite a documented right to inspect this stored sample and its "
     "filtered raw section locally. This review accepts a relevant policy, licence or "
     "permission covering the use. It does not require a particular issuer. "
-    "Names-only inspection needs a documented right to view names and handles across retained pages."
+    "Names-only inspection needs a basis covering local use of the retained membership "
+    "links and names of non-protected accounts for this purpose. A privacy flag alone "
+    "does not establish that a follow was public."
 )
 
 SCOPE = ("investigation_id", "target", "source_sha256", "dataset")
@@ -229,7 +231,9 @@ def review_packet(data_dir, scope, receipt):
         "decision_fields": REQUIRED,
         "reviewer_instructions": [
             LOCAL_BASIS,
-            "For a narrower decision covering only names and handles across retained pages, "
+            "For the narrower view, check the source terms and the applicable research data-use "
+            "basis for displaying membership with names and handles of non-protected accounts "
+            "across the retained pages. If supported, "
             "document that scope with inspect_names=true, inspect=false and export=false.",
             "Verify the documented rights for this target, direction, investigation and source digest.",
             "The source hash identifies the sample. A collection permit alone does not establish viewing rights.",

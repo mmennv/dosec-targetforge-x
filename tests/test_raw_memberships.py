@@ -51,7 +51,12 @@ def lab(tmp_path):
         pages = [
             page(
                 [
-                    entry(first),
+                    entry(
+                        first,
+                        core={"screen_name": "example_user", "name": "مثال"},
+                        profile_bio={"description": "never_visible"},
+                        privacy={"protected": False},
+                    ),
                     entry(
                         EXTRA,
                         core={"screen_name": "private_sentinel", "name": "خاص"},
@@ -101,7 +106,14 @@ def test_replay_preserves_duplicates_as_observations_only(lab):
         and result["outgoing"] == 2
     )
     assert result["datasets"]["followers"] == dict(
-        parsed=1, normalized=2, appearances=3, coverage="partial", reported_total=10
+        parsed=1,
+        normalized=2,
+        appearances=3,
+        coverage="partial",
+        reported_total=10,
+        protected=1,
+        unknown_privacy=0,
+        name_candidates=1,
     )
     assert result["datasets"]["verified_followers"]["reported_total"] is None
     assert do_import(app, doc)["idempotent_replay"]
@@ -271,10 +283,10 @@ def test_names_only_is_a_separate_local_permission(
         path, headers={"origin": local, "sec-fetch-site": "same-origin"}
     )
     assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
-    assert result.json() == [
-        {"name": None, "username": None},
-        {"name": "خاص", "username": "private_sentinel"},
-    ]
+    assert result.json() == [{"name": "مثال", "username": "example_user"}]
+    counts = meta["raw_membership_counts"]
+    assert counts["name_candidates"] == counts["protected"] == 1
+    assert counts["normalized"] == 2 and not counts["unknown_privacy"]
     audit = [
         json.loads(f.read_text())
         for f in (env.data_dir / "dataset-review").glob("*.json")
@@ -284,6 +296,7 @@ def test_names_only_is_a_separate_local_permission(
         for e in audit
     )
     assert "private_sentinel" not in json.dumps(audit)
+    assert "example_user" not in json.dumps(audit)
     for suffix in ("?download=true", "?previews=true", "?q=x"):
         assert client.get(path + suffix).status_code == 403
     for name in index.OPERATIONS:
@@ -310,3 +323,42 @@ def test_names_only_is_a_separate_local_permission(
     with app.repository.transaction() as conn:
         conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
     assert client.get(path).status_code == 409
+
+
+def test_names_filter_fails_closed_across_lists_and_duplicate_appearances():
+    def observation(
+        uid, page, flag, direction="followers", name="Test", username="test"
+    ):
+        profile = {"displayname": name, "username": username, "protected": flag}
+        return (
+            "inv",
+            direction,
+            uid,
+            "target",
+            f"/raw/{direction}/{page}",
+            json.dumps(profile),
+        )
+
+    observations = [
+        observation("1", 0, False),
+        observation("1", 0, True, "following"),
+        observation("2", 0, None),
+        observation("2", 1, False),
+        observation("3", 0, 0),
+        observation("4", 0, False, name="mail@example.org"),
+        observation("5", 0, False, name="+20 (123) 456-789"),
+        observation("6", 0, False, username="a@example.com"),
+        observation("7", 0, False, name=""),
+        observation("8", 10, False, name="Later"),
+        observation("8", 2, False, name="First"),
+        observation("9", 0, False, name="٠١٢٣٤٥٦٧٨٩"),
+    ]
+    counts, withheld = index._name_subset(observations)
+    assert withheld == []
+    assert counts["followers"] == dict(
+        protected=1, unknown_privacy=2, name_candidates=1
+    )
+    assert counts["following"]["protected"] == 1
+    _, rows = index._name_subset(observations, reviewed_direction="followers")
+    assert rows == [{"name": "First", "username": "test"}]
+    assert not index._name_subset(observations, reviewed_direction="following")[1]

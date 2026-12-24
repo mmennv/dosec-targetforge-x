@@ -44,7 +44,9 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
   const count = section.raw_membership_counts!;
   const [rows, setRows] = useState<Name[]>();
   const [error, setError] = useState("");
-  const approved = access.inspect_names && access.decision_id && access.expires_at;
+  const candidates = count.name_candidates;
+  const approved = Number.isInteger(candidates) && candidates >= 0 && candidates <= count.normalized
+    && access.inspect_names && access.decision_id && access.expires_at;
   useEffect(() => {
     if (!approved) return;
     const abort = new AbortController();
@@ -60,7 +62,9 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       .then(async res => {
         if (!res.ok) throw new Error();
         const names = await res.json();
-        if (!Array.isArray(names) || names.length !== count.normalized || Date.now() >= expiry) throw new Error();
+        if (!Array.isArray(names) || names.length !== candidates || Date.now() >= expiry ||
+          !names.every(row => row && typeof row.name === "string" && typeof row.username === "string" &&
+            Object.keys(row).length === 2)) throw new Error();
         if (!abort.signal.aborted) setRows(names);
       }).catch(() => { if (!abort.signal.aborted) clear(); });
     async function recheck() {
@@ -68,7 +72,8 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       try {
         const next = (await api.catalog(id)).sections.find(s => s.key === section.key);
         if (next?.access?.inspect_names && next.access.decision_id === access.decision_id &&
-          next.raw_membership_counts?.normalized === count.normalized && Date.now() < expiry) return;
+          next.raw_membership_counts?.normalized === count.normalized &&
+          next.raw_membership_counts.name_candidates === candidates && Date.now() < expiry) return;
       } catch { /* Fail closed when a review cannot be revalidated. */ }
       if (!abort.signal.aborted) clear();
     }
@@ -83,7 +88,7 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       window.removeEventListener("focus", recheck);
       window.removeEventListener("pagehide", clear);
     };
-  }, [approved, access.decision_id, id, direction, count.normalized, section.key]);
+  }, [approved, access.decision_id, id, direction, count.normalized, candidates, section.key]);
   return <div className="tf-content">
     <small>Local inspection · Names only</small>
     <h2>{lists.find(([key]) => key === direction)?.[1]}</h2>
@@ -94,13 +99,18 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
     <div className="tf-sample">
       <div><small>Indexed members</small><strong>{count.normalized}</strong></div>
       <div><small>Profile-reported total</small><strong>{count.reported_total ?? "Not reported"}</strong></div>
-      <div><small>Coverage</small><strong>{count.coverage}</strong></div>
+      <div><small>Restricted records</small><strong>{count.normalized - (rows?.length ?? 0)}</strong></div>
       <div><small>Visible records</small><strong>{rows?.length ?? 0}</strong></div>
     </div>
+    <p className="tf-caption">Coverage · {count.coverage} · Protected · {count.protected ?? "Unknown"} · Unknown privacy · {count.unknown_privacy ?? "Unknown"}
+      {Number.isInteger(candidates) && <> · Other exclusions · {count.normalized - candidates - count.protected - count.unknown_privacy}</>}
+    </p>
     {!approved && <div className="tf-review">
       <h3>Names restricted</h3>
-      <p>A reviewer must document local viewing rights for names and handles across the retained pages of this list.
-        The operator must verify that decision for this investigation and source.</p>
+      <p>{candidates == null ? "Cannot verify the public-only filter." :
+        "Records passing the local filter · " + candidates + ". Display requires a documented basis for using the names together with their follow direction on this source."}</p>
+      <p>A non-protected profile alone does not establish permission to show the relationship.
+        Protected and unknown accounts stay excluded even after names-only review.</p>
       {access.request && <p>Review receipt · <code>{access.request.receipt}</code></p>}
       {access.inspect ? <p>The existing source review does not grant indexed names access.</p> :
         <ul>{access.missing.filter(m => !m.startsWith("Copy and download")).map(m => <li key={m}>{m}</li>)}</ul>}

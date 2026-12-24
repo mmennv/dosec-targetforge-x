@@ -129,7 +129,7 @@ export function Review({ section, id }: { section: Section; id: string }) {
     {isRaw && section.raw_membership_counts && <div className="tf-links">
       <Link to={"?section=data." + direction}>Names only</Link>
       <small>{access.inspect_names ? "Names approved" :
-        "A reviewer may approve only names and handles across retained pages. Full source access stays separate."}</small>
+        "A names-only review covers retained membership links for non-protected accounts. Full source access stays separate."}</small>
     </div>}
     {access.inspect && <div className="tf-links">
       <Link to={"?section=" + (isRaw ? "data." : "raw.") + direction + (isRaw ? "&view=source" : "")}>{isRaw ? "Member table" : "Reviewed raw source"}</Link>

@@ -195,6 +195,47 @@ def _source(conn, paths, iid):
     return validated, source.evidence_id, records, doc.get("reported_totals") or {}
 
 
+def _name_subset(observations, *, reviewed_direction=None):
+    """Index first occurrences, withholding uncertain identities across this snapshot."""
+    first = {direction: {} for direction in OPERATIONS}
+    protected, unknown = set(), set()
+    for row in sorted(
+        observations,
+        key=lambda r: tuple(int(n) for n in r[4].split("/") if n.isdecimal()),
+    ):
+        direction, member = row[1:3]
+        profile = json.loads(row[-1])
+        if profile.get("protected") is True:
+            protected.add(member)
+        elif profile.get("protected") is not False:
+            unknown.add(member)
+        first[direction].setdefault(member, profile)
+
+    counts, names = {}, []
+    for direction, members in first.items():
+        candidates = 0
+        for member, profile in members.items():
+            if member in protected or member in unknown:
+                continue
+            name, handle = profile["displayname"], profile["username"]
+            # Free text may contain contact details even in a display name.
+            if (
+                not re.fullmatch(r"[A-Za-z0-9_]{1,15}", handle or "")
+                or not (name or "").strip()
+                or re.search(r"[@＠]|(?:\d[\s.()+-]*){7,}|https?://", name, re.I)
+            ):
+                continue
+            candidates += 1
+            if reviewed_direction == direction:
+                names.append({"name": name, "username": handle})
+        counts[direction] = {
+            "protected": len(protected.intersection(members)),
+            "unknown_privacy": len((unknown - protected).intersection(members)),
+            "name_candidates": candidates,
+        }
+    return counts, names
+
+
 def _project(conn, paths, iid):
     data, anchor, records, totals = _source(conn, paths, iid)
     subject = _id(data["target_user_id"])
@@ -235,6 +276,9 @@ def _project(conn, paths, iid):
             "normalized": len(members),
             "coverage": "partial" if members else "empty",
         }
+    counts, _ = _name_subset(observations)
+    for direction, dataset_counts in datasets.items():
+        dataset_counts.update(counts[direction])
     summary = {
         "datasets": datasets,
         "unique_accounts": len(accounts),
@@ -329,21 +373,8 @@ def reviewed_names(app, access):
     projection = _verified_index(app, iid)
     if not projection:
         return None
-    # Use a single observation per stable ID, in numeric page/instruction/entry
-    # order. Never splice missing fields from other appearances or directions.
-    ordered = sorted(
-        (r for r in projection[1] if r[1] == direction),
-        key=lambda r: tuple(int(s) for s in r[4].split("/") if s.isdecimal()),
-    )
-    names = {}
-    for row in ordered:
-        if row[2] not in names:
-            profile = json.loads(row[-1])
-            names[row[2]] = {
-                "name": profile["displayname"],
-                "username": profile["username"],
-            }
-    return list(names.values())
+    _, names = _name_subset(projection[1], reviewed_direction=direction)
+    return names
 
 
 def reconcile(pilot_root, iid, *, apply=False):

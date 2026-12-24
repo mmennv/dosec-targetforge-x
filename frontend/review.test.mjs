@@ -108,10 +108,13 @@ test("names projection displays only two text columns and filters both locally",
   assert.deepEqual(filterNames(rows,"مثال"),[rows[0]]);
   assert.deepEqual(filterNames(rows,"forbidden"),[]);
   for (const dataset of ["followers","following","verified_followers"]) {
-    const section={key:"data."+dataset,raw_membership_counts:{normalized:2,coverage:"partial"},
+    const section={key:"data."+dataset,raw_membership_counts:{normalized:2,coverage:"partial",protected:1,unknown_privacy:0,name_candidates:1},
       access:{scope:{dataset},inspect:false,inspect_names:false,missing:[]}};
     const locked = renderToStaticMarkup(h(MemoryRouter,null,h(MemberNames,{section,id:"test"})));
     assert.match(locked,/Names restricted/);
+    assert.match(locked,/Restricted records<\/small><strong>2/);
+    assert.match(locked,/Protected · 1 · Unknown privacy · 0/);
+    assert.match(locked,/Records passing the local filter · 1/);
     assert.match(locked,/Indexed members<\/small><strong>2/);
     assert.match(locked,/Visible records<\/small><strong>0/);
     assert.doesNotMatch(locked,/<table|<img|<input|Download|Copy|JSON|Request export/);

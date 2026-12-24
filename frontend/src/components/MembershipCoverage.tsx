@@ -3,6 +3,9 @@ import { Card, MetricCard, StatusPill } from "./ui";
 export interface MemberCounts {
   parsed: number;
   normalized: number;
+  protected: number;
+  unknown_privacy: number;
+  name_candidates: number;
   appearances: number;
   reported_total: number | null;
   coverage: "partial" | "empty";
