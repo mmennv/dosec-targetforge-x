@@ -19,6 +19,7 @@ from ..evidence.manager import metadata_valid
 from ..offline import offline_mode
 from ..reporting.gallery import public_url, published
 from ..storage.database import Repository
+from .privacy import member_text
 from .twscrape_import import TwscrapeImportError, validate_artifact
 
 OPERATIONS = {
@@ -241,8 +242,7 @@ def _eligible(observations, denied=()):
             # Free text may contain contact details even in a display name.
             if (
                 not re.fullmatch(r"[A-Za-z0-9_]{1,15}", handle or "")
-                or not (name or "").strip()
-                or re.search(r"[@＠]|(?:\d[\s.()+-]*){7,}|https?://", name, re.I)
+                or not (member_text(name) or "").strip()
             ):
                 continue
             eligible[direction].append(row)
@@ -380,20 +380,21 @@ def restricted_summary(app, iid):
     return projection[3] if projection else None
 
 
-def _reviewed_index(app, scope):
-    iid, direction = scope["investigation_id"], scope["dataset"]
-    if direction not in OPERATIONS:
-        return None
+def isolated_membership_store(app):
     try:
         pilot = load_pilot_environment(app.settings.data_dir.parent)
-        if (
-            pilot.db_path != app.repository.db_path
-            or pilot.reports_dir != app.settings.reports_dir
-        ):
-            return None
+        return (
+            pilot.db_path == app.repository.db_path
+            and pilot.reports_dir == app.settings.reports_dir
+        )
     except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def _reviewed_index(app, scope):
+    if scope["dataset"] not in OPERATIONS or not isolated_membership_store(app):
         return None
-    return _verified_index(app, iid)
+    return _verified_index(app, scope["investigation_id"])
 
 
 def reviewed_names(app, access, doc):
@@ -411,12 +412,9 @@ def reviewed_names(app, access, doc):
     return names
 
 
-def reviewed_observations(app, access, *, names_only=False):
+def reviewed_observations(app, access):
     """Only for internal projection. Never serialize the observation tuples directly."""
-    if names_only:
-        if access.get("projection") != "indexed_names":
-            return None
-    elif access.get("inspect") is not True:
+    if access.get("inspect") is not True:
         return None
     projection = _reviewed_index(app, access["scope"])
     if not projection:

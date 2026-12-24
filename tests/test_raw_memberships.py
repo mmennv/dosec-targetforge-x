@@ -105,6 +105,14 @@ def lab(tmp_path, request):
                         more,
                         more,
                         entry(
+                            "198",
+                            core={
+                                "name": "www.example.org",
+                                "screen_name": "link_only",
+                            },
+                            privacy={"protected": False},
+                        ),
+                        entry(
                             "199", core={"name": "unknown", "screen_name": "not_public"}
                         ),
                     ]
@@ -460,9 +468,47 @@ def test_names_only_is_a_separate_local_permission(
     scopes.write_text("{}")
     assert client.get(path).status_code == 403
     scopes.write_text(json.dumps({req["target"]: {direction: True}}))
+    if local_directory:
+        # A single indexed decision suffices, without a pin or second review.
+        indexed = dict(grant, inspect=True, inspect_indexed=True)
+        del indexed["inspect_names"]
+
+        def verify_local():
+            policy.confirm_document(
+                env.data_dir, receipt, prompt=lambda _: "VERIFY " + receipt
+            )
+
+        for invalid in (dict(indexed, inspect_names=False), dict(indexed, export=True)):
+            decisions.write_text(json.dumps([invalid]))
+            with pytest.raises(ValueError):
+                verify_local()
+            assert client.get(path).status_code == 403
+        for valid in (indexed, dict(indexed, export=False)):
+            decisions.write_text(json.dumps([valid]))
+            assert client.get(path).status_code == 403
+            verify_local()
+            permitted = next(
+                s["access"]
+                for s in client.get(base).json()["sections"]
+                if s["key"] == "data." + direction
+            )
+            assert permitted["inspect_names"] and not permitted["inspect_indexed"]
+            assert not permitted["inspect"] and not permitted["export"]
+            assert client.get(path).json() == result.json()
+            for suffix in (
+                "/data." + direction,
+                "/raw." + direction,
+                "/data." + direction + "?download=1",
+            ):
+                assert client.get(base + suffix).status_code == 403
     with app.repository.transaction() as conn:
         conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
     assert client.get(path).status_code == 409
+    assert not next(
+        s["access"]["inspect_names"]
+        for s in client.get(base).json()["sections"]
+        if s["key"] == "data." + direction
+    )
 
 
 @pytest.mark.parametrize("direction", index.OPERATIONS)
@@ -573,6 +619,18 @@ def test_pinned_local_names_basis_without_review_artifacts(
         assert client.get(base + suffix).status_code == 403
     remote = TestClient(api, base_url="http://localhost", client=("192.0.2.1", 1000))
     assert remote.get(path).status_code == 403
+    for requester, headers in (
+        (remote, {}),
+        (client, {"origin": "https://example.org"}),
+        (client, {"x-forwarded-for": "127.0.0.1"}),
+    ):
+        menu = requester.get(base, headers=headers).json()
+        assert not next(
+            s["access"]["inspect_names"]
+            for s in menu["sections"]
+            if s["key"] == "data." + direction
+        )
+        assert requester.get(path, headers=headers).status_code == 403
     events = [
         json.loads(p.read_bytes())
         for p in (env.data_dir / "dataset-review").glob("*.json")
@@ -718,11 +776,16 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
     confirm()
     narrow = client.get(names_path)
     assert narrow.status_code == 200
-    access = next(
-        s["access"]
+    section = next(
+        s
         for s in client.get(base).json()["sections"]
         if s["key"] == "data." + direction
     )
+    # MemberNames rejects the entire response if the count disagrees.
+    assert (
+        section["raw_membership_counts"]["name_candidates"] == len(narrow.json()) == 2
+    )
+    access = section["access"]
     assert access["inspect_names"] and not access["inspect_indexed"]
     assert not access["inspect"] and not access["export"]
     for endpoint in (

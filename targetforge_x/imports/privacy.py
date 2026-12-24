@@ -24,6 +24,15 @@ SENSITIVE_TEXT = re.compile(
 )
 
 
+def member_text(value):
+    if not isinstance(value, str) or SENSITIVE_TEXT.search(value):
+        return None
+    # Don't propagate contact strings, external references or other accounts.
+    if re.search(r"[@＠]|(?:\d[\s.()+-]*){7,}|https?://|www\.", value, re.I):
+        return None
+    return value
+
+
 def private_section(key):
     name = re.sub("[^a-z0-9]", "", key.lower())
     return bool(

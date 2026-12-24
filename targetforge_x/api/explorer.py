@@ -193,26 +193,42 @@ def catalog(app, report, doc, source):
 @router.get("")
 def index(investigation_id: str, request: Request, response: Response):
     response.headers.update(HEADERS)
-    from ..imports.raw_memberships import restricted_summary
+    from ..imports.raw_memberships import isolated_membership_store, restricted_summary
 
     snapshot = get_snapshot(request, investigation_id)
     menu = catalog(*snapshot)[0]
     summary = (
         restricted_summary(snapshot[0], investigation_id) if menu["source"] else None
     )
-    if summary:
-        for entry in menu["sections"]:
-            if entry["access"]:
-                direction = entry["access"]["scope"]["dataset"]
-                entry["raw_membership_counts"] = summary["datasets"][direction]
+    local = _local_request(request)
+    isolated = summary and isolated_membership_store(snapshot[0])
+    for entry in menu["sections"]:
+        access = entry["access"]
+        if not access:
+            continue
+        direction = access["scope"]["dataset"]
+        if summary and direction in summary["datasets"]:
+            entry["raw_membership_counts"] = summary["datasets"][direction]
+        if access["inspect_names"] and (
+            not local
+            or not isolated
+            or direction not in snapshot[2]["data"]
+            or direction not in summary["datasets"]
+        ):
+            access["inspect_names"] = False
+            access["missing"].append(
+                "Local offline inspection only."
+                if not local
+                else "Cannot verify the isolated membership index."
+            )
     return menu
 
 
-def local_only(request, *, allow_query=False):
+def _local_request(request, *, allow_query=False):
     from ..offline import offline_mode
 
     headers = request.headers
-    if (
+    return not (
         not offline_mode()
         or not request.client
         or request.client.host not in ("127.0.0.1", "::1")
@@ -226,7 +242,11 @@ def local_only(request, *, allow_query=False):
         or headers.get("origin", str(request.base_url).rstrip("/"))
         != str(request.base_url).rstrip("/")
         or (not allow_query and request.query_params)
-    ):
+    )
+
+
+def local_only(request, *, allow_query=False):
+    if not _local_request(request, allow_query=allow_query):
         raise HTTPException(403, "Local offline inspection only.")
 
 
@@ -242,12 +262,7 @@ def names_only(investigation_id: str, direction: str, request: Request):
     access = names_access(app.settings.data_dir, scope)
     if access is None:
         raise HTTPException(403, "Documented names-only inspection required.")
-    if access.get("projection") == "indexed_names":
-        from ..imports.member_fields import member_rows
-
-        rows = member_rows(app, access, doc, expanded=True, names_only=True)
-    else:
-        rows = reviewed_names(app, access, doc)
+    rows = reviewed_names(app, access, doc)
     if rows is None:
         raise HTTPException(409, "Cannot verify the isolated membership index.")
     if names_access(app.settings.data_dir, scope) != access:

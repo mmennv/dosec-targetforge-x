@@ -196,7 +196,9 @@ def check_documents(root, scope):
         )
         return None, missing, None
     grant = matches[0]
-    if local and grant.get("inspect_names") is not True:
+    # Cap the directory at the two-field projection, even for a broader
+    # indexed grant. A separate names decision would duplicate that scope.
+    if local and (not _permits_names(grant) or grant.get("export", False) is not False):
         missing.append("Local investigation directories cover names only.")
     for name in ("reviewer", "document_ref"):
         if not isinstance(grant.get(name), str) or not grant[name].strip():
@@ -439,32 +441,32 @@ def _permits_names(grant):
     return grant.get("inspect") is True and grant.get("inspect_indexed") is True
 
 
-def _permits_details(grant):
-    """Only complete inspection decisions enable the existing detailed routes."""
-    return grant.get("inspect") is True and type(grant.get("export")) is bool
+def _permits_details(grant, decision_id):
+    """Only a full file decision can release details, never a directory projection."""
+    return (
+        grant.get("inspect") is True
+        and type(grant.get("export")) is bool
+        and decision_id == fingerprint(grant)
+    )
 
 
-def names_access(data_dir, scope):
-    """Recheck the pinned names permission or the verified receipt on each read."""
-    try:
-        grant, decision_id, missing = _verified_decision(root_for(data_dir), scope)
-    except (ValueError, OSError):
-        return None
+def _names_projection(scope, grant, decision_id, missing):
     if missing or not decision_id or not grant or not _permits_names(grant):
         return None
-    access = {
+    return {
         "scope": scope,
         "decision_id": decision_id,
         "request_id": grant.get("receipt"),
+        "inspect_names": True,
     }
-    # Keep the actual verified flags. The API must project from the approved
-    # table when relying on indexed access, including its stricter text filters.
-    if grant.get("inspect_names") is True:
-        access["inspect_names"] = grant["inspect_names"]
-    else:
-        # Select the stricter indexed field filter without issuing a detail grant.
-        access["projection"] = "indexed_names"
-    return access
+
+
+def names_access(data_dir, scope):
+    """Resolve only the names subset of the current authority on every read."""
+    try:
+        return _names_projection(scope, *_verified_decision(root_for(data_dir), scope))
+    except (ValueError, OSError):
+        return None
 
 
 def review(data_dir, scope):
@@ -472,12 +474,14 @@ def review(data_dir, scope):
     pending = None
     decision_id = None
     grant = None
+    names = False
     try:
         root = root_for(data_dir)
         grant, decision_id, missing = _verified_decision(root, scope)
     except (ValueError, OSError):
         missing = ["An isolated offline review directory is required."]
     else:
+        names = _names_projection(scope, grant, decision_id, missing) is not None
         # Browsing other requests is optional. Verification above still reads
         # the exact referenced receipt and confirmation on every request.
         try:
@@ -487,8 +491,7 @@ def review(data_dir, scope):
     if pending is None and grant is None:
         missing.append("Request local review for this stored list.")
     verified = decision_id is not None
-    inspect = verified and _permits_details(grant)
-    names = verified and _permits_names(grant)
+    inspect = verified and _permits_details(grant, decision_id)
     if names and not inspect:
         missing.append(
             "Only names and handles are approved. Full inspection is restricted."
@@ -539,7 +542,7 @@ def confirm_document(data_dir, receipt, *, prompt=input):
                 "export": grant.get("export"),
                 "inspect_names": grant.get("inspect_names"),
                 "effective_local_names": _permits_names(grant),
-                "effective_details": _permits_details(grant),
+                "effective_details": _permits_details(grant, digest),
             },
             indent=2,
             ensure_ascii=True,

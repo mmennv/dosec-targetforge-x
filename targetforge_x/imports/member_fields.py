@@ -3,7 +3,7 @@
 import json
 import re
 
-from .privacy import SENSITIVE_TEXT
+from .privacy import member_text as _text
 from .raw_memberships import _id, _parsed, reviewed_observations
 from ..reporting.gallery import public_url
 
@@ -15,15 +15,6 @@ COUNTS = (
     "favouritesCount",
     "listedCount",
 )
-
-
-def _text(value):
-    if not isinstance(value, str) or SENSITIVE_TEXT.search(value):
-        return None
-    # Don't propagate contact strings, external references or other accounts.
-    if re.search(r"[@＠]|(?:\d[\s.()+-]*){7,}|https?://|www\.", value, re.I):
-        return None
-    return value
 
 
 def _dict(value):
@@ -122,12 +113,9 @@ def _fields(uid, profile, parsed, raw):
     return row
 
 
-def member_rows(app, access, doc, *, expanded, names_only=False):
+def member_rows(app, access, doc, *, expanded):
     """Use the immutable source already verified for this request. Never return raw children."""
-    if names_only:
-        if not expanded or access.get("projection") != "indexed_names":
-            return None
-    elif access.get("inspect") is not True or (
+    if access.get("inspect") is not True or (
         expanded and access.get("inspect_indexed") is not True
     ):
         return None
@@ -141,7 +129,7 @@ def member_rows(app, access, doc, *, expanded, names_only=False):
             if uid not in denied and (result := _fields(uid, item, item, {})):
                 rows.append(result)
         return rows
-    observations = reviewed_observations(app, access, names_only=names_only)
+    observations = reviewed_observations(app, access)
     if observations is None:
         return None
     for (
@@ -171,9 +159,7 @@ def member_rows(app, access, doc, *, expanded, names_only=False):
         if _id(raw.get("rest_id")) != uid or dataset != direction:
             return None
         result = _fields(uid, profile, parsed, raw)
-        if result and names_only:
-            rows.append({"name": result["displayname"], "username": result["username"]})
-        elif result:
+        if result:
             result["provenance"] = {
                 "dataset": dataset,
                 "source_pointer": pointer,
