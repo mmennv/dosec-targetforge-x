@@ -122,9 +122,12 @@ def _fields(uid, profile, parsed, raw):
     return row
 
 
-def member_rows(app, access, doc, *, expanded):
+def member_rows(app, access, doc, *, expanded, names_only=False):
     """Use the immutable source already verified for this request. Never return raw children."""
-    if access.get("inspect") is not True or (
+    if names_only:
+        if not expanded or access.get("projection") != "indexed_names":
+            return None
+    elif access.get("inspect") is not True or (
         expanded and access.get("inspect_indexed") is not True
     ):
         return None
@@ -138,7 +141,7 @@ def member_rows(app, access, doc, *, expanded):
             if uid not in denied and (result := _fields(uid, item, item, {})):
                 rows.append(result)
         return rows
-    observations = reviewed_observations(app, access)
+    observations = reviewed_observations(app, access, names_only=names_only)
     if observations is None:
         return None
     for (
@@ -168,7 +171,9 @@ def member_rows(app, access, doc, *, expanded):
         if _id(raw.get("rest_id")) != uid or dataset != direction:
             return None
         result = _fields(uid, profile, parsed, raw)
-        if result:
+        if result and names_only:
+            rows.append({"name": result["displayname"], "username": result["username"]})
+        elif result:
             result["provenance"] = {
                 "dataset": dataset,
                 "source_pointer": pointer,

@@ -344,6 +344,23 @@ def test_names_only_is_a_separate_local_permission(
     with monkeypatch.context() as patch:
         patch.setattr(policy, "latest_request", lambda *_: pytest.fail("catalog scan"))
         assert client.get(path).status_code == 200
+    # Pending export requests are status information, never a names prerequisite.
+    with monkeypatch.context() as patch:
+
+        def unavailable(*_):
+            raise OSError("Cannot list pending requests")
+
+        patch.setattr(policy, "latest_request", unavailable)
+        listing = client.get(base)
+        active = next(
+            s["access"]
+            for s in listing.json()["sections"]
+            if s["key"] == "data." + direction
+        )
+        assert active["inspect_names"] and active["request_id"] == receipt
+        assert not active["inspect"] and not active["export"]
+        assert not any(m.startswith("Request local review") for m in active["missing"])
+        assert client.get(path).status_code == 200
     if local_directory:
         # Scope removal blocks access even when the decision remains valid.
         scopes.rename(folder / "removed.json")
@@ -549,6 +566,41 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
     assert len(sample) == 1 and sample[0]["username"] == "example_user"
     assert client.get(names_path).status_code == 403  # Parsed sample only.
     indexed = dict(grant, inspect_indexed=True)
+    # A documented indexed scope without an export decision covers just the
+    # existing local names projection. No implicit profiles or downloads.
+    read_only = {k: v for k, v in indexed.items() if k != "export"}
+    for invalid in (
+        dict(read_only, inspect_names=False),
+        dict(read_only, export=None),
+        dict(read_only, export=0),
+        dict(read_only, export="false"),
+        dict(read_only, inspect_indexed=False),
+        dict(read_only, document_ref=""),
+    ):
+        decisions.write_text(json.dumps([invalid]))
+        with pytest.raises(ValueError):
+            confirm()
+        assert client.get(names_path).status_code == 403
+    decisions.write_text(json.dumps([read_only]))
+    assert client.get(names_path).status_code == 403
+    confirm()
+    narrow = client.get(names_path)
+    assert narrow.status_code == 200
+    access = next(
+        s["access"]
+        for s in client.get(base).json()["sections"]
+        if s["key"] == "data." + direction
+    )
+    assert access["inspect_names"] and not access["inspect_indexed"]
+    assert not access["inspect"] and not access["export"]
+    for endpoint in (
+        path,
+        path + "?download=true",
+        path + "?previews=true",
+        base + "/raw." + direction,
+        names_path + "?download=true",
+    ):
+        assert client.get(endpoint).status_code == 403
     decisions.write_text(json.dumps([dict(indexed, inspect_names=False)]))
     confirm()
     assert client.get(path).status_code == 200
@@ -614,10 +666,14 @@ def test_reviewed_profile_fields_are_local_filtered_and_scoped(
         )
     names = client.get(names_path)
     assert names.status_code == 200
-    assert names.json() == [
-        {"name": row["displayname"], "username": row["username"]}
-        for row in result.json()
-    ]
+    assert (
+        narrow.json()
+        == names.json()
+        == [
+            {"name": row["displayname"], "username": row["username"]}
+            for row in result.json()
+        ]
+    )
     meta = next(
         s["access"]
         for s in client.get(base).json()["sections"]

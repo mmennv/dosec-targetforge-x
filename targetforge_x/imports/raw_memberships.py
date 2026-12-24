@@ -411,9 +411,12 @@ def reviewed_names(app, access, doc):
     return names
 
 
-def reviewed_observations(app, access):
+def reviewed_observations(app, access, *, names_only=False):
     """Only for internal projection. Never serialize the observation tuples directly."""
-    if access.get("inspect") is not True:
+    if names_only:
+        if access.get("projection") != "indexed_names":
+            return None
+    elif access.get("inspect") is not True:
         return None
     projection = _reviewed_index(app, access["scope"])
     if not projection:

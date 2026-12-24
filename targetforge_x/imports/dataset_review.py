@@ -220,9 +220,9 @@ def check_documents(root, scope):
         missing.append("Invalid inspect_names decision.")
     elif grant.get("inspect") is not True:
         missing.append("Explicit inspect approval is missing.")
-    if grant.get("inspect_names") is not True and not isinstance(
-        grant.get("export"), bool
-    ):
+    elif "export" in grant and type(grant["export"]) is not bool:
+        missing.append("Invalid export decision.")
+    elif "export" not in grant and not _permits_names(grant):
         missing.append("A separate boolean export decision is required.")
     try:
         start = datetime.fromisoformat(grant["approved_at"])
@@ -272,7 +272,8 @@ def review_packet(data_dir, scope, receipt):
             "across the retained pages. If supported, "
             "document only inspect_names=true. Full inspection and export default to denied.",
             "If full inspection covers profile details and membership across every retained "
-            "page, include inspect_indexed=true with inspect=true. Export covers only the filtered parsed sample.",
+            "page, include inspect_indexed=true with inspect=true. Without an export field "
+            "only the local names projection can be released. Export covers only the filtered parsed sample.",
             "Verify the documented rights for this target, direction, investigation and source digest.",
             "The source hash identifies the sample. A collection permit alone does not establish viewing rights.",
             "Record reviewer, document_ref and timezone-aware approved_at and expires_at.",
@@ -335,8 +336,13 @@ def _permits_names(grant):
     return grant.get("inspect") is True and grant.get("inspect_indexed") is True
 
 
+def _permits_details(grant):
+    """Only complete inspection decisions enable the existing detailed routes."""
+    return grant.get("inspect") is True and type(grant.get("export")) is bool
+
+
 def names_access(data_dir, scope):
-    """Bind the permitted projection to the verified decision and its audit receipt."""
+    """Check only the reviewed scope and receipt, independent of pending requests."""
     try:
         grant, decision_id, missing = _verified_decision(root_for(data_dir), scope)
     except (ValueError, OSError):
@@ -353,9 +359,8 @@ def names_access(data_dir, scope):
     if grant.get("inspect_names") is True:
         access["inspect_names"] = grant["inspect_names"]
     else:
-        access.update(
-            inspect=grant["inspect"], inspect_indexed=grant["inspect_indexed"]
-        )
+        # Select the stricter indexed field filter without issuing a detail grant.
+        access["projection"] = "indexed_names"
     return access
 
 
@@ -367,14 +372,19 @@ def review(data_dir, scope):
     try:
         root = root_for(data_dir)
         grant, decision_id, missing = _verified_decision(root, scope)
-        pending = latest_request(root, scope)
     except (ValueError, OSError):
-        grant = decision_id = None
         missing = ["An isolated offline review directory is required."]
-    if pending is None:
+    else:
+        # Browsing other requests is optional. Verification above still reads
+        # the exact referenced receipt and confirmation on every request.
+        try:
+            pending = latest_request(root, scope)
+        except (ValueError, OSError):
+            missing.append("Pending request history is unavailable.")
+    if pending is None and grant is None:
         missing.append("Request local review for this stored list.")
     verified = decision_id is not None
-    inspect = verified and grant.get("inspect") is True
+    inspect = verified and _permits_details(grant)
     names = verified and _permits_names(grant)
     if names and not inspect:
         missing.append(
@@ -423,8 +433,10 @@ def confirm_document(data_dir, receipt, *, prompt=input):
                 **{key: grant[key] for key in DECISION_SCOPE},
                 "inspect": grant.get("inspect", False),
                 "inspect_indexed": grant.get("inspect_indexed", False),
-                "export": grant.get("export", False),
-                "inspect_names": grant.get("inspect_names", False),
+                "export": grant.get("export"),
+                "inspect_names": grant.get("inspect_names"),
+                "effective_local_names": _permits_names(grant),
+                "effective_details": _permits_details(grant),
             },
             indent=2,
             ensure_ascii=True,
