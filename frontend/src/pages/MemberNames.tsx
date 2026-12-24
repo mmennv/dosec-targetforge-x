@@ -102,6 +102,7 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       <div><small>Restricted records</small><strong>{count.normalized - (rows?.length ?? 0)}</strong></div>
       <div><small>Visible records</small><strong>{rows?.length ?? 0}</strong></div>
     </div>
+    <p className="tf-caption">Eligible for local viewing · {approved && !error ? (rows?.length ?? "Checking") : 0}</p>
     <p className="tf-caption">Coverage · {count.coverage} · Protected · {count.protected ?? "Unknown"} · Unknown privacy · {count.unknown_privacy ?? "Unknown"}
       {Number.isInteger(candidates) && <> · Other exclusions · {count.normalized - candidates - count.protected - count.unknown_privacy}</>}
     </p>
@@ -109,8 +110,10 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       <h3>Names restricted</h3>
       <p>{candidates == null ? "Cannot verify the public-only filter." :
         "Records passing the local filter · " + candidates + ". Display requires a documented basis for using the names together with their follow direction on this source."}</p>
-      <p>A non-protected profile alone does not establish permission to show the relationship.
-        Protected and unknown accounts stay excluded even after names-only review.</p>
+      <p>{access.stage === "operator_verification"
+        ? "A matching decision needs independent verification before local viewing."
+        : "The source terms or an applicable data-use permission must cover private research use of the retained follow links. Profile totals alone cannot establish this."}
+        {" "}Protected and unknown accounts stay excluded.</p>
       {access.request && <p>Review receipt · <code>{access.request.receipt}</code></p>}
       {access.inspect ? <p>The existing source review does not grant indexed names access.</p> :
         <ul>{access.missing.filter(m => !m.startsWith("Copy and download")).map(m => <li key={m}>{m}</li>)}</ul>}

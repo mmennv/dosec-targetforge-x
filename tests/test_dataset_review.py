@@ -112,6 +112,7 @@ def test_receipt_replay_and_ambiguity_denied(tmp_path, monkeypatch):
         [dict(grant, receipt=other)],
         [dict(grant, receipt="../bad")],
         [dict(grant, export="true")],
+        [{k: v for k, v in grant.items() if k != "export"}],
         [dict(grant, approved_at="2020-05-06")],
     ):
         decisions.write_text(json.dumps(document))

@@ -112,6 +112,8 @@ test("names projection displays only two text columns and filters both locally",
       access:{scope:{dataset},inspect:false,inspect_names:false,missing:[]}};
     const locked = renderToStaticMarkup(h(MemoryRouter,null,h(MemberNames,{section,id:"test"})));
     assert.match(locked,/Names restricted/);
+    assert.match(locked,/Eligible for local viewing · 0/);
+    assert.match(locked,/retained follow links/);
     assert.match(locked,/Restricted records<\/small><strong>2/);
     assert.match(locked,/Protected · 1 · Unknown privacy · 0/);
     assert.match(locked,/Records passing the local filter · 1/);

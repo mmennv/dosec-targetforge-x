@@ -225,8 +225,9 @@ def test_inconsistent_evidence_and_private_index_are_withheld(lab):
 
 
 @pytest.mark.parametrize("direction", index.OPERATIONS)
+@pytest.mark.parametrize("explicit_denials", [True, False])
 def test_names_only_is_a_separate_local_permission(
-    lab, tmp_path, monkeypatch, direction
+    lab, tmp_path, monkeypatch, direction, explicit_denials
 ):
     from datetime import timedelta
     from targetforge_x.imports import dataset_review as policy
@@ -253,12 +254,23 @@ def test_names_only_is_a_separate_local_permission(
         approved_at=now.isoformat(),
         expires_at=(now + timedelta(minutes=2)).isoformat(),
         inspect_names=True,
-        inspect=False,
-        export=False,
     )
+    if explicit_denials:
+        grant.update(inspect=False, export=False)
+    packet = client.get(f"{base}/review/{direction}/{receipt}").json()
+    assert set(packet["names_only_decision_fields"]) == set(grant) - {
+        "inspect",
+        "export",
+    }
+    assert "example_user" not in json.dumps(packet)
     for change in (
         {"inspect": True},
         {"export": True},
+        {"inspect": None},
+        {"export": 0},
+        {"export": "false"},
+        {"document_ref": ""},
+        {"inspect_names": False},
         {"inspect_names": "true"},
         {"source_sha256": "0" * 64},
     ):
@@ -297,6 +309,19 @@ def test_names_only_is_a_separate_local_permission(
     )
     assert "private_sentinel" not in json.dumps(audit)
     assert "example_user" not in json.dumps(audit)
+    proof = next(e for e in audit if e["action"] == "operator_verified")
+    assert proof["inspect_names"] is True
+    assert proof["inspect"] is proof["export"] is False
+    # Even equivalent denials cannot replace the exact document the operator saw.
+    changed = dict(grant)
+    if explicit_denials:
+        del changed["export"]
+    else:
+        changed["export"] = False
+    decisions.write_text(json.dumps([changed]))
+    assert client.get(path).status_code == 403
+    decisions.write_text(json.dumps([grant]))
+    assert client.get(path).status_code == 200
     for suffix in ("?download=true", "?previews=true", "?q=x"):
         assert client.get(path + suffix).status_code == 403
     for name in index.OPERATIONS:

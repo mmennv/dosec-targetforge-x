@@ -25,6 +25,7 @@ export interface Section {
     decision_id?: string | null;
     stage: "request" | "documents" | "operator_verification" | "verified";
     required_fields: string[];
+    names_only_decision_fields?: string[];
     basis_requirement?: string;
     inspect: boolean;
     inspect_names?: boolean;
@@ -159,10 +160,12 @@ export function Review({ section, id }: { section: Section; id: string }) {
       <details>
         <summary>Review scope and required documentation</summary>
         <Tree value={access.scope} />
-        <p>Required decision fields · {access.required_fields.join(", ")}</p>
+        {access.names_only_decision_fields && <p>Names only · {access.names_only_decision_fields.join(", ")}.
+          Full inspection and export stay denied.</p>}
+        <p>Full inspection · {access.required_fields.join(", ")}</p>
         <p>The reviewer must confirm local viewing rights for this exact source and list.
           The decision needs a reviewer, document reference, start and expiry with time zones,
-          plus separate inspect and export decisions. A collection permit alone cannot open these records.</p>
+          and a decision for the requested use. Collection permission alone cannot open these records.</p>
         <p>The operator configures TARGETFORGE_NETWORK_AUTHORIZATION and TARGETFORGE_DATASET_REVIEWS on the offline backend.
           Restart it if the file paths changed. Local review never permits new collection.</p>
         {receipt && <>
