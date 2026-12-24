@@ -262,16 +262,10 @@ def fingerprint(grant):
     return hashlib.sha256(json.dumps(grant, sort_keys=True).encode()).hexdigest()
 
 
-def review(data_dir, scope):
-    pending = None
+def _verified_decision(root, scope):
+    """Check both the direction allowlist and the exact reviewed receipt on every read."""
     decision_id = None
-    grant = None
-    try:
-        root = root_for(data_dir)
-        pending = latest_request(root, scope)
-        grant, missing = check_documents(root, scope)
-    except (ValueError, OSError):
-        missing = ["An isolated offline review directory is required."]
+    grant, missing = check_documents(root, scope)
     if grant:
         digest = fingerprint(grant)
         try:
@@ -305,6 +299,46 @@ def review(data_dir, scope):
                 "No valid operator confirmation matches the decision, permissions and validity interval. "
                 "A trusted operator must verify the document for this receipt."
             )
+    return grant, decision_id, missing
+
+
+def names_access(data_dir, scope):
+    """Return only the verified names permission and audit identifiers.
+
+    A separate pending request (including export) cannot supersede a reviewed
+    receipt. Collection, full inspection and export never grant names access.
+    """
+    try:
+        grant, decision_id, missing = _verified_decision(root_for(data_dir), scope)
+    except (ValueError, OSError):
+        return None
+    if (
+        missing
+        or not decision_id
+        or not grant
+        or grant.get("inspect_names") is not True
+    ):
+        return None
+    return {
+        "scope": scope,
+        "inspect_names": grant["inspect_names"],
+        "decision_id": decision_id,
+        "request_id": grant["receipt"],
+    }
+
+
+def review(data_dir, scope):
+    """Catalog status includes pending requests and separate profile/export guidance."""
+    pending = None
+    decision_id = None
+    grant = None
+    try:
+        root = root_for(data_dir)
+        grant, decision_id, missing = _verified_decision(root, scope)
+        pending = latest_request(root, scope)
+    except (ValueError, OSError):
+        grant = decision_id = None
+        missing = ["An isolated offline review directory is required."]
     if pending is None:
         missing.append("Request local review for this stored list.")
     verified = decision_id is not None

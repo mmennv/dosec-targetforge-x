@@ -320,6 +320,28 @@ def test_names_only_is_a_separate_local_permission(
     )
     assert meta["status"] == "restricted" and not meta["access"]["inspect"]
     assert meta["access"]["inspect_names"] and not meta["access"]["export"]
+    # A later export request is pending, not the basis for an inspection.
+    later = client.post(base + "/review/" + direction + "?request_export=true").json()
+    assert later["receipt"] != receipt
+    access = policy.names_access(app.settings.data_dir, meta["access"]["scope"])
+    assert access == {
+        "scope": meta["access"]["scope"],
+        "inspect_names": True,
+        "request_id": receipt,
+        "decision_id": meta["access"]["decision_id"],
+    }
+    # The names endpoint checks the signed-off receipt directly, without
+    # consulting unrelated pending requests or building export guidance.
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, "latest_request", lambda *_: pytest.fail("catalog scan"))
+        assert client.get(path).status_code == 200
+    with monkeypatch.context() as patch:
+        patch.delenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+        assert policy.names_access(app.settings.data_dir, access["scope"]) is None
+        assert client.get(path).status_code == 403
+    with monkeypatch.context() as patch:
+        patch.delenv("TARGETFORGE_DATASET_REVIEWS")
+        assert client.get(path).status_code == 403
     result = client.get(
         path, headers={"origin": local, "sec-fetch-site": "same-origin"}
     )
@@ -366,6 +388,19 @@ def test_names_only_is_a_separate_local_permission(
         {"X-Forwarded-For": "127.0.0.1"},
     ):
         assert client.get(path, headers=headers).status_code == 403
+    # Losing the scope while the verified index is being read prevents release.
+    original = index.reviewed_names
+
+    def revoke_during_read(*args):
+        rows = original(*args)
+        scopes.write_text("{}")
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "reviewed_names", revoke_during_read)
+        revoked = client.get(path)
+        assert revoked.status_code == 403 and "example_user" not in revoked.text
+    scopes.write_text(json.dumps({req["target"]: {direction: True}}))
     remote = TestClient(backend, base_url=local, client=("192.0.2.5", 1234))
     assert remote.get(path).status_code == 403
     with monkeypatch.context() as patch:

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..imports.dataset_review import (
+    names_access,
     request_access,
     review,
     review_packet,
@@ -235,13 +236,13 @@ def names_only(investigation_id: str, direction: str, request: Request):
     if not doc or direction not in NETWORK_DATASETS or direction not in doc["data"]:
         raise HTTPException(404, "Unknown membership list.")
     scope = scope_for(investigation_id, report, source, direction)
-    access = review(app.settings.data_dir, scope)
-    if not access["inspect_names"]:
+    access = names_access(app.settings.data_dir, scope)
+    if access is None:
         raise HTTPException(403, "Documented names-only inspection required.")
     rows = reviewed_names(app, access, doc)
     if rows is None:
         raise HTTPException(409, "Cannot verify the isolated membership index.")
-    if review(app.settings.data_dir, scope)["decision_id"] != access["decision_id"]:
+    if names_access(app.settings.data_dir, scope) != access:
         raise HTTPException(403, "Inspection permission changed.")
     audit(app, access, "inspect", "names." + direction)
     return JSONResponse(
