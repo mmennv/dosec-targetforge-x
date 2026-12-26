@@ -12,7 +12,7 @@ The inspection and export checks below are project safeguards. Import provenance
 
 The offline reviewer checks the applicable terms for this stored sample. The software does not require a platform-specific approval letter. A licence, an applicable data-use policy or a permission from a responsible rights holder can be cited when it actually covers this use. The reviewer must check who can use the records, for which purpose, for how long, and whether the filtered raw section is included. Leave inspection closed if the basis is unclear or narrower than the requested scope. A public profile, a project proposal, a direction flag or authorization to collect is insufficient on its own.
 
-The direction file is a project scope check. It cannot grant inspection by itself. For receipt-based review the operator confirmation must match the decision fingerprint, receipt, scope, inspection and export flags, and expiry. Confirmation must occur during the approval interval. A missing or inconsistent confirmation blocks access. A view-only decision keeps copy and download disabled. None of these files enables a live provider.
+The direction file is a project scope check. It cannot grant inspection by itself. For receipt-based review the operator confirmation must match the decision fingerprint, receipt, scope, inspection and export flags, and expiry. Confirmation must occur during the approval interval. A missing or inconsistent confirmation blocks receipt-based access. A view-only decision keeps copy and download disabled. None of these files enables a live provider.
 
 An approved list opens with initials and its own offline preview setting. Gallery preferences never opt a list into loading images. **Load public previews** rechecks the current inspection decision, records an inspection event and returns only retained public avatar locations in source order. Rendering them can send the browser IP to the public CDN. Protected profiles, uncertain visibility, placeholders, signed URLs and unsupported locations stay offline. Switching lists resets the preview choice. Member images do not enter the shared gallery.
 
@@ -26,12 +26,16 @@ With `inspect` alone the table covers the privacy-filtered parsed sample. With b
 
 ## Local names viewer
 
-### Owner decision effective 2026-12-24
+### Private inspection of the selected pilot
 
-The project owner narrowed the existing offline names viewer for retained, indexed membership lists. This prospective change applies to the local viewer only. It grants no source rights, research approval, retrospective permission to collect or approval for a particular investigation. The change is recorded in Git with its tests. No review or collection records are changed.
+The owner confirmed permission to inspect the 104 non-protected membership observations in this specific retained investigation locally, limited to Name and @Username. This is the owner's data-use instruction. It makes no claim of platform approval or retrospective collection permission.
+
+The existing launcher and viewer use the exact isolated data directory and content-addressed investigation ID in `LOCAL_PILOT_SCOPE` in `targetforge_x/imports/dataset_review.py`. Changing the investigation, using a different pilot or importing another source does not inherit this scope. Neither a query nor an environment flag can select a new identity scope. The server verifies source integrity, public target privacy, the membership index and loopback access. It always derives the counts and rows from the evidence. No review files, approval digests or operator confirmations are prerequisites for this view. Explicit exclusions still apply.
+
+The catalog returns `inspect_names=true` and `names_basis=offline_pilot` for the eligible projection. The status of the full source section, its pending requests and missing permissions still refer to detail and download access. Each successful read logs an inspection with the actual basis and no identities or fictitious approval. The viewer rechecks the catalog on focus and every 15 seconds. The pilot policy has no separate review expiry. Stop the private server when not in use. Withdraw the scoped rule when access ends. Anyone who can access the local service on the host shares this view.
 
 * New collection remains independently controlled by provider permissions and limits. The live `network_review` applies to collection. Local viewing has an independent scope.
-* Local inspection needs a scoped basis through either the independent permission or the existing review below. The responsible operator checks the basis for using the retained association between the account and this target for the stated purpose. A public profile or an aggregate count cannot establish the status of that association. The research-access draft lists profile counts and content references, without establishing rights for this imported membership sample.
+* Outside that pilot scope, local inspection needs a scoped basis through either the independent permission or the existing review below. The responsible operator checks the basis for using the retained association between the account and this target for the stated purpose. A public profile or an aggregate count cannot establish the status of that association. The research-access draft lists profile counts and content references, without establishing rights for this imported membership sample.
 * Only explicit `privacy.protected=false` across all observations of an ID in this investigation passes the privacy filter. A protected observation excludes the ID in every list. Unknown flags also exclude it. Counts assign protected before unknown. The two fields come from a single observation. Missing names, malformed handles and apparent contact strings are withheld. This conservative text check is not a guarantee of detecting every free-form contact detail.
 * The count passing the filter grants no access. Restricted records equal indexed members minus rows actually released to the viewer, regardless of searches. The viewer shows aggregate exclusions even while access is closed. Neither a search nor an approval makes downloading, sharing, remote use, profile details or raw data available in this viewer.
 
@@ -39,7 +43,7 @@ For an indexed pilot, the three Collected membership sections open a searchable 
 
 The local review is a TargetForge safeguard. It makes no determination about external platform requirements. The reviewer must identify a policy, licence or permission covering local inspection of non-protected members and their follow direction across the retained pages of this specific source. A collection approval, a receipt or a decision limited to the parsed sample cannot open the index.
 
-### Independent permission for an indexed list
+### Independent permission for other indexed lists
 
 A trusted operator can use an existing, independently issued, machine-readable data-use permission that expressly covers the retained names, handles and relationship direction. The operator must establish the issuer's authority, authenticity, scope and continued validity independently. A SHA-256 pin verifies file integrity only. Never turn a collection result, public flag or request receipt into a permission. Leave the list closed if the source basis cannot be established.
 
@@ -87,14 +91,14 @@ For a known indexed list, compare the explorer catalog and names route through t
 
 ### Why the names route returns HTTP 403
 
-The explorer catalog can return 200 for a restricted section. Its effective `inspect_names` uses the same scoped permission, offline loopback rules and verified isolated index as the names route. Both count and response exclude contact strings, web links and sensitive text under the same filter. React fetches names only when the indexed count is valid and the catalog supplies an active permission, ID and expiry.
+The explorer catalog can return 200 for a restricted section. Its effective `inspect_names` uses the same scoped permission, offline loopback rules and verified isolated index as the names route. Both count and response exclude contact strings, web links and sensitive text under the same filter. React requires a valid indexed count and effective names access. Only the review-based paths also require a decision ID and expiry.
 
 * `Local offline inspection only.` covers offline mode, loopback peer and host, forbidden proxy headers, origin or fetch-site mismatch, and unexpected query parameters.
 * `Documented names-only inspection required.` covers isolation errors, missing or invalid scope, absent, expired, changed, ambiguous or mismatched rights, and grants limited to another use. Check the section's `access.missing`. A configured review takes precedence over pins. Its receipt and confirmation must match. An explicit names denial wins.
 * `Inspection permission changed.` means rechecking the authorization after reading the index did not reproduce the same permission.
 * Protected and uncertain identities are filtered from authorized responses. Invalid evidence or an inconsistent index returns 409. The detailed section, preview and download handlers enforce their own permissions.
 
-## Review procedure
+## Review procedure for other scopes and detailed access
 
 This pilot runs on loopback for one trusted operator. The host account must protect the approval files, audit directory and server port. Anyone able to access this backend shares its current decisions. Do not publish the backend as a multi-user service.
 
@@ -171,7 +175,7 @@ All paths below are relative to `/api/v1/investigations/{investigation_id}/explo
 | --- | --- | --- |
 | GET | base | Section keys, source identity, counts, access status and source row indices |
 | GET | `/{section}` | One permitted JSON section. Use the exact catalog key |
-| GET | `/names/{direction}` | Offline loopback only. Accepts a pinned independent permission, a verified names decision or the permitted subset of a verified indexed table. Returns only name and username. No query parameters |
+| GET | `/names/{direction}` | Offline loopback only. Accepts the scoped owner policy described above, a pinned independent permission, a verified names decision or the permitted subset of a verified indexed table. Returns only name and username. No query parameters |
 | GET | `/data.{direction}?previews=true` | Inspection-only avatar locations for the current decision. Cannot be combined with download |
 | GET | `/{section}?download=true` | Filtered attachment after an export check |
 | GET | `/review/{direction}/{receipt}` | Download a scoped request without member records or a decision |

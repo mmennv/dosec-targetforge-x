@@ -461,8 +461,83 @@ def _names_projection(scope, grant, decision_id, missing):
     }
 
 
-def names_access(data_dir, scope):
-    """Resolve only the names subset of the current authority on every read."""
+# The project owner expressly scoped private, two-field inspection to one
+# existing snapshot in one pilot. Import IDs are content-addressed. Never
+# infer local inspection rights from another import, operator flag or count.
+LOCAL_PILOT_SCOPE = (
+    Path.home() / "targetforge-pilots/live-pilot-20261222-183054/data",
+    "inv_dbe7282ee8758bb18997cbf3",
+)
+
+
+def _pilot_excluded(scope):
+    """Respect explicit denials. Missing review artifacts are not prerequisites."""
+    directions = os.getenv("TARGETFORGE_NETWORK_AUTHORIZATION")
+    paths = [Path(directions).expanduser()] if directions else []
+    reviews = os.getenv("TARGETFORGE_DATASET_REVIEWS")
+    if reviews:
+        file = Path(reviews).expanduser()
+        if file.is_symlink():
+            return True
+        if file.is_dir():
+            folder = file / scope["investigation_id"]
+            if folder.is_symlink():
+                return True
+            paths.append(folder / "directions.json")
+            file = folder / "decisions.json"
+        if file.exists() or file.is_symlink():
+            decisions = read_json(file)
+            if not isinstance(decisions, list):
+                return True
+            matching = [
+                row
+                for row in decisions
+                if isinstance(row, dict) and all(row.get(k) == scope[k] for k in SCOPE)
+            ]
+            if len(matching) > 1:
+                return True
+            if matching:
+                row = matching[0]
+                if row.get("inspect_names", True) is not True or (
+                    "inspect_names" not in row and row.get("inspect") is False
+                ):
+                    return True
+    for path in paths:
+        if path.is_symlink():
+            return True
+        if path.exists():
+            flags = load_network_authorization(path).get(scope["target"].casefold(), {})
+            if flags.get(scope["dataset"]) is False:
+                return True
+    return False
+
+
+def names_access(data_dir, scope, *, source=None):
+    """Only the selected pilot can project names without a separate review."""
+    if (data_dir, scope["investigation_id"]) == LOCAL_PILOT_SCOPE:
+        if not offline_mode() or not source or scope["dataset"] not in NETWORK_DATASETS:
+            return None
+        # Retained source verification and isolated index matching are also
+        # required at the API boundary. Never accept a client-supplied scope.
+        try:
+            profile = source["data"]["profile"]
+            raw = source["raw"]["profile"]["data"]["user"]["result"]
+            if (
+                profile.get("protected") is not False
+                or profile.get("placeholder_author")
+                or raw["privacy"]["protected"] is not False
+                or _pilot_excluded(scope)
+            ):
+                return None
+        except (OSError, ValueError, KeyError, AttributeError, TypeError, RuntimeError):
+            return None
+        return {
+            "scope": scope,
+            "names_basis": "offline_pilot",
+            "inspect_names": True,
+            "decision_id": None,
+            "request_id": None,
+        }
     try:
         return _names_projection(scope, *_verified_decision(root_for(data_dir), scope))
     except (ValueError, OSError):

@@ -45,18 +45,19 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
   const [rows, setRows] = useState<Name[]>();
   const [error, setError] = useState("");
   const candidates = count.name_candidates;
+  const pilot = access.names_basis === "offline_pilot";
   const approved = Number.isInteger(candidates) && candidates >= 0 && candidates <= count.normalized
-    && access.inspect_names && access.decision_id && access.expires_at;
+    && access.inspect_names && (pilot || Boolean(access.decision_id && access.expires_at));
   useEffect(() => {
     if (!approved) return;
     const abort = new AbortController();
-    const expiry = Date.parse(approved);
+    const expiry = pilot ? Infinity : Date.parse(access.expires_at ?? "");
     function clear() {
       abort.abort();
       setRows(undefined);
       setError("Names unavailable. Recheck permissions and source integrity.");
     }
-    if (!Number.isFinite(expiry) || expiry <= Date.now()) return clear();
+    if ((!pilot && !Number.isFinite(expiry)) || expiry <= Date.now()) return clear();
     fetch("/api/v1/investigations/" + encodeURIComponent(id) + "/explorer/names/" +
       encodeURIComponent(direction), { cache: "no-store", mode: "same-origin", redirect: "error", signal: abort.signal })
       .then(async res => {
@@ -71,13 +72,14 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       if (abort.signal.aborted) return;
       try {
         const next = (await api.catalog(id)).sections.find(s => s.key === section.key);
-        if (next?.access?.inspect_names && next.access.decision_id === access.decision_id &&
+        if (next?.access?.inspect_names && next.access.names_basis === access.names_basis &&
+          (pilot || next.access.decision_id === access.decision_id) &&
           next.raw_membership_counts?.normalized === count.normalized &&
           next.raw_membership_counts.name_candidates === candidates && Date.now() < expiry) return;
       } catch { /* Fail closed when a review cannot be revalidated. */ }
       if (!abort.signal.aborted) clear();
     }
-    const timer = window.setTimeout(clear, Math.min(2147483647, expiry - Date.now()));
+    const timer = pilot ? undefined : window.setTimeout(clear, Math.min(2147483647, expiry - Date.now()));
     const interval = window.setInterval(recheck, 15000);
     window.addEventListener("focus", recheck);
     window.addEventListener("pagehide", clear);
@@ -88,9 +90,9 @@ export function MemberNames({ id, section }: { id: string; section: Section }) {
       window.removeEventListener("focus", recheck);
       window.removeEventListener("pagehide", clear);
     };
-  }, [approved, access.decision_id, id, direction, count.normalized, candidates, section.key]);
+  }, [approved, pilot, access.names_basis, access.expires_at, access.decision_id, id, direction, count.normalized, candidates, section.key]);
   return <div className="tf-content">
-    <small>Local inspection · Names only</small>
+    <small>Local inspection · Names only{pilot && " · Offline pilot"}</small>
     <h2>{lists.find(([key]) => key === direction)?.[1]}</h2>
     <div role="navigation" className="tf-links" aria-label="Relationship lists">
       {lists.map(([key, label]) => <Link key={key} aria-current={direction === key ? "page" : undefined}

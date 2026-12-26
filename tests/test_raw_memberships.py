@@ -46,6 +46,12 @@ def lab(tmp_path, request):
         source_evidence_dir=source.settings.evidence_dir,
     )
     doc = build_artifact()
+    if getattr(request, "param", "") == "pilot":
+        raw = doc["raw"]["profile"]
+        raw["data"]["user"]["result"]["privacy"] = {"protected": False}
+        doc["provenance"]["profile"]["raw_payload_sha256"] = sha256_bytes(
+            canonical_json_bytes(raw)
+        )
     for key in index.OPERATIONS:
         first = doc["data"][key][0]["id_str"]
         pages = [
@@ -127,6 +133,115 @@ def lab(tmp_path, request):
     app = env.open_application()
     iid = do_import(app, doc)["investigation_id"]
     return env, app, iid, doc
+
+
+@pytest.mark.parametrize("lab", ["pilot"], indirect=True)
+def test_private_pilot_names_are_limited_to_the_selected_snapshot(
+    lab, monkeypatch, tmp_path
+):
+    from targetforge_x.imports import dataset_review as policy
+
+    env, app, iid, doc = lab
+    index.reconcile(env.root, iid, apply=True)
+    api = create_app(app)
+    client = TestClient(api, base_url="http://localhost", client=("127.0.0.1", 4000))
+    base = f"/api/v1/investigations/{iid}/explorer"
+    path = base + "/names/followers"
+
+    def section(direction, **kwargs):
+        return next(
+            s
+            for s in client.get(base, **kwargs).json()["sections"]
+            if s["key"] == "data." + direction
+        )
+
+    for outside in ((tmp_path, iid), (env.data_dir, "inv_" + "0" * 24)):
+        monkeypatch.setattr(policy, "LOCAL_PILOT_SCOPE", outside)
+        assert client.get(path).status_code == 403
+        assert not section("followers")["access"]["inspect_names"]
+
+    monkeypatch.setattr(policy, "LOCAL_PILOT_SCOPE", (env.data_dir, iid))
+    for direction in index.OPERATIONS:
+        item = section(direction)
+        access = item["access"]
+        assert access["inspect_names"] and access["names_basis"] == "offline_pilot"
+        assert not access["inspect"] and not access["export"]
+        assert (
+            access["request_id"]
+            is access["decision_id"]
+            is access["expires_at"]
+            is None
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                policy, "_verified_decision", lambda *_: pytest.fail("unneeded review")
+            )
+            response = client.get(base + "/names/" + direction)
+        assert response.status_code == 200
+        assert response.json() == [{"name": "مثال", "username": "example_user"}]
+        assert "no-store" in response.headers["cache-control"]
+        assert item["raw_membership_counts"]["name_candidates"] == len(response.json())
+        for url in (
+            "/raw." + direction,
+            "/data." + direction,
+            "/data." + direction + "?previews=1",
+            "/data." + direction + "?download=true",
+            "/names/" + direction + "?download=true",
+        ):
+            assert client.get(base + url).status_code == 403
+    events = [
+        json.loads(f.read_bytes())
+        for f in (env.data_dir / "dataset-review").glob("*.json")
+    ]
+    assert len(events) == 3
+    assert all(
+        e["action"] == "inspect"
+        and e["basis"] == "offline_pilot"
+        and e["decision_id"] is e["request_id"] is None
+        for e in events
+    )
+    assert "example_user" not in str(events)
+
+    for headers in (
+        {"Origin": "https://example.org"},
+        {"X-Forwarded-For": "127.0.0.1"},
+        {"Host": "external.invalid"},
+        {"Sec-Fetch-Site": "cross-site"},
+    ):
+        assert client.get(path, headers=headers).status_code == 403
+        assert not section("followers", headers=headers)["access"]["inspect_names"]
+    remote = TestClient(api, base_url="http://localhost", client=("192.0.2.1", 4000))
+    assert remote.get(path).status_code == 403
+    with monkeypatch.context() as patch:
+        patch.setenv("TARGETFORGE_OFFLINE", "0")
+        assert client.get(path).status_code == 403
+    scope = section("followers")["access"]["scope"]
+    for value in (True, None):
+        with monkeypatch.context() as patch:
+            patch.setitem(
+                doc["raw"]["profile"]["data"]["user"]["result"]["privacy"],
+                "protected",
+                value,
+            )
+            assert policy.names_access(env.data_dir, scope, source=doc) is None
+    # Unrelated review state never grants access or vetoes the owner scope.
+    with monkeypatch.context() as patch:
+        file = tmp_path / "reviews.json"
+        patch.setenv("TARGETFORGE_DATASET_REVIEWS", str(file))
+        file.write_text(
+            json.dumps([{**scope, "dataset": "following", "inspect_names": False}])
+        )
+        assert client.get(path).status_code == 200
+        assert client.get(base + "/names/following").status_code == 403
+        assert not section("following")["access"]["inspect_names"]
+        flags = tmp_path / "flags.json"
+        flags.write_text(json.dumps({scope["target"]: {"followers": False}}))
+        patch.setenv("TARGETFORGE_NETWORK_AUTHORIZATION", str(flags))
+        assert client.get(path).status_code == 403
+    with app.repository.transaction() as conn:
+        conn.execute("UPDATE restricted_member_observations SET profile_json='{}'")
+    assert client.get(path).status_code == 409
+    assert not section("followers")["access"]["inspect_names"]
 
 
 def test_replay_preserves_duplicates_as_observations_only(lab):

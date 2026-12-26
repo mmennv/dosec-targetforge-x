@@ -37,9 +37,12 @@ def audit(app, access, action, section):
             decision_id=access["decision_id"],
             request_id=access["request_id"],
             section=section,
-            basis="pinned_local_names"
-            if access["request_id"] is None
-            else "reviewed_receipt",
+            basis=access.get("names_basis")
+            or (
+                "pinned_local_names"
+                if access["request_id"] is None
+                else "reviewed_receipt"
+            ),
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(503, "Cannot record a local review receipt.") from exc
@@ -200,8 +203,10 @@ def index(investigation_id: str, request: Request, response: Response):
     summary = (
         restricted_summary(snapshot[0], investigation_id) if menu["source"] else None
     )
+    app, _, doc, _ = snapshot
     local = _local_request(request)
-    isolated = summary and isolated_membership_store(snapshot[0])
+    isolated = summary and isolated_membership_store(app)
+    resolved = set()
     for entry in menu["sections"]:
         access = entry["access"]
         if not access:
@@ -209,18 +214,29 @@ def index(investigation_id: str, request: Request, response: Response):
         direction = access["scope"]["dataset"]
         if summary and direction in summary["datasets"]:
             entry["raw_membership_counts"] = summary["datasets"][direction]
-        if access["inspect_names"] and (
+        # data.* and raw.* share the same access metadata. Resolve once
+        # per direction. No detail or export flag can be upgraded here.
+        if direction in resolved:
+            continue
+        resolved.add(direction)
+        if (
             not local
             or not isolated
-            or direction not in snapshot[2]["data"]
+            or direction not in doc["data"]
             or direction not in summary["datasets"]
         ):
+            if access["inspect_names"]:
+                access["missing"].append(
+                    "Local offline inspection only."
+                    if not local
+                    else "Cannot verify the isolated membership index."
+                )
             access["inspect_names"] = False
-            access["missing"].append(
-                "Local offline inspection only."
-                if not local
-                else "Cannot verify the isolated membership index."
-            )
+            continue
+        effective = names_access(app.settings.data_dir, access["scope"], source=doc)
+        access["inspect_names"] = effective is not None
+        if effective and effective.get("names_basis"):
+            access["names_basis"] = effective["names_basis"]
     return menu
 
 
@@ -259,13 +275,13 @@ def names_only(investigation_id: str, direction: str, request: Request):
     if not doc or direction not in NETWORK_DATASETS or direction not in doc["data"]:
         raise HTTPException(404, "Unknown membership list.")
     scope = scope_for(investigation_id, report, source, direction)
-    access = names_access(app.settings.data_dir, scope)
+    access = names_access(app.settings.data_dir, scope, source=doc)
     if access is None:
         raise HTTPException(403, "Documented names-only inspection required.")
     rows = reviewed_names(app, access, doc)
     if rows is None:
         raise HTTPException(409, "Cannot verify the isolated membership index.")
-    if names_access(app.settings.data_dir, scope) != access:
+    if names_access(app.settings.data_dir, scope, source=doc) != access:
         raise HTTPException(403, "Inspection permission changed.")
     audit(app, access, "inspect", "names." + direction)
     return JSONResponse(

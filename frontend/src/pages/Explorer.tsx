@@ -30,6 +30,7 @@ export interface Section {
     inspect: boolean;
     inspect_indexed?: boolean;
     inspect_names?: boolean;
+    names_basis?: "offline_pilot";
     export: boolean;
     expires_at?: string;
     missing: string[];
@@ -131,7 +132,7 @@ export function Review({ section, id }: { section: Section; id: string }) {
       "member → @" + access.scope.target}. Each list is a sample. Membership may overlap.</p>
     {isRaw && !access.inspect && section.raw_membership_counts && <div className="tf-links">
       <Link to={"?section=data." + direction}>Names only</Link>
-      <small>{access.inspect_names ? "Names approved" :
+      <small>{access.names_basis === "offline_pilot" ? "Local names only" : access.inspect_names ? "Names approved" :
         "A names-only review covers retained membership links for non-protected accounts. Full source access stays separate."}</small>
     </div>}
     {access.inspect && <div className="tf-links">
@@ -433,7 +434,7 @@ function Workspace({id}: {id: string}) {
   if (!menu) return <Loading/>;
   const active = menu.sections.find(item => item.key === (params.get("section") || "normalized.posts"));
   const names = active?.access && active.raw_membership_counts && active.key.startsWith("data.")
-    && !active.access.inspect;
+    && (active.access.names_basis === "offline_pilot" || !active.access.inspect);
   return <div className="tf-explorer">
     <div className="tf-heading">
       <div><small>@{menu.target} · Investigation integrity · {menu.integrity}</small><h1>All Collected Data</h1></div>
@@ -462,7 +463,7 @@ function Workspace({id}: {id: string}) {
           </div>;
         })}
       </nav>
-      {names ? <MemberNames key={active.key} section={active} id={id} /> :
+      {names ? <MemberNames key={id + ":" + active.key} section={active} id={id} /> :
         active ? <Content key={params.toString()} id={id} section={active} menu={menu}/> :
         <p>Section unavailable here. Choose a dataset from this investigation.</p>}
     </div>
